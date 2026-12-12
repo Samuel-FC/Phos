@@ -86,11 +86,15 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-12 | Signing keys: who creates the certificate and the update key, and how do the passwords stay out of the chat? | **A setup task:** `cargo xtask setup-signing` generates both with random passwords, uploads the four GitHub secrets without printing them, commits only the public key, and leaves a backup folder that Samuel moves into the password manager (ADR-015). |
 | 2026-12-12 | Who merges the release PRs (`dev` → `test`, `test` → `main`) during M0? | **Claude**, once CI is green: the two rc releases and v0.1.0 for the M0 exit test. Samuel does the checks that need a person (clean user account, Open Anyway, permissions). |
 | 2026-12-12 | Does the M0-03 menu bar work? | **Yes.** Samuel checked the ProBS, Window and Help menus, both dialogs, the GitHub link and ⌘Q in the running app. |
-| 2026-12-12 | Who merges the release PRs during M1 and M2? | **Claude**, once CI is green (asked again per milestone). |
+| 2026-12-12 | Who merges the release PRs during M1, M2 and M3? | **Claude**, once CI is green (asked again per milestone). |
 | 2026-12-12 | A Direct screen in a linked group: switch on the click, or wait for Transition All? | **Switch on the click.** Studio screens in the group cue to Preview; Direct screens go live at once. |
 | 2026-12-12 | Several outputs per screen? | **Yes** (ADR-011): a screen can drive several displays, DeckLink ports and NDI senders, each engaged separately. |
 | 2026-12-12 | Frame rates of the real screens? | **Mixed / not sure yet.** New screens default to 50 fps; every screen sets its own. |
 | 2026-12-12 | The panic logo: one for the project or one per screen? | **One per screen** (e.g. a wide logo for the LED wall). Each screen picks an image element as its logo; "Clear to logo" shows it fitted and centred on black. |
+| 2026-12-12 | Stage messages: what happens when a second message is shown while one is up? | **It replaces the first.** One message is on air at a time; showing another crossfades to it, and Hide clears it. |
+| 2026-12-12 | What does a countdown do at 0:00 by default? | **It stops at 0:00** until reset. Each timer has an overrun switch that makes it count on into overtime (shown as -0:12 in the overrun colour). |
+| 2026-12-12 | The clock's default format? | **14:05** (24-hour, hours and minutes). Each placement can change the format. |
+| 2026-12-12 | Can a stage message contain a live timer? | **Yes, in M3.** A timer's name in braces (`{Countdown}`) in a message is replaced on screen by its running time. |
 
 ## 3. Derived functional rules
 

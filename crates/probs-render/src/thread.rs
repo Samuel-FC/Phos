@@ -255,9 +255,12 @@ struct Loop {
 impl Loop {
     fn run(mut self, rx: &Receiver<RenderMessage>, stop: &AtomicBool) {
         while !stop.load(Ordering::Relaxed) {
-            if !self.fonts_ready.load(Ordering::Relaxed) && self.renderer.poll_fonts() {
-                self.fonts_ready.store(true, Ordering::Relaxed);
+            // New text (or the fonts) arrived from the text thread: redraw.
+            if self.renderer.poll_text() {
                 self.generation += 1;
+                if self.renderer.fonts_loaded() {
+                    self.fonts_ready.store(true, Ordering::Relaxed);
+                }
             }
             let snap = self.engine.snapshot();
             self.sync_screens(&snap);

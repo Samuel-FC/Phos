@@ -7,7 +7,9 @@
 //! DeckLink and NDI. It must never wait on the UI thread.
 //!
 //! - [`compositor`]: layers onto canvases (M2-01).
-//! - [`text`]: static text rasterised with system fonts (M2-04).
+//! - [`text`]: styled text rasterised with system fonts (M2-04, M3-04).
+//!   Timers, the clock and stage messages are text too (M3-02/03), and a
+//!   stage message crossfades when it changes (M3-05).
 //! - [`Renderer`]: a scene or a screen's program (with its transition and
 //!   panic state) as layers.
 //!
@@ -17,18 +19,20 @@ pub mod compositor;
 pub mod text;
 pub mod thread;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
-use probs_core::ids::{SceneId, SourceId};
-use probs_core::live::{LiveState, Panic, ScreenLive, SlideshowLive, slide_index};
+use probs_core::clock;
+use probs_core::ids::{ItemId, SceneId, SourceId};
+use probs_core::live::{LiveState, Panic, ScreenLive, slide_index};
 use probs_core::model::{BlendMode, Project, SceneItem, Screen, SourceKind, TransitionKind};
-use probs_core::props::{PropValue, keys};
+use probs_core::props::{PropValue, PropertyBag, keys};
+use probs_core::timers::{self, ClockFormat, TimerFormat};
 
 pub use compositor::{Blend, CANVAS_FORMAT, Compositor, Content, Layer, TexId, linear};
-use text::{TextAlign, TextRenderer, TextStyle};
+use text::{TextRenderer, TextStyle};
 
 /// The files of a slideshow: its folder's listing, or its own list.
 pub fn slide_files<'a>(
@@ -59,27 +63,75 @@ const TEXT_TTL: u64 = 300;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TextKey {
     text: String,
-    family: String,
-    size: u32,
-    color: [u8; 4],
-    align: TextAlign,
+    style: TextStyle,
     width: u32,
     height: u32,
 }
 
-/// System fonts take a moment to load, so they load on their own thread and
-/// text appears once they are ready; drawing never waits for them.
+/// Text is shaped and rasterised on its own thread, where the fonts load
+/// too, so a ticking timer or a changing message never holds up a frame:
+/// until its new texture arrives, a layer keeps its previous text.
+struct TextWorker {
+    jobs: Sender<TextKey>,
+    done: Receiver<TextDone>,
+}
+
+enum TextDone {
+    /// The fonts are loaded; whether there is any.
+    Fonts(bool),
+    Text(TextKey, Vec<u8>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fonts {
-    Loading(Receiver<TextRenderer>),
-    Ready(Box<TextRenderer>),
+    Loading,
+    /// Loaded; whether there is any font.
+    Ready(bool),
     Failed,
 }
+
+impl TextWorker {
+    fn start() -> Option<Self> {
+        let (jobs, job_rx) = std::sync::mpsc::channel::<TextKey>();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("probs-text".into())
+            .spawn(move || {
+                let mut text = TextRenderer::new();
+                if done_tx.send(TextDone::Fonts(text.has_fonts())).is_err() {
+                    return;
+                }
+                while let Ok(key) = job_rx.recv() {
+                    let pixels = text.rasterize(&key.text, &key.style, key.width, key.height);
+                    if done_tx.send(TextDone::Text(key, pixels)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { jobs, done })
+    }
+}
+
+/// Which text of a layer: a stage message has the one fading out (0) and
+/// the one shown (1); other layers have one.
+type TextSlot = (ItemId, u8);
 
 /// Turns ProBS scenes into pixels.
 pub struct Renderer {
     pub compositor: Compositor,
     fonts: Fonts,
+    worker: Option<TextWorker>,
     texts: HashMap<TextKey, (TexId, u64)>,
+    /// Text sent to the worker and not back yet.
+    pending: HashSet<TextKey>,
+    /// The text each layer showed last, shown again while its new text is
+    /// rasterised.
+    last_text: HashMap<TextSlot, TextKey>,
+    /// Wait for text instead of drawing the previous one (tests).
+    sync_text: bool,
+    /// Text or fonts arrived since [`Renderer::poll_text`] last looked.
+    text_arrived: bool,
     images: HashMap<PathBuf, TexId>,
     /// Two scene buffers per canvas size, for transitions.
     scratch: HashMap<[u32; 2], [TexId; 2]>,
@@ -88,9 +140,11 @@ pub struct Renderer {
     videos: HashMap<SourceId, TexId>,
     /// The images of each slideshow folder, in show order.
     slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
-    /// Where the slideshows are, and the time the frame is drawn for.
-    slideshows: BTreeMap<SourceId, SlideshowLive>,
+    /// What is live (slideshows, timers, the stage message), and the time
+    /// the frame is drawn for: [`clock::now_ms`] and the local time of day.
+    live: LiveState,
     now_ms: u64,
+    wall_ms: u64,
     /// The last slide each slideshow showed, kept up while the next one
     /// still loads.
     shown_slides: HashMap<SourceId, PathBuf>,
@@ -103,28 +157,30 @@ pub struct Renderer {
 const SLIDES_AHEAD: i64 = 2;
 
 impl Renderer {
-    /// A renderer. System fonts start loading in the background.
+    /// A renderer. The text thread starts and loads the fonts.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("probs-fonts".into())
-            .spawn(move || {
-                let _ = tx.send(TextRenderer::new());
-            });
+        let worker = TextWorker::start();
         Self {
             compositor: Compositor::new(device, queue),
-            fonts: match spawned {
-                Ok(_) => Fonts::Loading(rx),
-                Err(_) => Fonts::Failed,
+            fonts: if worker.is_some() {
+                Fonts::Loading
+            } else {
+                Fonts::Failed
             },
+            worker,
             texts: HashMap::new(),
+            pending: HashSet::new(),
+            last_text: HashMap::new(),
+            sync_text: false,
+            text_arrived: false,
             images: HashMap::new(),
             scratch: HashMap::new(),
             frame: 0,
             videos: HashMap::new(),
             slide_folders: HashMap::new(),
-            slideshows: BTreeMap::new(),
+            live: LiveState::default(),
             now_ms: 0,
+            wall_ms: 0,
             shown_slides: HashMap::new(),
             wake_ms: u64::MAX,
         }
@@ -151,12 +207,23 @@ impl Renderer {
         self.slide_folders.insert(folder, files);
     }
 
-    /// The time and slideshow positions the next draws are for.
+    /// The time and live state the next draws are for.
     pub fn set_live(&mut self, now_ms: u64, live: &LiveState) {
+        self.set_live_at(now_ms, clock::wall_ms(), live);
+    }
+
+    /// [`Renderer::set_live`] at a given local time of day (tests).
+    pub fn set_live_at(&mut self, now_ms: u64, wall_ms: u64, live: &LiveState) {
         self.now_ms = now_ms;
-        if self.slideshows != live.slideshows {
-            self.slideshows = live.slideshows.clone();
+        self.wall_ms = wall_ms;
+        if self.live != *live {
+            self.live = live.clone();
         }
+    }
+
+    /// Asks for a redraw at `at_ms` ([`clock::now_ms`] time).
+    fn wake_at(&mut self, at_ms: u64) {
+        self.wake_ms = self.wake_ms.min(at_ms);
     }
 
     /// Starts tracking when the next draw changes by itself.
@@ -217,27 +284,68 @@ impl Renderer {
             .collect()
     }
 
-    /// Whether the system fonts are loaded. Returns `true` once they are, so
-    /// the caller can redraw the text that was skipped until then.
-    pub fn poll_fonts(&mut self) -> bool {
-        if let Fonts::Loading(rx) = &self.fonts {
-            match rx.try_recv() {
-                Ok(text) => self.fonts = Fonts::Ready(Box::new(text)),
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.fonts = Fonts::Failed,
+    /// Takes what the text thread finished. Returns whether anything new
+    /// arrived since the last call (fonts or text), so the caller redraws.
+    pub fn poll_text(&mut self) -> bool {
+        while let Some(worker) = &self.worker {
+            match worker.done.try_recv() {
+                Ok(done) => self.take_text(done),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.fonts = Fonts::Failed;
+                    self.worker = None;
+                }
             }
         }
+        std::mem::take(&mut self.text_arrived)
+    }
+
+    fn take_text(&mut self, done: TextDone) {
+        self.text_arrived = true;
+        match done {
+            TextDone::Fonts(any) => self.fonts = Fonts::Ready(any),
+            TextDone::Text(key, pixels) => {
+                self.pending.remove(&key);
+                let id = self
+                    .compositor
+                    .texture_from_rgba(key.width, key.height, &pixels);
+                if let Some((old, _)) = self.texts.insert(key, (id, self.frame)) {
+                    self.compositor.remove(old);
+                }
+            }
+        }
+    }
+
+    /// Whether the fonts are loaded (text can show from now on).
+    pub fn fonts_loaded(&self) -> bool {
         matches!(self.fonts, Fonts::Ready(_))
     }
 
-    /// Waits until the system fonts are loaded (tests, thumbnails).
+    /// Whether the fonts are loaded and there is at least one.
+    pub fn has_fonts(&self) -> bool {
+        self.fonts == Fonts::Ready(true)
+    }
+
+    /// Waits until the fonts are loaded (tests).
     pub fn wait_for_fonts(&mut self) {
-        if let Fonts::Loading(rx) = &self.fonts {
-            self.fonts = match rx.recv() {
-                Ok(text) => Fonts::Ready(Box::new(text)),
-                Err(_) => Fonts::Failed,
+        while self.fonts == Fonts::Loading {
+            let Some(worker) = &self.worker else {
+                return;
             };
+            match worker.done.recv() {
+                Ok(done) => self.take_text(done),
+                Err(_) => {
+                    self.fonts = Fonts::Failed;
+                    self.worker = None;
+                }
+            }
         }
+    }
+
+    /// Makes drawing wait for new text instead of showing the previous
+    /// text meanwhile (tests, which read the pixels right after a draw).
+    pub fn set_sync_text(&mut self, sync: bool) {
+        self.sync_text = sync;
     }
 
     /// Sets (or replaces) the decoded pixels of an image file.
@@ -358,6 +466,8 @@ impl Renderer {
                 self.compositor.remove(id);
             }
         }
+        let texts = &self.texts;
+        self.last_text.retain(|_, key| texts.contains_key(key));
     }
 
     /// The image files the given project shows, for the media loader.
@@ -426,6 +536,7 @@ impl Renderer {
         {
             match project.sources.get(&item.source).map(|s| &s.kind) {
                 Some(SourceKind::Slideshow { .. }) => self.slide_layers(project, item, &mut layers),
+                Some(SourceKind::StageMessage) => self.message_layers(project, item, &mut layers),
                 _ => layers.extend(self.item_layer(project, item)),
             }
         }
@@ -448,7 +559,7 @@ impl Renderer {
             return;
         };
         let files = slide_files(folder.as_deref(), files, &self.slide_folders).to_vec();
-        let state = self.slideshows.get(&source.id).copied().unwrap_or_default();
+        let state = self.live.slideshow(source.id);
         let pos = state.at(self.now_ms, *interval_ms, *fade_ms);
         self.wake_ms = self.wake_ms.min(pos.next_change_ms);
         let loaded = |renderer: &Self, n: Option<i64>| {
@@ -552,67 +663,180 @@ impl Renderer {
                     Some(PropValue::Text(text)) if !text.trim().is_empty() => text.clone(),
                     _ => return None,
                 };
-                let id = self.text_texture(text, &props, t.width, t.height)?;
+                let id = self.text_texture(
+                    (item.id, 0),
+                    text,
+                    TextStyle::from_props(&props),
+                    t.width,
+                    t.height,
+                )?;
                 Some(base(Content::Texture(id)))
             }
-            // Lyrics, Bible, timers, messages and media arrive in later milestones.
+            SourceKind::Timer { timer } => {
+                let def = project.timers.get(timer)?;
+                let reading =
+                    timers::read(def, &self.live.timer(*timer), self.now_ms, self.wall_ms);
+                if let Some(wait) = reading.next_change_in_ms() {
+                    self.wake_at(self.now_ms + wait);
+                }
+                let format = TimerFormat::parse(text_prop(&props, keys::FORMAT));
+                let mut style = TextStyle::from_props(&props);
+                if reading.ended
+                    && let Some(PropValue::Color(c)) = props.get(keys::OVERRUN_COLOR)
+                {
+                    style.color = [c.r, c.g, c.b, c.a];
+                }
+                let text = format.write(reading.seconds());
+                let id = self.text_texture((item.id, 0), text, style, t.width, t.height)?;
+                Some(base(Content::Texture(id)))
+            }
+            SourceKind::Clock => {
+                let format = ClockFormat::parse(text_prop(&props, keys::FORMAT));
+                self.wake_at(self.now_ms + format.next_change_in_ms(self.wall_ms));
+                let text = format.write(self.wall_ms);
+                let id = self.text_texture(
+                    (item.id, 0),
+                    text,
+                    TextStyle::from_props(&props),
+                    t.width,
+                    t.height,
+                )?;
+                Some(base(Content::Texture(id)))
+            }
+            // Lyrics, Bible and live inputs arrive in later milestones.
             _ => None,
         }
     }
 
+    /// The stage message on air, crossfading from the one before while the
+    /// placement's fade runs (M3-05). Timer names in braces show their time.
+    fn message_layers(&mut self, project: &Project, item: &SceneItem, out: &mut Vec<Layer>) {
+        let props = project.effective_props(item);
+        let fade_ms = match props.get(keys::FADE_MS) {
+            Some(PropValue::Number(n)) if n.is_finite() => n.clamp(0.0, 60_000.0) as u32,
+            _ => 0,
+        };
+        let message = &self.live.message;
+        let p = timers::fade_progress(message.since_ms, self.now_ms, fade_ms);
+        let mut texts = Vec::with_capacity(2);
+        let mut next: Option<u64> = None;
+        let shown = [(&message.previous, 1.0 - p), (&message.current, p)];
+        for (slot, (content, opacity)) in (0u8..).zip(shown) {
+            let Some(text) = content.as_ref().and_then(|c| c.text(project)) else {
+                continue;
+            };
+            if opacity <= 0.0 || text.trim().is_empty() {
+                continue;
+            }
+            let (text, wait) =
+                timers::expand_timers(text, project, &self.live, self.now_ms, self.wall_ms);
+            next = match (next, wait) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            texts.push((slot, text, opacity));
+        }
+        if p < 1.0 {
+            self.wake_at(self.now_ms);
+        }
+        if let Some(wait) = next {
+            self.wake_at(self.now_ms + wait);
+        }
+        let t = &item.transform;
+        let style = TextStyle::from_props(&props);
+        for (slot, text, opacity) in texts {
+            let Some(id) =
+                self.text_texture((item.id, slot), text, style.clone(), t.width, t.height)
+            else {
+                continue;
+            };
+            out.push(Layer {
+                rect: [t.x, t.y, t.width, t.height],
+                rotation: t.rotation,
+                opacity: item.opacity * opacity,
+                blend: blend(item.blend),
+                ..Layer::texture(id, [0.0; 4])
+            });
+        }
+    }
+
+    /// The texture of `text` for a layer's `slot`. New text is rasterised
+    /// on the text thread; meanwhile the slot keeps its previous text, and
+    /// only a slot with nothing to show waits for it.
     fn text_texture(
         &mut self,
+        slot: TextSlot,
         text: String,
-        props: &probs_core::props::PropertyBag,
+        style: TextStyle,
         width: f32,
         height: f32,
     ) -> Option<TexId> {
-        let family = match props.get(keys::FONT_FAMILY) {
-            Some(PropValue::Text(f)) => f.clone(),
-            _ => "Inter".to_owned(),
-        };
-        let size = match props.get(keys::FONT_SIZE) {
-            Some(PropValue::Number(n)) => *n as f32,
-            _ => 64.0,
-        };
-        let color = match props.get(keys::COLOR) {
-            Some(PropValue::Color(c)) => [c.r, c.g, c.b, c.a],
-            _ => [255; 4],
-        };
-        let align = match props.get(keys::ALIGN) {
-            Some(PropValue::Text(a)) => TextAlign::parse(a),
-            _ => TextAlign::Center,
-        };
         let (w, h) = (
             (width.round() as u32).clamp(1, 8192),
             (height.round() as u32).clamp(1, 8192),
         );
         let key = TextKey {
             text,
-            family,
-            size: (size * 10.0).round() as u32,
-            color,
-            align,
+            style,
             width: w,
             height: h,
         };
-        let frame = self.frame;
-        if let Some((id, used)) = self.texts.get_mut(&key) {
-            *used = frame;
-            return Some(*id);
+        if let Some(id) = self.use_text(slot, &key) {
+            return Some(id);
         }
-        let style = TextStyle {
-            family: key.family.clone(),
-            size,
-            color,
-            align,
-        };
-        let Fonts::Ready(renderer) = &mut self.fonts else {
-            return None;
-        };
-        let pixels = renderer.rasterize(&key.text, &style, w, h);
-        let id = self.compositor.texture_from_rgba(w, h, &pixels);
-        self.texts.insert(key, (id, frame));
+        let worker = self.worker.as_ref()?;
+        if !self.pending.contains(&key) {
+            if worker.jobs.send(key.clone()).is_err() {
+                return None;
+            }
+            self.pending.insert(key.clone());
+        }
+        let previous = self.last_text.get(&slot).cloned();
+        if let Some(id) = previous.and_then(|p| self.use_text(slot, &p))
+            && !self.sync_text
+        {
+            return Some(id);
+        }
+        // Nothing to show meanwhile: wait, unless the fonts still load.
+        if self.fonts_loaded() || self.sync_text {
+            self.wait_for_text(&key);
+            return self.use_text(slot, &key);
+        }
+        None
+    }
+
+    /// The texture of `key` if it is ready, now shown by `slot`.
+    fn use_text(&mut self, slot: TextSlot, key: &TextKey) -> Option<TexId> {
+        let frame = self.frame;
+        let (id, used) = self.texts.get_mut(key)?;
+        *used = frame;
+        let id = *id;
+        if self.last_text.get(&slot) != Some(key) {
+            self.last_text.insert(slot, key.clone());
+        }
         Some(id)
+    }
+
+    fn wait_for_text(&mut self, key: &TextKey) {
+        while self.pending.contains(key) {
+            let Some(worker) = &self.worker else {
+                return;
+            };
+            match worker.done.recv() {
+                Ok(done) => self.take_text(done),
+                Err(_) => {
+                    self.fonts = Fonts::Failed;
+                    self.worker = None;
+                }
+            }
+        }
+    }
+}
+
+/// A text property, or "" when it is not set.
+fn text_prop<'a>(props: &'a PropertyBag, key: &str) -> &'a str {
+    match props.get(key) {
+        Some(PropValue::Text(t)) => t,
+        _ => "",
     }
 }

@@ -110,6 +110,34 @@ pub mod keys {
     pub const FONT_SIZE: &str = "font_size";
     pub const TEXT: &str = "text";
     pub const ALIGN: &str = "align";
+    /// "top", "middle" (default) or "bottom".
+    pub const VALIGN: &str = "valign";
+    pub const BOLD: &str = "bold";
+    pub const ITALIC: &str = "italic";
+    /// Line spacing as a multiple of the font size (default 1.2).
+    pub const LINE_HEIGHT: &str = "line_height";
+    /// Shrinks the text until it fits its box (default on).
+    pub const AUTO_FIT: &str = "auto_fit";
+    /// Outline width in canvas pixels (0: none).
+    pub const OUTLINE_WIDTH: &str = "outline_width";
+    pub const OUTLINE_COLOR: &str = "outline_color";
+    pub const SHADOW: &str = "shadow";
+    pub const SHADOW_COLOR: &str = "shadow_color";
+    /// Blur radius in canvas pixels.
+    pub const SHADOW_BLUR: &str = "shadow_blur";
+    /// How far the shadow falls, down and to the right, in canvas pixels.
+    pub const SHADOW_OFFSET: &str = "shadow_offset";
+    /// A box behind the text, fitted around it.
+    pub const BOX: &str = "box";
+    pub const BOX_COLOR: &str = "box_color";
+    pub const BOX_PADDING: &str = "box_padding";
+    pub const BOX_RADIUS: &str = "box_radius";
+    /// Timer and clock format (`TimerFormat`, `ClockFormat`).
+    pub const FORMAT: &str = "format";
+    /// A countdown's colour once it reaches zero.
+    pub const OVERRUN_COLOR: &str = "overrun_color";
+    /// Crossfade when the content changes, in milliseconds (0: cut).
+    pub const FADE_MS: &str = "fade_ms";
 }
 
 /// A set of properties, sorted by key so saved files diff cleanly.

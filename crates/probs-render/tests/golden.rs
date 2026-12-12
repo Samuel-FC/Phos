@@ -1,5 +1,6 @@
 //! Golden-image and colour tests of the compositor and renderer (M2-01, M2-04,
-//! M2-10, M2-14). They render offscreen and are skipped without a GPU.
+//! M2-10, M2-14, M3-02 to M3-05). They render offscreen and are skipped
+//! without a GPU (or, for text, without system fonts).
 //!
 //! Golden images live in `tests/golden/`. To accept new output after a
 //! deliberate change: `PROBS_UPDATE_GOLDEN=1 cargo test -p probs-render`.
@@ -25,7 +26,11 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 macro_rules! renderer_or_skip {
     () => {
         match gpu() {
-            Some((device, queue)) => Renderer::new(&device, &queue),
+            Some((device, queue)) => {
+                let mut renderer = Renderer::new(&device, &queue);
+                renderer.set_sync_text(true);
+                renderer
+            }
             None => {
                 eprintln!("skipped: no GPU");
                 return;
@@ -293,6 +298,7 @@ fn text_is_drawn_with_system_fonts() {
         size: 40.0,
         color: [255, 255, 255, 255],
         align: probs_render::text::TextAlign::Center,
+        ..Default::default()
     };
     let pixels = text.rasterize("Welcome home", &style, 400, 80);
     let covered = pixels.chunks(4).filter(|p| p[3] > 128).count();
@@ -395,4 +401,329 @@ fn slideshows_dissolve_fit_and_wake_for_the_next_slide() {
     r.remove_image(&files[1]);
     let (rgba, _) = draw(&mut r, &live, 7_000);
     assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
+}
+
+/// Rasterises with system fonts, or `None` (skip) when there are none.
+fn styled(text: &str, style: &probs_render::text::TextStyle, w: u32, h: u32) -> Option<Vec<u8>> {
+    let mut renderer = probs_render::text::TextRenderer::new();
+    if !renderer.has_fonts() {
+        eprintln!("skipped: no system fonts");
+        return None;
+    }
+    Some(renderer.rasterize(text, style, w, h))
+}
+
+#[test]
+fn text_has_outline_shadow_box_alignment_and_auto_fit() {
+    use probs_render::text::{Outline, Shadow, TextBox, TextStyle, VAlign};
+    let base = TextStyle {
+        family: "Helvetica".into(),
+        size: 40.0,
+        ..Default::default()
+    };
+    let (w, h) = (300u32, 120u32);
+    let at = |p: &[u8], x: u32, y: u32| pixel(p, w, x, y);
+    let count = |p: &[u8], f: &dyn Fn(&[u8]) -> bool| p.chunks(4).filter(|c| f(c)).count();
+
+    // Outline: red around white glyphs.
+    let outlined = TextStyle {
+        outline: Some(Outline {
+            width: 4.0,
+            color: [255, 0, 0, 255],
+        }),
+        ..base.clone()
+    };
+    let Some(p) = styled("HOME", &outlined, w, h) else {
+        return;
+    };
+    let red = count(&p, &|c| c[3] > 200 && c[0] > 200 && c[1] < 60);
+    let white = count(&p, &|c| c[3] > 200 && c[0] > 200 && c[1] > 200);
+    assert!(red > 300 && white > 300, "red {red}, white {white}");
+
+    // A box fitted around the text, with rounded corners, inside the layer.
+    let boxed = TextStyle {
+        text_box: Some(TextBox {
+            color: [0, 0, 255, 255],
+            padding: 10.0,
+            radius: 8.0,
+        }),
+        ..base.clone()
+    };
+    let p = styled("Hi", &boxed, w, h).unwrap();
+    // 40 px text (48 px lines) in the middle of 100 px: the box spans 26..94.
+    assert_eq!(at(&p, w / 2, 30)[2], 255, "box above the text");
+    assert_eq!(at(&p, w / 2, 20)[3], 0, "nothing above the box");
+    assert_eq!(at(&p, 2, h / 2)[3], 0, "the box hugs the text");
+    let blue = count(&p, &|c| c[3] == 255 && c[2] == 255 && c[0] == 0);
+    assert!(blue > 1000, "{blue}");
+
+    // A shadow falls down and to the right: dark, half-transparent pixels.
+    let shadowed = TextStyle {
+        shadow: Some(Shadow {
+            color: [0, 0, 0, 255],
+            blur: 3.0,
+            offset: 6.0,
+        }),
+        ..base.clone()
+    };
+    let p = styled("HOME", &shadowed, w, h).unwrap();
+    let dark = count(&p, &|c| c[3] > 100 && c[0] < 40);
+    assert!(dark > 200, "{dark}");
+
+    // Top and bottom alignment.
+    let rows_used = |p: &[u8]| -> (u32, u32) {
+        let used: Vec<u32> = (0..h)
+            .filter(|y| (0..w).any(|x| at(p, x, *y)[3] > 0))
+            .collect();
+        (used[0], *used.last().unwrap())
+    };
+    let top = styled(
+        "Hi",
+        &TextStyle {
+            valign: VAlign::Top,
+            ..base.clone()
+        },
+        w,
+        h,
+    )
+    .unwrap();
+    let bottom = styled(
+        "Hi",
+        &TextStyle {
+            valign: VAlign::Bottom,
+            ..base.clone()
+        },
+        w,
+        h,
+    )
+    .unwrap();
+    assert!(rows_used(&top).1 < h / 2, "top: {:?}", rows_used(&top));
+    assert!(
+        rows_used(&bottom).0 > h / 2,
+        "bottom: {:?}",
+        rows_used(&bottom)
+    );
+
+    // Auto-fit shrinks a long line into the box; without it, it wraps and
+    // runs off the bottom.
+    let long = "Welcome to the morning service, we are glad you are here";
+    let big = TextStyle {
+        size: 80.0,
+        ..base.clone()
+    };
+    let fitted = styled(long, &big, w, 60).unwrap();
+    let edge_empty = |p: &[u8], y: u32| (0..w).all(|x| pixel(p, w, x, y)[3] == 0);
+    assert!(edge_empty(&fitted, 0) && edge_empty(&fitted, 59), "fits");
+    let covered = fitted.chunks(4).filter(|c| c[3] > 128).count();
+    assert!(covered > 300, "still readable: {covered}");
+    let clipped = styled(
+        long,
+        &TextStyle {
+            auto_fit: false,
+            ..big
+        },
+        w,
+        60,
+    )
+    .unwrap();
+    assert!(!edge_empty(&clipped, 59), "without auto-fit it overflows");
+}
+
+/// A 320×90 stage screen showing an element of `kind` over the whole
+/// canvas, with a 90 s countdown called "Countdown" (`$TIMER` in `kind` is
+/// its id).
+fn stage_with(kind: &str) -> (Project, LiveState) {
+    let mut project = Project::default();
+    let mut live = LiveState::default();
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"screen.create","name":"Stage","width":320,"height":90}"#,
+    );
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"scene.create","name":"S"}"#,
+    );
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"timer.create","name":"Countdown","kind":{"type":"countdown","seconds":90}}"#,
+    );
+    let timer = project.timers.keys().next().unwrap().to_string();
+    let kind = kind.replace("$TIMER", &timer);
+    for json in [
+        format!(r#"{{"type":"source.create","name":"Thing","kind":{kind}}}"#),
+        r#"{"type":"item.add","screen":"Stage","scene":"S","source":"Thing"}"#.to_owned(),
+        r#"{"type":"scene.take","scene":"S"}"#.to_owned(),
+    ] {
+        run(&mut project, &mut live, &json);
+    }
+    (project, live)
+}
+
+fn draw_stage(
+    r: &mut Renderer,
+    project: &Project,
+    live: &LiveState,
+    now: u64,
+    wall: u64,
+) -> (Vec<u8>, u64) {
+    let screen = &project.screens[0];
+    r.set_live_at(now, wall, live);
+    r.begin_draw();
+    let target = r.compositor.render_target(320, 90);
+    let mut encoder = r
+        .compositor
+        .device()
+        .create_command_encoder(&Default::default());
+    // Past the scene's own transition.
+    r.render_program(
+        &mut encoder,
+        target,
+        project,
+        screen,
+        &live.screen(screen.id),
+        now + 10_000_000,
+    );
+    r.compositor.queue().submit([encoder.finish()]);
+    (r.compositor.read_rgba(target).unwrap(), r.wake_ms())
+}
+
+/// The brightest red, green and blue on the canvas.
+fn brightest(rgba: &[u8]) -> [u8; 3] {
+    rgba.chunks(4).fold([0; 3], |m, c| {
+        [m[0].max(c[0]), m[1].max(c[1]), m[2].max(c[2])]
+    })
+}
+
+#[test]
+fn timers_tick_turn_red_at_zero_and_the_clock_wakes_each_minute() {
+    let mut r = renderer_or_skip!();
+    r.wait_for_fonts();
+    if !r.has_fonts() {
+        eprintln!("skipped: no system fonts");
+        return;
+    }
+    let (project, mut live) = stage_with(r#"{"type":"timer","timer":"$TIMER"}"#);
+    run(
+        &mut project.clone(),
+        &mut live,
+        r#"{"type":"timer.start","timer":"Countdown"}"#,
+    );
+    let id = *project.timers.keys().next().unwrap();
+    let since = live.timer(id).since_ms;
+    // Running: white digits, and a redraw when the second changes.
+    let (rgba, wake) = draw_stage(&mut r, &project, &live, since + 300, 0);
+    assert_eq!(wake, since + 1000);
+    assert_eq!(brightest(&rgba), [255, 255, 255]);
+    // At 0:00 it stops, in the overrun colour (red).
+    run(
+        &mut project.clone(),
+        &mut live,
+        r#"{"type":"timer.set","timer":"Countdown","seconds":0}"#,
+    );
+    let (rgba, wake) = draw_stage(&mut r, &project, &live, since + 5000, 0);
+    assert_eq!(wake, u64::MAX, "nothing changes by itself");
+    let [red, green, _] = brightest(&rgba);
+    assert!(
+        red == 255 && green < 100,
+        "red, not white: {:?}",
+        brightest(&rgba)
+    );
+
+    // The clock wakes when the minute changes.
+    let (project, live) = stage_with(r#"{"type":"clock"}"#);
+    let wall = ((14 * 60 + 5) * 60 + 30) * 1000;
+    let (rgba, wake) = draw_stage(&mut r, &project, &live, 1000, wall);
+    assert_eq!(wake, 1000 + 30_000);
+    assert_eq!(brightest(&rgba), [255, 255, 255]);
+}
+
+#[test]
+fn stage_messages_crossfade_and_show_running_timers() {
+    let mut r = renderer_or_skip!();
+    r.wait_for_fonts();
+    if !r.has_fonts() {
+        eprintln!("skipped: no system fonts");
+        return;
+    }
+    let (mut project, mut live) = stage_with(r#"{"type":"stage_message"}"#);
+    // Nothing shown: black.
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 0, 0);
+    assert_eq!(brightest(&rgba), [0, 0, 0]);
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"message.create","name":"Wrap","text":"Wrap up in {countdown}"}"#,
+    );
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"timer.start","timer":"Countdown"}"#,
+    );
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"message.show","message":"Wrap"}"#,
+    );
+    let since = live.message.since_ms;
+    // Half way through the default 400 ms fade in: half bright (in linear
+    // light, so 188 in sRGB), and redrawn every frame.
+    let (rgba, wake) = draw_stage(&mut r, &project, &live, since + 200, 0);
+    let [v, _, _] = brightest(&rgba);
+    assert!(v.abs_diff(188) <= 4, "half faded in: {v}");
+    assert_eq!(wake, since + 200);
+    // Faded in; the running countdown in it wakes it every second.
+    let (rgba, wake) = draw_stage(&mut r, &project, &live, since + 400, 0);
+    assert_eq!(brightest(&rgba), [255, 255, 255]);
+    let timer_since = live.timer(*project.timers.keys().next().unwrap()).since_ms;
+    assert!(
+        wake > since + 400 && wake <= timer_since + 1000 + 400,
+        "{wake}"
+    );
+    // Hiding fades it out.
+    run(&mut project, &mut live, r#"{"type":"message.hide"}"#);
+    let hidden = live.message.since_ms;
+    let (rgba, _) = draw_stage(&mut r, &project, &live, hidden + 200, 0);
+    assert!(brightest(&rgba)[0].abs_diff(188) <= 4);
+    let (rgba, _) = draw_stage(&mut r, &project, &live, hidden + 400, 0);
+    assert_eq!(brightest(&rgba), [0, 0, 0]);
+}
+
+#[test]
+fn new_text_is_rasterised_off_the_render_thread_keeping_the_old_text_up() {
+    let mut r = renderer_or_skip!();
+    r.set_sync_text(false);
+    r.wait_for_fonts();
+    if !r.has_fonts() {
+        eprintln!("skipped: no system fonts");
+        return;
+    }
+    let (mut project, mut live) = stage_with(r#"{"type":"text"}"#);
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"source.set_prop","source":"Thing","key":"text","value":{"text":"Welcome"}}"#,
+    );
+    // Nothing to show yet: the first draw waits for its text.
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 0, 0);
+    assert_eq!(brightest(&rgba), [255, 255, 255]);
+    r.poll_text();
+    // New text (red) is rasterised on the text thread: the frame keeps the
+    // old text instead of waiting.
+    run(
+        &mut project,
+        &mut live,
+        r##"{"type":"source.set_prop","source":"Thing","key":"color","value":{"color":"#ff0000"}}"##,
+    );
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 0, 0);
+    assert_eq!(brightest(&rgba), [255, 255, 255], "the old text meanwhile");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !r.poll_text() {
+        assert!(std::time::Instant::now() < deadline, "the text never came");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 0, 0);
+    assert_eq!(brightest(&rgba), [255, 0, 0], "then the new text");
 }

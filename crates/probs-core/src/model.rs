@@ -494,9 +494,13 @@ pub enum SourceKind {
         fade_ms: u32,
     },
     Text,
+    /// Shows a timer (M3-01); its look is set per placement.
     Timer {
         timer: TimerId,
     },
+    /// The time of day.
+    Clock,
+    /// The stage message on air (M3-03), wherever this is placed.
     StageMessage,
     LyricsCurrent,
     LyricsNext,
@@ -536,6 +540,7 @@ impl SourceKind {
             Self::Slideshow { .. } => "Slideshow",
             Self::Text => "Text",
             Self::Timer { .. } => "Timer",
+            Self::Clock => "Clock",
             Self::StageMessage => "Stage message",
             Self::LyricsCurrent => "Lyrics (current)",
             Self::LyricsNext => "Lyrics (next)",
@@ -557,15 +562,29 @@ impl SourceKind {
                 .with(keys::COLOR, PropValue::Color(Rgba::WHITE))
                 .with(keys::ALIGN, PropValue::Text("center".into()))
         };
+        // Changing content crossfades (M3-05).
+        let fading = || text().with(keys::FADE_MS, PropValue::Number(400.0));
         match self {
             Self::Color => PropertyBag::new().with(keys::COLOR, PropValue::Color(Rgba::BLACK)),
             Self::Text => text().with(keys::TEXT, PropValue::Text(String::new())),
-            Self::Timer { .. }
-            | Self::StageMessage
+            Self::Timer { .. } => text()
+                .with(
+                    keys::FORMAT,
+                    PropValue::Text(crate::timers::TimerFormat::Auto.as_str().into()),
+                )
+                .with(
+                    keys::OVERRUN_COLOR,
+                    PropValue::Color(Rgba::rgb(0xff, 0x3b, 0x30)),
+                ),
+            Self::Clock => text().with(
+                keys::FORMAT,
+                PropValue::Text(crate::timers::ClockFormat::H24.as_str().into()),
+            ),
+            Self::StageMessage
             | Self::LyricsCurrent
             | Self::LyricsNext
             | Self::BibleVerse
-            | Self::BibleReference => text(),
+            | Self::BibleReference => fading(),
             _ => PropertyBag::new(),
         }
     }
@@ -576,7 +595,8 @@ pub struct TimerDef {
     pub id: TimerId,
     pub name: String,
     pub kind: TimerKind,
-    /// Keep counting past zero (shown as negative).
+    /// A countdown keeps counting past zero (shown as -0:12) instead of
+    /// stopping at 0:00, the default (Samuel, 2026-12-12).
     #[serde(default)]
     pub overrun: bool,
 }
@@ -586,7 +606,8 @@ pub struct TimerDef {
 pub enum TimerKind {
     /// Counts down from a duration.
     Countdown { seconds: u32 },
-    /// Counts down to a time of day, "HH:MM" local time.
+    /// Counts down to a time of day, "HH:MM" local time. It follows the
+    /// clock, so it needs no start or stop.
     CountdownTo { time: String },
     /// Counts up from zero.
     Stopwatch,

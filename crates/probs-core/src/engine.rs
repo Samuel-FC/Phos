@@ -14,11 +14,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::apply::{CommandError, Reply, apply};
+use crate::clock;
 use crate::command::{Command, Effect, Origin};
+use crate::ids::TimerId;
 use crate::live::LiveState;
 use crate::model::Project;
 use crate::outputs::{Outputs, apply_output};
 use crate::persist::{self, Recovery};
+use crate::timers;
 
 /// How many document edits can be undone.
 const UNDO_DEPTH: usize = 200;
@@ -62,6 +65,8 @@ pub enum Event {
     },
     /// The project was saved.
     Saved { path: PathBuf },
+    /// A countdown reached zero. Without overrun it stopped at 0:00.
+    TimerEnded { timer: TimerId, name: String },
 }
 
 /// File operations. They are not [`Command`]s because the API must not be
@@ -410,12 +415,38 @@ fn run(
     };
     let mut next_autosave = Instant::now() + AUTOSAVE_EVERY;
     loop {
-        let timeout = next_autosave.saturating_duration_since(Instant::now());
-        let message = match rx.recv_timeout(timeout) {
+        let now = Instant::now();
+        let now_ms = clock::now_ms();
+        // Wake for the autosave, or when a countdown reaches zero.
+        let deadline = timers::next_end_ms(&state.project, &state.live, now_ms)
+            .map(|end| now + Duration::from_millis(end.saturating_sub(now_ms)))
+            .map_or(next_autosave, |end| end.min(next_autosave));
+        let message = match rx.recv_timeout(deadline.saturating_duration_since(now)) {
             Ok(message) => message,
             Err(RecvTimeoutError::Timeout) => {
-                state.autosave();
-                next_autosave = Instant::now() + AUTOSAVE_EVERY;
+                let ended = timers::end_timers(&state.project, &mut state.live, clock::now_ms());
+                if !ended.is_empty() {
+                    state.revision += 1;
+                    snapshot.store(Arc::new(state.snapshot()));
+                    broadcast(Event::Changed {
+                        revision: state.revision,
+                        command: "timer.ended".into(),
+                        origin: Origin::Internal,
+                    });
+                    for id in ended {
+                        let name = state
+                            .project
+                            .timers
+                            .get(&id)
+                            .map(|t| t.name.clone())
+                            .unwrap_or_default();
+                        broadcast(Event::TimerEnded { timer: id, name });
+                    }
+                }
+                if Instant::now() >= next_autosave {
+                    state.autosave();
+                    next_autosave = Instant::now() + AUTOSAVE_EVERY;
+                }
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
@@ -549,6 +580,38 @@ mod tests {
         h.execute(Command::Undo, Origin::Ui).unwrap();
         assert!(h.snapshot().project.screens.is_empty());
         assert!(h.execute(Command::Undo, Origin::Ui).is_err());
+    }
+
+    #[test]
+    fn a_countdown_ends_by_itself_and_reports_it() {
+        let engine = engine();
+        let h = engine.handle();
+        h.execute(
+            cmd(r#"{"type":"timer.create","name":"Walk-in","kind":{"type":"countdown","seconds":1}}"#),
+            Origin::Api,
+        )
+        .unwrap();
+        let events = h.subscribe();
+        h.execute(
+            cmd(r#"{"type":"timer.start","timer":"walk-in"}"#),
+            Origin::Api,
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ended = loop {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Event::TimerEnded { name, .. }) => break name,
+                Ok(_) => continue,
+                Err(e) => panic!("no timer_ended event: {e}"),
+            }
+        };
+        assert_eq!(ended, "Walk-in");
+        let snap = h.snapshot();
+        let (id, def) = snap.project.timers.first().unwrap();
+        let state = snap.live.timer(*id);
+        assert!(state.ended && !state.running, "stopped at 0:00");
+        let reading = timers::read(def, &state, clock::now_ms(), 0);
+        assert_eq!(reading.seconds(), 0);
     }
 
     #[test]
