@@ -84,6 +84,8 @@ pub struct Renderer {
     /// Two scene buffers per canvas size, for transitions.
     scratch: HashMap<[u32; 2], [TexId; 2]>,
     frame: u64,
+    /// The current frame of each playing video source.
+    videos: HashMap<SourceId, TexId>,
     /// The images of each slideshow folder, in show order.
     slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
     /// Where the slideshows are, and the time the frame is drawn for.
@@ -119,11 +121,28 @@ impl Renderer {
             images: HashMap::new(),
             scratch: HashMap::new(),
             frame: 0,
+            videos: HashMap::new(),
             slide_folders: HashMap::new(),
             slideshows: BTreeMap::new(),
             now_ms: 0,
             shown_slides: HashMap::new(),
             wake_ms: u64::MAX,
+        }
+    }
+
+    /// Shows a new frame of a video source (sRGB BGRA rows).
+    pub fn set_video_frame(&mut self, source: SourceId, width: u32, height: u32, bgra: &[u8]) {
+        let id = match self.videos.get(&source) {
+            Some(id) => self.compositor.update_video(*id, width, height, bgra),
+            None => self.compositor.video_from_bgra(width, height, bgra),
+        };
+        self.videos.insert(source, id);
+    }
+
+    /// The video is no longer played: its frame goes.
+    pub fn remove_video(&mut self, source: SourceId) {
+        if let Some(id) = self.videos.remove(&source) {
+            self.compositor.remove(id);
         }
     }
 
@@ -509,8 +528,11 @@ impl Renderer {
                     ..base(Content::Solid)
                 })
             }
-            SourceKind::Image { path } => {
-                let id = *self.images.get(path)?;
+            SourceKind::Image { .. } | SourceKind::Video { .. } => {
+                let id = match &source.kind {
+                    SourceKind::Image { path } => *self.images.get(path)?,
+                    _ => *self.videos.get(&item.source)?,
+                };
                 let [w, h] = self.compositor.size(id)?;
                 let (w, h) = (w as f32, h as f32);
                 let crop = t.crop;

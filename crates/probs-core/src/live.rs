@@ -21,6 +21,77 @@ pub struct LiveState {
     /// 1 since launch.
     #[serde(default)]
     pub slideshows: BTreeMap<SourceId, SlideshowLive>,
+    /// Where each video and audio element is. It starts from the beginning
+    /// when it goes on air (its scene is taken on some screen); one without
+    /// an entry stands at its start.
+    #[serde(default)]
+    pub media: BTreeMap<SourceId, MediaLive>,
+}
+
+/// A video's position, anchored in time like a slideshow's: at `since_ms`
+/// it was at `position_ms`, and it runs on from there while playing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MediaLive {
+    pub position_ms: u64,
+    pub since_ms: u64,
+    pub playing: bool,
+}
+
+impl MediaLive {
+    /// Where the video is at `now_ms`, from its start (it may run past the
+    /// end: looping wraps it, otherwise the last frame stays).
+    pub fn media_ms(&self, now_ms: u64) -> u64 {
+        if self.playing {
+            self.position_ms + now_ms.saturating_sub(self.since_ms)
+        } else {
+            self.position_ms
+        }
+    }
+
+    /// Playing from the start, now.
+    pub fn started(now_ms: u64) -> Self {
+        Self {
+            position_ms: 0,
+            since_ms: now_ms,
+            playing: true,
+        }
+    }
+
+    pub fn set_playing(&self, playing: bool, now_ms: u64) -> Self {
+        Self {
+            position_ms: self.media_ms(now_ms),
+            since_ms: now_ms,
+            playing,
+        }
+    }
+}
+
+/// The video sources on air: in a scene that is the program (or still
+/// fading out) of some screen.
+pub fn media_on_air(project: &Project, live: &LiveState) -> BTreeSet<SourceId> {
+    let mut on_air = BTreeSet::new();
+    let now = clock::now_ms();
+    for screen in &project.screens {
+        let slot = live.screen(screen.id);
+        let from = slot
+            .transition
+            .filter(|t| t.progress(now) < 1.0)
+            .and_then(|t| t.from);
+        for scene in slot.program.into_iter().chain(from) {
+            let Some(instance) = screen.instances.get(&scene) else {
+                continue;
+            };
+            for item in instance.items.iter().filter(|i| i.visible) {
+                if matches!(
+                    project.sources.get(&item.source).map(|s| &s.kind),
+                    Some(crate::model::SourceKind::Video { .. })
+                ) {
+                    on_air.insert(item.source);
+                }
+            }
+        }
+    }
+    on_air
 }
 
 /// A slideshow's position, anchored in time: `slide` was shown at
@@ -196,12 +267,29 @@ impl LiveState {
         self.slideshows.get(&id).copied().unwrap_or_default()
     }
 
+    pub fn media(&self, id: SourceId) -> MediaLive {
+        self.media.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Starts the videos that just went on air from the beginning, and
+    /// forgets the ones that left (so they stand on their first frame).
+    pub fn follow_media(&mut self, before: &BTreeSet<SourceId>, after: &BTreeSet<SourceId>) {
+        let now = clock::now_ms();
+        for id in after.difference(before) {
+            self.media.insert(*id, MediaLive::started(now));
+        }
+        for id in before.difference(after) {
+            self.media.remove(id);
+        }
+    }
+
     /// Drops what no longer exists after a document change or undo: removed
     /// screens, and scenes that were deleted.
     pub fn retain_valid(&mut self, project: &Project) {
         self.screens.retain(|id, _| project.screen(*id).is_some());
         self.slideshows
             .retain(|id, _| project.sources.contains_key(id));
+        self.media.retain(|id, _| project.sources.contains_key(id));
         for live in self.screens.values_mut() {
             for slot in [&mut live.program, &mut live.preview] {
                 if slot.is_some_and(|s| project.scene(s).is_none()) {

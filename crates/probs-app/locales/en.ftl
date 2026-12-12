@@ -274,3 +274,11 @@ slideshow-fade-hint = How long one slide takes to dissolve into the next (0 cuts
 slideshow-slides = Slides ({ $count })
 slideshow-folder-missing = Folder not found
 slideshow-empty = No images yet
+
+## Video (M2-06)
+video-play = Play
+video-pause = Pause
+video-restart = Restart
+video-loop = Loop
+video-hint = A video starts from the beginning when its scene goes on air.
+video-failed = Cannot play: { $reason }

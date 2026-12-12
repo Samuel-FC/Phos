@@ -181,6 +181,12 @@ Audio RT thread: sources → per-screen bus → CoreAudio device / DeckLink & ND
   - NDI runs on a timer clocked at the canvas rate.
   - Preview canvases render only when visible, throttled to the UI rate.
 - **Video import (macOS):** AVAssetReader produces a CVPixelBuffer (NV12 or P010). CVMetalTextureCache turns it into an MTLTexture, which is wrapped as a wgpu texture through the hal interop. A YUV→RGB shader applies the BT.709 or BT.2020 matrix and range.
+  - **As built (M2-06), first version:**
+    - AVAssetReader asks VideoToolbox for **BGRA** pixel buffers, so the hardware decoder applies the colour matrix and range. Each frame is copied once into a `Vec`, then `write_texture` uploads it into a `Bgra8UnormSrgb` texture per video source.
+    - At 1080p30 a debug build used about 21 % CPU, with no dropped frames.
+    - The zero-copy IOSurface/CVMetalTextureCache path above is the optimisation for 4K60 when it is needed. It does not change the API (`probs_media::VideoOpener`/`VideoReader`).
+  - One `VideoPlayer` thread per video source (shared by every placement) follows a playhead computed from `LiveState.media` and `clock::now_ms()`. It decodes just ahead and reopens the file for restarts, loops and jumps. Frames go to the render thread as `RenderMessage::VideoFrame`.
+  - Videos play while their scene is on a program, in a preview or fading out. Each one gets a player then; preview-only videos stand on their first frame.
 - **Readback (DeckLink/NDI):** a compute shader converts RGBA → UYVY (8-bit) or v210 (10-bit) on the GPU. The result goes through a ring of 3 mapped staging buffers to the sink thread, so the CPU never blocks the GPU.
 - **Colour:** work in linear light with sRGB textures. Outputs are Rec.709/sRGB. HDR is out of scope for v1.
 - **As built (M2):**

@@ -169,6 +169,15 @@ pub enum Command {
     /// Stays on the slide shown until next, previous, go to or play.
     #[serde(rename = "slideshow.pause")]
     SlideshowPause { source: Ref },
+    /// Plays a video on from where it is (videos start by themselves when
+    /// they go on air).
+    #[serde(rename = "media.play")]
+    MediaPlay { source: Ref },
+    #[serde(rename = "media.pause")]
+    MediaPause { source: Ref },
+    /// Plays a video from the beginning.
+    #[serde(rename = "media.restart")]
+    MediaRestart { source: Ref },
     /// Sends a screen to a display (or later a DeckLink port or NDI) on this
     /// Mac. Replies with the new output's id. Outputs start disengaged.
     #[serde(rename = "output.add")]
@@ -309,7 +318,10 @@ impl Command {
             | Self::SlideshowPrevious { .. }
             | Self::SlideshowGoTo { .. }
             | Self::SlideshowPlay { .. }
-            | Self::SlideshowPause { .. } => Effect::Live,
+            | Self::SlideshowPause { .. }
+            | Self::MediaPlay { .. }
+            | Self::MediaPause { .. }
+            | Self::MediaRestart { .. } => Effect::Live,
             Self::Undo | Self::Redo => Effect::History,
             Self::OutputAdd { .. }
             | Self::OutputRemove { .. }

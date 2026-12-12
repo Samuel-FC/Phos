@@ -406,6 +406,38 @@ impl Compositor {
         }
     }
 
+    /// A texture for video frames (sRGB BGRA rows, as VideoToolbox decodes
+    /// them). Frames replace each other, so there are no mipmaps.
+    pub fn video_from_bgra(&mut self, width: u32, height: u32, bgra: &[u8]) -> TexId {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("probs video"),
+            size: extent(width, height),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.write(&texture, width, height, bgra);
+        self.insert(texture)
+    }
+
+    /// Shows the next frame of a video (see [`Self::video_from_bgra`]).
+    pub fn update_video(&mut self, id: TexId, width: u32, height: u32, bgra: &[u8]) -> TexId {
+        match self.textures.get(&id) {
+            Some(t) if t.texture.width() == width && t.texture.height() == height => {
+                let texture = t.texture.clone();
+                self.write(&texture, width, height, bgra);
+                id
+            }
+            _ => {
+                self.remove(id);
+                self.video_from_bgra(width, height, bgra)
+            }
+        }
+    }
+
     fn write(&self, texture: &wgpu::Texture, width: u32, height: u32, rgba: &[u8]) {
         let expected = (width as usize) * (height as usize) * 4;
         if rgba.len() < expected {

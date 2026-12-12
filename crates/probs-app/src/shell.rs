@@ -370,6 +370,7 @@ impl App {
             if let Some(media) = &w.media {
                 workspace.media_status = media.statuses();
                 workspace.slide_folders = media.slide_folders();
+                workspace.video_status = media.video_statuses();
             }
             workspace.displays = w
                 .outputs

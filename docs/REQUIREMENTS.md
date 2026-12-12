@@ -127,6 +127,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 - [ ] The ProPresenter version and library location, for the importer.
 - [ ] The current livestream chain (ATEM? a separate encoder PC?), to confirm the DeckLink/NDI output setup.
 - [ ] Should outputs come back on air by themselves after ProBS restarts (e.g. after a crash)? For now every launch starts with outputs off and ⌘1 engages them all (ADR-017).
+- [ ] Video playback (provisional default, M2-06, the usual OBS/ProPresenter behaviour): a video starts from the beginning when its scene goes on air on some screen, keeps playing while it stays on air (also while a scene with the same video replaces it), and stands on its first frame in Preview. Looping is per video (default on). `media.play`, `media.pause` and `media.restart` work over the API. Confirm, or say what the church needs (e.g. keep the position when a scene comes back).
 - [x] Direct-mode screens in a linked group take scenes live immediately (decided 2026-12-12, see Later decisions).
 - [x] **Several outputs per screen** confirmed (2026-12-12, ADR-011).
 - [ ] Review the mockup canvas and give feedback (it goes in the `UI.md` feedback log).

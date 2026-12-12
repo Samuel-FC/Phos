@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::canvas_editor::{CanvasEditor, EditorAction};
 use crate::fonts;
 use crate::i18n::{t, tf};
+use crate::media::VideoStatus;
 use crate::theme::palette;
 
 const MIN_COLUMN: f32 = 240.0;
@@ -177,6 +178,8 @@ pub(crate) struct Workspace {
     pub(crate) editor_canvas: Option<(ScreenId, SceneId, egui::TextureId)>,
     /// The images of each slideshow folder, in show order.
     pub(crate) slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
+    /// The length of each played video, or why it does not play.
+    pub(crate) video_status: HashMap<SourceId, VideoStatus>,
 }
 
 impl Workspace {
@@ -199,6 +202,7 @@ impl Workspace {
             canvas_editor: None,
             editor_canvas: None,
             slide_folders: HashMap::new(),
+            video_status: HashMap::new(),
         }
     }
 
@@ -934,6 +938,7 @@ impl Workspace {
                 );
                 ui.add_space(8.0);
                 self.media_file(ui, source);
+                self.video_controls(ui, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
                 self.source_defaults(ui, source.id, &source.props);
             } else {
@@ -1058,8 +1063,74 @@ impl Workspace {
         ui.add_space(10.0);
         section(ui, t("global-defaults"));
         self.media_file(ui, source);
+        self.video_controls(ui, live, source);
         self.slideshow(ui, live, source);
         self.source_defaults(ui, source.id, &source.props);
+    }
+
+    /// A video's position and length, Loop, and Play/Pause and Restart.
+    fn video_controls(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
+        let SourceKind::Video { path, looping } = &source.kind else {
+            return;
+        };
+        let id = Ref::from(source.id);
+        let state = live.media(source.id);
+        let status = self.video_status.get(&source.id);
+        if let Some(VideoStatus::Failed(why)) = status {
+            ui.label(
+                RichText::new(tf("video-failed", &[("reason", why)]))
+                    .small()
+                    .color(palette::WARN),
+            );
+        }
+        let now = probs_core::clock::now_ms();
+        if let Some(VideoStatus::Playing(info)) = status {
+            let at = probs_media::video::file_time(
+                probs_media::Playhead {
+                    media_ms: state.media_ms(now),
+                    looping: *looping,
+                },
+                info.duration_ms,
+            );
+            ui.label(format!(
+                "{} / {}",
+                clock_time(at),
+                clock_time(info.duration_ms)
+            ));
+            if state.playing {
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            }
+        }
+        ui.horizontal(|ui| {
+            let (label, command) = if state.playing {
+                (t("video-pause"), Command::MediaPause { source: id.clone() })
+            } else {
+                (t("video-play"), Command::MediaPlay { source: id.clone() })
+            };
+            if ui.button(label).clicked() {
+                self.run(command);
+            }
+            if ui.button(t("video-restart")).clicked() {
+                self.run(Command::MediaRestart { source: id.clone() });
+            }
+            let mut looped = *looping;
+            if ui.checkbox(&mut looped, t("video-loop")).changed() {
+                self.run(Command::SourceUpdate {
+                    source: id.clone(),
+                    name: None,
+                    kind: Some(SourceKind::Video {
+                        path: path.clone(),
+                        looping: looped,
+                    }),
+                });
+            }
+        });
+        ui.label(
+            RichText::new(t("video-hint"))
+                .small()
+                .color(palette::TEXT_DIM),
+        );
+        ui.add_space(6.0);
     }
 
     /// A slideshow's slides, where it is, and its controls: previous, play or
@@ -1625,6 +1696,14 @@ impl Workspace {
                                                 .get(path)
                                                 .filter(|s| **s != MediaStatus::Loading)
                                                 .and_then(status_warning),
+                                            SourceKind::Video { .. } => {
+                                                match self.video_status.get(&source.id) {
+                                                    Some(VideoStatus::Failed(why)) => {
+                                                        Some(tf("video-failed", &[("reason", why)]))
+                                                    }
+                                                    _ => None,
+                                                }
+                                            }
                                             SourceKind::Slideshow { folder, files, .. } => {
                                                 slideshow_warning(
                                                     folder.as_deref(),
@@ -2184,6 +2263,16 @@ fn outputs_editor(
             }
         }
     });
+}
+
+/// "1:05" or "1:02:03".
+fn clock_time(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
 }
 
 /// A slideshow that changes slides every 5 s with a 1 s dissolve.
