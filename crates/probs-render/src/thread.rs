@@ -1,0 +1,673 @@
+//! The render thread and its per-screen frame scheduler (M2-02, M2-03).
+//!
+//! One thread owns the [`Renderer`]. Every screen has its own deadline at its
+//! canvas frame rate. A screen is drawn when it is due *and* something it
+//! shows changed (a command, a running transition, a new image), so a still
+//! service costs almost nothing. The program and preview textures are shared
+//! with the UI as texture views ([`Monitors`]); wgpu orders the submissions of
+//! both threads on the one queue, so the UI never samples a half-drawn frame.
+//! The thread never waits on the UI.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use probs_core::clock;
+use probs_core::ids::{OutputId, SceneId, ScreenId};
+use probs_core::model::Mode;
+use probs_core::{EngineHandle, Snapshot};
+
+use crate::{Renderer, TexId};
+
+/// The textures of one screen, for the UI monitors. The views read the
+/// stored sRGB bytes as they are (gamma-encoded), as egui expects.
+#[derive(Clone)]
+pub struct MonitorViews {
+    pub size: [u32; 2],
+    pub program: wgpu::TextureView,
+    pub preview: wgpu::TextureView,
+    /// Changes whenever the textures are recreated (e.g. a new canvas size).
+    pub generation: u64,
+}
+
+/// Per-screen render statistics, shown in the UI.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenStats {
+    /// The canvas frame rate.
+    pub target_fps: f64,
+    /// Frames actually drawn in the last second (0 when nothing changes).
+    pub fps: f64,
+    /// CPU time to build and submit the last frame.
+    pub frame_ms: f64,
+    /// Submit-to-done time of the last frame on the GPU.
+    pub gpu_ms: f64,
+    /// Frames that started more than one frame late, since launch.
+    pub dropped: u64,
+}
+
+/// The canvas editor's texture: one scene of one screen, drawn whatever is
+/// live (no transitions, no panic).
+#[derive(Clone)]
+pub struct EditorView {
+    pub screen: ScreenId,
+    pub scene: SceneId,
+    pub size: [u32; 2],
+    pub view: wgpu::TextureView,
+    /// Changes whenever the texture is recreated.
+    pub generation: u64,
+}
+
+pub type Monitors = Arc<Mutex<HashMap<ScreenId, MonitorViews>>>;
+pub type Editor = Arc<Mutex<Option<EditorView>>>;
+pub type Stats = Arc<Mutex<HashMap<ScreenId, ScreenStats>>>;
+
+/// Messages to the render thread.
+pub enum RenderMessage {
+    /// Decoded pixels of an image file (sRGB RGBA, straight alpha).
+    Image {
+        path: PathBuf,
+        width: u32,
+        height: u32,
+        rgba: Arc<Vec<u8>>,
+    },
+    /// The image can no longer be shown.
+    ImageGone(PathBuf),
+    /// Something outside the snapshot changed: redraw everything.
+    Invalidate,
+    /// Show a screen's program on a surface (an output window), configured
+    /// by the caller (who has the adapter). Use an sRGB format.
+    AttachOutput {
+        output: OutputId,
+        screen: ScreenId,
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+    },
+    /// The output's window changed size (in pixels).
+    ResizeOutput {
+        output: OutputId,
+        width: u32,
+        height: u32,
+    },
+    DetachOutput(OutputId),
+    /// Draw this scene of this screen for the canvas editor, or stop.
+    Editor(Option<(ScreenId, SceneId)>),
+    /// The images of a slideshow folder, in show order.
+    SlideFolder {
+        folder: PathBuf,
+        files: Arc<Vec<PathBuf>>,
+    },
+}
+
+/// The scene the canvas editor shows.
+struct EditorState {
+    screen: ScreenId,
+    scene: SceneId,
+    /// The texture and its size, once the screen is known.
+    target: Option<(TexId, [u32; 2])>,
+    drawn: Option<(u64, u64)>,
+    /// When the scene changes by itself (a slideshow).
+    wake_ms: u64,
+}
+
+/// An output surface the render thread presents to.
+struct OutputSurface {
+    screen: ScreenId,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    /// Present even if the screen did not change (just attached or resized).
+    fresh: bool,
+}
+
+/// A running render thread; dropping it stops the thread.
+pub struct RenderThread {
+    tx: Sender<RenderMessage>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    pub monitors: Monitors,
+    pub editor: Editor,
+    pub stats: Stats,
+    fonts_ready: Arc<AtomicBool>,
+    lost: Arc<Mutex<Vec<OutputId>>>,
+}
+
+impl RenderThread {
+    /// Starts rendering the engine's screens. `on_frame` is called (from the
+    /// render thread) after frames were drawn, at most ~60 times a second;
+    /// the UI uses it to repaint its monitors.
+    pub fn start(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        engine: EngineHandle,
+        on_frame: Box<dyn Fn() + Send>,
+    ) -> Self {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let stop = Arc::new(AtomicBool::new(false));
+        let monitors: Monitors = Arc::default();
+        let editor: Editor = Arc::default();
+        let stats: Stats = Arc::default();
+        let fonts_ready = Arc::new(AtomicBool::new(false));
+        let lost: Arc<Mutex<Vec<OutputId>>> = Arc::default();
+        let state = Loop {
+            renderer: Renderer::new(&device, &queue),
+            engine,
+            screens: HashMap::new(),
+            monitors: Arc::clone(&monitors),
+            stats: Arc::clone(&stats),
+            on_frame,
+            last_notify: Instant::now(),
+            invalidated: true,
+            generation: 0,
+            fonts_ready: Arc::clone(&fonts_ready),
+            outputs: HashMap::new(),
+            lost: Arc::clone(&lost),
+            editor: None,
+            editor_view: Arc::clone(&editor),
+        };
+        let thread_stop = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("probs-render".into())
+            .spawn(move || state.run(&rx, &thread_stop))
+            .ok();
+        Self {
+            tx,
+            stop,
+            thread,
+            monitors,
+            editor,
+            stats,
+            fonts_ready,
+            lost,
+        }
+    }
+
+    /// Outputs whose surface was lost and dropped: the caller should detach
+    /// them and attach a new surface.
+    pub fn take_lost(&self) -> Vec<OutputId> {
+        std::mem::take(&mut *self.lost.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn sender(&self) -> Sender<RenderMessage> {
+        self.tx.clone()
+    }
+
+    /// Whether text can be drawn yet (system fonts load in the background).
+    pub fn fonts_ready(&self) -> bool {
+        self.fonts_ready.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for RenderThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.tx.send(RenderMessage::Invalidate);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct ScreenState {
+    size: [u32; 2],
+    program: TexId,
+    preview: TexId,
+    next_due: Instant,
+    /// What was drawn last: (revision, image generation), and whether a
+    /// transition was still running then.
+    drawn: Option<(u64, u64, bool)>,
+    /// When what was drawn changes by itself (a slideshow).
+    wake_ms: u64,
+    frames: Vec<Instant>,
+    stats: ScreenStats,
+    gpu_done: Arc<Mutex<Option<f64>>>,
+}
+
+struct Loop {
+    renderer: Renderer,
+    engine: EngineHandle,
+    screens: HashMap<ScreenId, ScreenState>,
+    monitors: Monitors,
+    stats: Stats,
+    on_frame: Box<dyn Fn() + Send>,
+    last_notify: Instant,
+    invalidated: bool,
+    /// Bumped when images or fonts change, so screens redraw.
+    generation: u64,
+    fonts_ready: Arc<AtomicBool>,
+    outputs: HashMap<OutputId, OutputSurface>,
+    lost: Arc<Mutex<Vec<OutputId>>>,
+    editor: Option<EditorState>,
+    editor_view: Editor,
+}
+
+impl Loop {
+    fn run(mut self, rx: &Receiver<RenderMessage>, stop: &AtomicBool) {
+        while !stop.load(Ordering::Relaxed) {
+            if !self.fonts_ready.load(Ordering::Relaxed) && self.renderer.poll_fonts() {
+                self.fonts_ready.store(true, Ordering::Relaxed);
+                self.generation += 1;
+            }
+            let snap = self.engine.snapshot();
+            self.sync_screens(&snap);
+            let mut drew = self.render_due(&snap);
+            drew |= self.render_editor(&snap);
+            if drew && self.last_notify.elapsed() >= Duration::from_millis(15) {
+                self.last_notify = Instant::now();
+                (self.on_frame)();
+            }
+            self.renderer.end_frame();
+            // Sleep until the next screen is due, waking early for messages.
+            let next = self
+                .screens
+                .values()
+                .map(|s| s.next_due)
+                .min()
+                .unwrap_or_else(|| Instant::now() + Duration::from_millis(20));
+            let timeout = next
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(20));
+            if let Ok(message) = rx.recv_timeout(timeout) {
+                self.handle(message);
+                while let Ok(message) = rx.try_recv() {
+                    self.handle(message);
+                }
+            }
+        }
+    }
+
+    fn handle(&mut self, message: RenderMessage) {
+        match message {
+            RenderMessage::Image {
+                path,
+                width,
+                height,
+                rgba,
+            } => self.renderer.set_image(&path, width, height, &rgba),
+            RenderMessage::ImageGone(path) => self.renderer.remove_image(&path),
+            RenderMessage::Invalidate => self.invalidated = true,
+            RenderMessage::AttachOutput {
+                output,
+                screen,
+                surface,
+                config,
+            } => {
+                surface.configure(self.renderer.compositor.device(), &config);
+                self.outputs.insert(
+                    output,
+                    OutputSurface {
+                        screen,
+                        surface,
+                        config,
+                        fresh: true,
+                    },
+                );
+            }
+            RenderMessage::ResizeOutput {
+                output,
+                width,
+                height,
+            } => {
+                if let Some(o) = self.outputs.get_mut(&output)
+                    && width > 0
+                    && height > 0
+                {
+                    o.config.width = width;
+                    o.config.height = height;
+                    o.surface
+                        .configure(self.renderer.compositor.device(), &o.config);
+                    o.fresh = true;
+                }
+            }
+            RenderMessage::DetachOutput(output) => {
+                self.outputs.remove(&output);
+            }
+            RenderMessage::SlideFolder { folder, files } => {
+                self.renderer.set_slide_folder(folder, files);
+            }
+            RenderMessage::Editor(wanted) => {
+                let current = self.editor.as_ref().map(|e| (e.screen, e.scene));
+                if current != wanted {
+                    if let Some((old, _)) = self.editor.take().and_then(|e| e.target) {
+                        self.renderer.compositor.remove(old);
+                    }
+                    *self
+                        .editor_view
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                    self.editor = wanted.map(|(screen, scene)| EditorState {
+                        screen,
+                        scene,
+                        target: None,
+                        drawn: None,
+                        wake_ms: u64::MAX,
+                    });
+                }
+            }
+        }
+        self.generation += 1;
+    }
+
+    /// Creates, resizes and drops the screens' textures to match the project.
+    fn sync_screens(&mut self, snap: &Snapshot) {
+        let wanted: HashSet<ScreenId> = snap.project.screens.iter().map(|s| s.id).collect();
+        let gone: Vec<ScreenId> = self
+            .screens
+            .keys()
+            .filter(|id| !wanted.contains(id))
+            .copied()
+            .collect();
+        let mut changed = !gone.is_empty();
+        for id in gone {
+            if let Some(s) = self.screens.remove(&id) {
+                self.renderer.compositor.remove(s.program);
+                self.renderer.compositor.remove(s.preview);
+            }
+        }
+        for screen in &snap.project.screens {
+            let size = [screen.canvas.width, screen.canvas.height];
+            if self.screens.get(&screen.id).is_some_and(|s| s.size == size) {
+                continue;
+            }
+            if let Some(old) = self.screens.remove(&screen.id) {
+                self.renderer.compositor.remove(old.program);
+                self.renderer.compositor.remove(old.preview);
+            }
+            let program = self.renderer.compositor.render_target(size[0], size[1]);
+            let preview = self.renderer.compositor.render_target(size[0], size[1]);
+            self.screens.insert(
+                screen.id,
+                ScreenState {
+                    size,
+                    program,
+                    preview,
+                    next_due: Instant::now(),
+                    drawn: None,
+                    wake_ms: u64::MAX,
+                    frames: Vec::new(),
+                    stats: ScreenStats::default(),
+                    gpu_done: Arc::default(),
+                },
+            );
+            changed = true;
+        }
+        if changed {
+            self.publish_monitors();
+        }
+    }
+
+    fn publish_monitors(&mut self) {
+        let mut monitors = self.monitors.lock().unwrap_or_else(PoisonError::into_inner);
+        monitors.clear();
+        for (id, s) in &self.screens {
+            let (Some(program), Some(preview)) = (
+                self.renderer.compositor.gamma_view(s.program),
+                self.renderer.compositor.gamma_view(s.preview),
+            ) else {
+                continue;
+            };
+            monitors.insert(
+                *id,
+                MonitorViews {
+                    size: s.size,
+                    program,
+                    preview,
+                    generation: s.program.raw(),
+                },
+            );
+        }
+    }
+
+    /// Draws every screen that is due and changed. Returns whether any was drawn.
+    fn render_due(&mut self, snap: &Snapshot) -> bool {
+        let now = Instant::now();
+        let now_ms = clock::now_ms();
+        let invalidated = std::mem::take(&mut self.invalidated);
+        self.renderer.set_live(now_ms, &snap.live);
+        let mut drew = false;
+        let mut stats = Vec::new();
+        let mut drawn = Vec::new();
+        for screen in &snap.project.screens {
+            let fps = screen.fps.as_f64();
+            let period = Duration::from_secs_f64(1.0 / fps);
+            let generation = self.generation;
+            let Some(state) = self.screens.get_mut(&screen.id) else {
+                continue;
+            };
+            state.stats.target_fps = fps;
+            if state.next_due > now {
+                continue;
+            }
+            let late = now.duration_since(state.next_due);
+            state.next_due = now + period;
+
+            let live = snap.live.screen(screen.id);
+            let transitioning = live.transition.is_some_and(|t| t.progress(now_ms) < 1.0);
+            let key = (snap.revision, generation, transitioning);
+            let up_to_date = state.drawn == Some(key)
+                && !transitioning
+                && !invalidated
+                && now_ms < state.wake_ms;
+            if up_to_date {
+                continue;
+            }
+            // Drawing more than one frame late: count the frames skipped.
+            if state.drawn.is_some() && late > period {
+                state.stats.dropped += (late.as_secs_f64() / period.as_secs_f64()) as u64;
+            }
+            let (program, preview) = (state.program, state.preview);
+            let started = Instant::now();
+            self.renderer.begin_draw();
+            let mut encoder = self.renderer.compositor.device().create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("probs frame"),
+                },
+            );
+            self.renderer.render_program(
+                &mut encoder,
+                program,
+                &snap.project,
+                screen,
+                &live,
+                now_ms,
+            );
+            if snap.project.mode_of(screen) == Mode::Studio {
+                self.renderer.render_scene(
+                    &mut encoder,
+                    preview,
+                    &snap.project,
+                    screen,
+                    live.preview,
+                );
+            }
+            self.renderer.compositor.queue().submit([encoder.finish()]);
+            let submitted = Instant::now();
+            let Some(state) = self.screens.get_mut(&screen.id) else {
+                continue;
+            };
+            let gpu_done = Arc::clone(&state.gpu_done);
+            self.renderer
+                .compositor
+                .queue()
+                .on_submitted_work_done(move || {
+                    let ms = submitted.elapsed().as_secs_f64() * 1000.0;
+                    *gpu_done.lock().unwrap_or_else(PoisonError::into_inner) = Some(ms);
+                });
+            state.drawn = Some(key);
+            state.wake_ms = self.renderer.wake_ms();
+            state.stats.frame_ms = started.elapsed().as_secs_f64() * 1000.0;
+            if let Some(ms) = *state
+                .gpu_done
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+            {
+                state.stats.gpu_ms = ms;
+            }
+            state.frames.push(now);
+            state
+                .frames
+                .retain(|t| now.duration_since(*t) < Duration::from_secs(1));
+            drew = true;
+            drawn.push(screen.id);
+        }
+        for (id, state) in &mut self.screens {
+            state
+                .frames
+                .retain(|t| now.duration_since(*t) < Duration::from_secs(1));
+            state.stats.fps = state.frames.len() as f64;
+            stats.push((*id, state.stats));
+        }
+        let mut shared = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+        shared.clear();
+        shared.extend(stats);
+        drop(shared);
+        self.present_outputs(&drawn);
+        drew
+    }
+
+    /// Draws the canvas editor's scene when it changed. Its texture follows
+    /// the screen's canvas size.
+    fn render_editor(&mut self, snap: &Snapshot) -> bool {
+        let Some(editor) = self.editor.as_mut() else {
+            return false;
+        };
+        let Some(screen) = snap.project.screen(editor.screen) else {
+            return false;
+        };
+        let size = [screen.canvas.width.max(1), screen.canvas.height.max(1)];
+        let target = match editor.target {
+            Some((target, current)) if current == size => target,
+            old => {
+                if let Some((old, _)) = old {
+                    self.renderer.compositor.remove(old);
+                }
+                let target = self.renderer.compositor.render_target(size[0], size[1]);
+                editor.target = Some((target, size));
+                editor.drawn = None;
+                let view = self
+                    .renderer
+                    .compositor
+                    .gamma_view(target)
+                    .map(|view| EditorView {
+                        screen: editor.screen,
+                        scene: editor.scene,
+                        size,
+                        view,
+                        generation: target.raw(),
+                    });
+                *self
+                    .editor_view
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = view;
+                target
+            }
+        };
+        let key = (snap.revision, self.generation);
+        let now_ms = clock::now_ms();
+        if editor.drawn == Some(key) && now_ms < editor.wake_ms {
+            return false;
+        }
+        editor.drawn = Some(key);
+        self.renderer.set_live(now_ms, &snap.live);
+        self.renderer.begin_draw();
+        let scene = editor.scene;
+        let mut encoder = self.renderer.compositor.device().create_command_encoder(
+            &wgpu::CommandEncoderDescriptor {
+                label: Some("probs editor"),
+            },
+        );
+        self.renderer
+            .render_scene(&mut encoder, target, &snap.project, screen, Some(scene));
+        self.renderer.compositor.queue().submit([encoder.finish()]);
+        if let Some(editor) = self.editor.as_mut() {
+            editor.wake_ms = self.renderer.wake_ms();
+        }
+        true
+    }
+
+    /// Shows the program of every screen drawn this round on its outputs,
+    /// letterboxed to keep the canvas aspect.
+    fn present_outputs(&mut self, drawn: &[ScreenId]) {
+        let device = self.renderer.compositor.device().clone();
+        let queue = self.renderer.compositor.queue().clone();
+        let mut lost = Vec::new();
+        for (id, output) in &mut self.outputs {
+            if !output.fresh && !drawn.contains(&output.screen) {
+                continue;
+            }
+            let Some(screen) = self.screens.get(&output.screen) else {
+                continue;
+            };
+            let frame = match output.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+                wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                    output.surface.configure(&device, &output.config);
+                    frame
+                }
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    output.surface.configure(&device, &output.config);
+                    continue;
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    lost.push(*id);
+                    continue;
+                }
+                _ => continue,
+            };
+            output.fresh = false;
+            let view = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let size = [output.config.width, output.config.height];
+            let rect = fit(screen.size, size);
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("probs output"),
+            });
+            self.renderer.compositor.draw(
+                &mut encoder,
+                &view,
+                output.config.format,
+                size,
+                Some([0.0, 0.0, 0.0, 1.0]),
+                &[crate::Layer::texture(screen.program, rect)],
+            );
+            queue.submit([encoder.finish()]);
+            queue.present(frame);
+        }
+        if !lost.is_empty() {
+            for id in &lost {
+                self.outputs.remove(id);
+            }
+            self.lost
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(lost);
+        }
+    }
+}
+
+/// The largest rect with the canvas's aspect that fits in `target`, centred.
+fn fit(canvas: [u32; 2], target: [u32; 2]) -> [f32; 4] {
+    let (cw, ch) = (canvas[0].max(1) as f32, canvas[1].max(1) as f32);
+    let (tw, th) = (target[0] as f32, target[1] as f32);
+    let scale = (tw / cw).min(th / ch);
+    let (w, h) = (cw * scale, ch * scale);
+    [(tw - w) / 2.0, (th - h) / 2.0, w, h]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn canvases_are_letterboxed_on_outputs() {
+        assert_eq!(fit([1920, 1080], [1920, 1080]), [0.0, 0.0, 1920.0, 1080.0]);
+        assert_eq!(fit([1920, 1080], [3840, 2160]), [0.0, 0.0, 3840.0, 2160.0]);
+        // 16:9 on a 16:10 display: bars top and bottom.
+        assert_eq!(fit([1920, 1080], [1920, 1200]), [0.0, 60.0, 1920.0, 1080.0]);
+        // A wide LED wall on a 16:9 output: bars top and bottom.
+        assert_eq!(fit([3840, 1080], [1920, 1080]), [0.0, 270.0, 1920.0, 540.0]);
+    }
+}

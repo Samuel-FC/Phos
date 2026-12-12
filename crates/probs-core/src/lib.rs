@@ -11,11 +11,13 @@
 //! Design: `docs/ARCHITECTURE.md` §4, §5 and §12.
 
 pub mod apply;
+pub mod clock;
 pub mod command;
 pub mod engine;
 pub mod ids;
 pub mod live;
 pub mod model;
+pub mod outputs;
 pub mod persist;
 pub mod props;
 

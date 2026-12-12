@@ -37,6 +37,12 @@ tokio-tungstenite = "0.29"
 # The operator UI (M1-06/08): the bottom dock and native file dialogs.
 egui_dock = { version = "0.23.0", features = ["serde"] }
 rfd = { version = "0.18.0", default-features = false }
+# The render engine (M2): text shaping and rasterising with system fonts.
+probs-render = { path = "crates/probs-render" }
+cosmic-text = "0.19.0"
+# Media (M2-05): images reload live when their files change (FSEvents on macOS).
+probs-media = { path = "crates/probs-media" }
+notify = "9.0.0"
 
 # App shell (M0-03). egui-wgpu and egui-winit are built against one exact wgpu
 # and winit release: bump these five together, and match wgpu/winit to the
@@ -81,6 +87,14 @@ probs-platform-macos = { path = "crates/probs-platform-macos" }
 objc2 = "0.6.5"
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 block2 = "0.6.2"
+# Output windows (M2-07): window level and Spaces behaviour.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSView", "NSResponder", "NSGraphics", "NSAnimation", "NSScreen"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSString", "NSValue"] }
+raw-window-handle = "0.6.2"
+# ImageIO decoding (M2-05).
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFURL", "CFDictionary", "CFString", "CFNumber", "CFData", "CFCGTypes", "CFUUID"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGDirectDisplay"] }
+objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
 
 # xtask only: renders packaging/icon/AppIcon.svg (`cargo xtask icon`). No text
 # or system fonts are needed for the icon.

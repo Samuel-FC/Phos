@@ -71,3 +71,8 @@ id_type!(
     /// A stage message.
     MessageId
 );
+id_type!(
+    /// A physical output of a screen on this Mac (a display, later a
+    /// DeckLink port or an NDI sender).
+    OutputId
+);

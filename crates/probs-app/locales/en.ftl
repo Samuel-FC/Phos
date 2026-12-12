@@ -43,7 +43,6 @@ canvas = Canvas
 frame-rate = Frame rate
 mode = Mode
 output = Output
-output-placeholder-hint = No output yet: displays, DeckLink and NDI arrive in M2 and M7.
 move-left = Move Left
 move-right = Move Right
 delete-screen = Delete Screen
@@ -71,6 +70,7 @@ bring-forward = Bring Forward
 send-backward = Send Backward
 copy-layers-to = Copy Layers to Screen
 remove-layer = Remove Layer
+remove = Remove
 
 ## Inspector
 inspector = Inspector
@@ -184,3 +184,93 @@ update-engaged-banner = Outputs are engaged. Installing is blocked during a serv
 licence-free-software = ProBS is free software: you can redistribute it and change it under the terms of the GNU General Public License, version 3. It comes with no warranty.
 licence-exception = An additional permission allows linking ProBS with the Blackmagic DeckLink SDK and the NDI® SDK.
 permissions-note = Permissions belong to the app’s signature, so updates keep them. Changes in System Settings may need a restart of ProBS.
+
+## Render engine (M2)
+render-idle = Idle · { $target } fps
+render-stats = { $fps } fps · CPU { $cpu } ms · GPU { $gpu } ms · { $dropped } dropped
+
+## Transitions and panic (M2)
+transition-default = Default transition
+transition-picker = Transition: { $summary }
+transition-default-hint = The transition every screen uses unless it has its own (Screen settings).
+transition-own-hint = This screen has its own transition.
+transition-inherit = Project default
+transition-custom = Own
+transition-cut = Cut
+transition-fade = Fade
+transition-dip = Dip
+transition-dip-to = Dip to colour
+transition-duration = Duration
+transition-summary = { $kind } · { $seconds } { $unit }
+seconds-unit = s
+panic-black = To Black
+panic-black-hint = Cut every screen to black at once. Program and preview are kept.
+panic-logo = To Logo
+panic-logo-hint = Cut every screen to its logo at once (black where no logo is set).
+panic-restore = Restore
+panic-restore-hint = Fade every screen back to its program.
+panic-status-black = BLACK
+panic-status-logo = LOGO
+logo = Logo
+logo-none = None
+logo-hint = The image "To Logo" shows on this screen. Add images in the Elements dock.
+logo-missing-hint = Pick a logo in Screen settings first.
+
+## Media files (M2-05)
+file = File
+change-file = Change…
+media-loading = Loading…
+media-missing = File not found
+media-online-only = Online-only in Dropbox: make it available offline
+media-unreadable = Cannot read the file: { $reason }
+
+## Outputs (M2-07, M2-15)
+output-none-hint = No outputs: this screen is a placeholder (monitors only).
+output-add-display = Add display…
+output-no-displays = No other display is connected.
+output-display-control = { $display } (this window's display)
+output-on-air = On air
+output-off = Off
+output-not-connected = Not connected
+output-engage = Engage
+output-disengage = Disengage
+output-engage-hint = Put this screen's outputs on air.
+output-disengage-hint = Take this screen's outputs off air.
+output-missing-hint = A display of this screen is not connected: it shows again when it is plugged back in.
+outputs-engage = Engage Outputs
+outputs-engage-hint = Put every output on air.
+outputs-live = OUTPUTS LIVE
+outputs-live-hint = Outputs are on air. Click to take them all off air.
+
+## Canvas editor (M2-11)
+edit-canvas = Edit Canvas…
+edit-canvas-hint = Double-click to edit this scene's layout.
+edit-canvas-title = Edit Canvas
+edit-canvas-on-air = ON AIR
+edit-canvas-on-air-hint = This scene is live on this screen: every change shows on the outputs at once.
+edit-canvas-in-preview = In preview
+edit-canvas-snap = Snap
+edit-canvas-snap-hint = Snap to the canvas edges and centre and to the other layers. Hold ⌘ while dragging to place freely.
+edit-canvas-safe-areas = Safe areas
+edit-canvas-safe-areas-hint = Show the action-safe (93 %) and title-safe (90 %) areas and the centre.
+edit-canvas-help = Drag to move · handles resize (⇧ keeps proportions) · top handle rotates (⇧ 15° steps) · arrows nudge (⇧ 10 px) · Esc closes
+done = Done
+
+## Slideshows (M2-12)
+kind-slideshow = Slideshow
+kind-slideshow-folder = Slideshow from Folder…
+kind-slideshow-images = Slideshow from Images…
+slideshow-folder = Folder
+slideshow-images = Images
+slideshow-count = { $count } images
+slideshow-slide = Slide { $n } of { $count }: { $name }
+slideshow-previous = Previous
+slideshow-next = Next
+slideshow-play = Play
+slideshow-pause = Pause
+slideshow-interval = Each slide
+slideshow-fade = Dissolve
+slideshow-fade-hint = How long one slide takes to dissolve into the next (0 cuts).
+slideshow-slides = Slides ({ $count })
+slideshow-folder-missing = Folder not found
+slideshow-empty = No images yet

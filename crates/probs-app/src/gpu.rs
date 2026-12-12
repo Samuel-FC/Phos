@@ -1,10 +1,14 @@
 //! The GPU device and the egui painter for the control window.
 //!
-//! One `wgpu::Device` is created at startup. The compositor (M2) will share it,
-//! so the UI monitors can draw program and preview textures without copies
-//! (ARCHITECTURE §6).
+//! One `wgpu::Device` is created at startup. The compositor's render thread
+//! shares it, so the UI monitors draw the program and preview textures
+//! without copies (ARCHITECTURE §6).
 
+use std::collections::HashMap;
 use std::sync::Arc;
+
+use probs_core::ids::{SceneId, ScreenId};
+use probs_render::thread::{EditorView, MonitorViews};
 
 use anyhow::{Context as _, Result, anyhow};
 use winit::dpi::PhysicalSize;
@@ -12,8 +16,8 @@ use winit::window::Window;
 
 /// The wgpu instance, adapter, device and queue.
 pub(crate) struct Gpu {
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
+    pub(crate) instance: wgpu::Instance,
+    pub(crate) adapter: wgpu::Adapter,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
 }
@@ -175,6 +179,23 @@ impl WindowSurface {
 }
 
 /// Draws egui output with `egui_wgpu::Renderer`.
+/// A screen's program and preview canvases as egui textures.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Canvas {
+    generation: u64,
+    pub(crate) program: egui::TextureId,
+    pub(crate) preview: egui::TextureId,
+}
+
+/// The canvas editor's texture, as egui sees it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EditorCanvas {
+    generation: u64,
+    pub(crate) screen: ScreenId,
+    pub(crate) scene: SceneId,
+    pub(crate) texture: egui::TextureId,
+}
+
 pub(crate) struct EguiPainter {
     renderer: egui_wgpu::Renderer,
 }
@@ -195,6 +216,100 @@ impl EguiPainter {
                 target_format,
                 egui_wgpu::RendererOptions::default(),
             ),
+        }
+    }
+
+    /// Makes the render thread's canvas textures available to egui: new ones
+    /// are registered, recreated ones re-pointed, removed ones freed.
+    pub(crate) fn sync_canvases(
+        &mut self,
+        gpu: &Gpu,
+        monitors: &HashMap<ScreenId, MonitorViews>,
+        canvases: &mut HashMap<ScreenId, Canvas>,
+    ) {
+        canvases.retain(|id, canvas| {
+            let keep = monitors.contains_key(id);
+            if !keep {
+                self.renderer.free_texture(&canvas.program);
+                self.renderer.free_texture(&canvas.preview);
+            }
+            keep
+        });
+        let filter = wgpu::FilterMode::Linear;
+        for (id, views) in monitors {
+            match canvases.get_mut(id) {
+                Some(canvas) if canvas.generation == views.generation => {}
+                Some(canvas) => {
+                    self.renderer.update_egui_texture_from_wgpu_texture(
+                        &gpu.device,
+                        &views.program,
+                        filter,
+                        canvas.program,
+                    );
+                    self.renderer.update_egui_texture_from_wgpu_texture(
+                        &gpu.device,
+                        &views.preview,
+                        filter,
+                        canvas.preview,
+                    );
+                    canvas.generation = views.generation;
+                }
+                None => {
+                    let canvas = Canvas {
+                        generation: views.generation,
+                        program: self.renderer.register_native_texture(
+                            &gpu.device,
+                            &views.program,
+                            filter,
+                        ),
+                        preview: self.renderer.register_native_texture(
+                            &gpu.device,
+                            &views.preview,
+                            filter,
+                        ),
+                    };
+                    canvases.insert(*id, canvas);
+                }
+            }
+        }
+    }
+
+    /// Keeps the canvas editor's egui texture in step with the render thread.
+    pub(crate) fn sync_editor(
+        &mut self,
+        gpu: &Gpu,
+        view: Option<&EditorView>,
+        canvas: &mut Option<EditorCanvas>,
+    ) {
+        let filter = wgpu::FilterMode::Linear;
+        match (view, canvas.as_mut()) {
+            (None, None) => {}
+            (None, Some(old)) => {
+                self.renderer.free_texture(&old.texture);
+                *canvas = None;
+            }
+            (Some(view), Some(old)) if old.generation == view.generation => {}
+            (Some(view), Some(old)) => {
+                self.renderer.update_egui_texture_from_wgpu_texture(
+                    &gpu.device,
+                    &view.view,
+                    filter,
+                    old.texture,
+                );
+                old.generation = view.generation;
+                old.screen = view.screen;
+                old.scene = view.scene;
+            }
+            (Some(view), None) => {
+                *canvas = Some(EditorCanvas {
+                    generation: view.generation,
+                    screen: view.screen,
+                    scene: view.scene,
+                    texture: self
+                        .renderer
+                        .register_native_texture(&gpu.device, &view.view, filter),
+                });
+            }
         }
     }
 
@@ -337,8 +452,13 @@ mod tests {
             r#"{"type":"item.add","screen":"LED wall","scene":"Welcome","source":"Title","transform":{"x":960,"y":300,"width":1920,"height":480}}"#,
             r#"{"type":"items.copy_to_screen","scene":"Welcome","from":"LED wall","to":"Side screen"}"#,
             r#"{"type":"item.add","screen":"Side screen","scene":"Worship","source":"Lyrics"}"#,
+            r#"{"type":"project.update","transition":{"kind":"cut","duration_ms":0}}"#,
             r#"{"type":"scene.take","scene":"Welcome"}"#,
             r#"{"type":"scene.cue","scene":"Worship"}"#,
+            r##"{"type":"screen.update","screen":"Side screen","transition":{"kind":"dip","duration_ms":1000,"color":"#ffffff"}}"##,
+            r#"{"type":"screen.panic","screen":"Stage","to":"black"}"#,
+            r#"{"type":"output.add","screen":"LED wall","target":{"type":"display","uuid":"0000-TEST","name":"LED processor"}}"#,
+            r#"{"type":"output.engage","screen":"LED wall"}"#,
         ] {
             let command: Command = serde_json::from_str(json).unwrap();
             h.execute(command, Origin::Ui).unwrap();
@@ -477,7 +597,7 @@ mod tests {
         crate::theme::apply(&ctx);
         // A character no font can draw shows as a box ("tofu"): fail instead.
         ctx.set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Panic);
-        let mut painter = EguiPainter::new(&gpu, FORMAT);
+        let painter = std::cell::RefCell::new(EguiPainter::new(&gpu, FORMAT));
         let info = ui::AppInfo {
             version: "1.2.3-rc.4",
             gpu: gpu.description(),
@@ -496,7 +616,15 @@ mod tests {
             // A few frames, one second apart, so fade-ins have finished.
             for _ in 0..3 {
                 time += 1.0;
-                render(&target, &mut painter, &ctx, state, updates, &info, time);
+                render(
+                    &target,
+                    &mut painter.borrow_mut(),
+                    &ctx,
+                    state,
+                    updates,
+                    &info,
+                    time,
+                );
             }
             target.snapshot(name);
         };
@@ -514,17 +642,178 @@ mod tests {
             assert!(got.abs_diff(want) <= 2, "pixel {r},{g},{b} is not BG_PANEL");
         }
 
-        // The operator workspace with a sample service.
+        // The operator workspace with a sample service, its monitors drawn
+        // by the real render thread.
         let engine = sample_engine();
+        let render = probs_render::thread::RenderThread::start(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            engine.handle(),
+            Box::new(|| {}),
+        );
+        // An image (a logo with a transparent background) through the real
+        // loader and ImageIO, and an image whose file is missing.
+        let dir = std::env::temp_dir().join(format!("probs-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let logo = dir.join("logo.png");
+        {
+            let (w, h) = (240u32, 120u32);
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let inside = (x as f32 - 120.0).powi(2) / 110.0f32.powi(2)
+                        + (y as f32 - 60.0).powi(2) / 50.0f32.powi(2)
+                        < 1.0;
+                    let px = if inside {
+                        [0xf2, 0xc9, (x % 256) as u8, 255]
+                    } else {
+                        [0, 0, 0, 0]
+                    };
+                    rgba.extend_from_slice(&px);
+                }
+            }
+            let file = std::fs::File::create(&logo).unwrap();
+            let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&rgba)
+                .unwrap();
+        }
+        let missing = dir.join("gone.png");
+        let h = engine.handle();
+        for command in [
+            serde_json::json!({"type":"source.create","name":"Logo","kind":{"type":"image","path":logo}}),
+            serde_json::json!({"type":"source.create","name":"Old logo","kind":{"type":"image","path":missing}}),
+            serde_json::json!({"type":"item.add","screen":"Side screen","scene":"Welcome","source":"Logo",
+                "transform":{"x":1320,"y":60,"width":480,"height":240}}),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(command).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let sender = render.sender();
+        let loader = probs_media::ImageLoader::start(
+            std::sync::Arc::new(probs_platform_macos::image::ImageIo),
+            Box::new(move |update| {
+                if let probs_media::MediaUpdate::Image { path, image } = update {
+                    let _ = sender.send(probs_render::thread::RenderMessage::Image {
+                        path,
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.rgba,
+                    });
+                }
+            }),
+        );
+        loader.set_wanted(probs_render::Renderer::image_paths(&h.snapshot().project));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let statuses = loader.statuses();
+            if statuses.get(&logo) == Some(&probs_media::MediaStatus::Ready)
+                && statuses.get(&missing) == Some(&probs_media::MediaStatus::Missing)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            loader.statuses().get(&logo),
+            Some(&probs_media::MediaStatus::Ready)
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let monitors = loop {
+            if render.fonts_ready() || std::time::Instant::now() > deadline {
+                // Let every screen draw once more, now with text.
+                std::thread::sleep(Duration::from_millis(100));
+                break render.monitors.lock().unwrap().clone();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(monitors.len(), 3, "every screen has canvases");
+        let mut canvases = std::collections::HashMap::new();
+        painter
+            .borrow_mut()
+            .sync_canvases(&gpu, &monitors, &mut canvases);
+        let mut workspace = crate::workspace::Workspace::new(
+            engine.handle(),
+            crate::workspace::WorkspacePrefs::default(),
+        );
+        workspace.canvases = canvases
+            .iter()
+            .map(|(id, c)| (*id, [c.program, c.preview]))
+            .collect();
+        workspace.render_stats = render.stats.lock().unwrap().clone();
+        workspace.media_status = loader.statuses();
         let mut workspace = ui::UiState {
-            workspace: Some(crate::workspace::Workspace::new(
-                engine.handle(),
-                crate::workspace::WorkspacePrefs::default(),
-            )),
+            workspace: Some(workspace),
             api_status: Some("API on port 7070".into()),
             ..ui::UiState::default()
         };
         show(&mut workspace, &mut new_updates(), "workspace");
+
+        // The canvas editor on the Side screen's Welcome scene, logo selected.
+        let snap = h.snapshot();
+        let side = snap
+            .project
+            .screens
+            .iter()
+            .find(|s| s.name == "Side screen")
+            .unwrap();
+        let welcome = snap
+            .project
+            .scenes
+            .iter()
+            .find(|s| s.name == "Welcome")
+            .unwrap()
+            .id;
+        let logo_item = side.instances[&welcome]
+            .items
+            .iter()
+            .find(|i| snap.project.sources[&i.source].name == "Logo")
+            .unwrap()
+            .id;
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::Editor(Some((
+                side.id, welcome,
+            ))))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while render.editor.lock().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let view = render.editor.lock().unwrap().clone();
+        assert!(view.is_some(), "the editor canvas is drawn");
+        let mut editor = None;
+        painter
+            .borrow_mut()
+            .sync_editor(&gpu, view.as_ref(), &mut editor);
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.editor_canvas = editor.map(|e| (e.screen, e.scene, e.texture));
+            w.edit_for_test(side.id, welcome, logo_item);
+        }
+        show(&mut workspace, &mut new_updates(), "canvas-editor");
+
+        // A slideshow of two images, selected: its inspector.
+        let command: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"source.create","name":"Announcements","kind":{"type":"slideshow",
+            "files":[logo, missing],"interval_ms":8000,"fade_ms":1000}}))
+        .unwrap();
+        let show_id = h
+            .execute(command, probs_core::Origin::Ui)
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(show_id);
+        }
+        show(&mut workspace, &mut new_updates(), "slideshow");
+        drop(render);
 
         let mut about = ui::UiState {
             about_open: true,
