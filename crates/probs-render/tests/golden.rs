@@ -823,3 +823,104 @@ fn lyrics_fade_in_change_and_clear_and_next_shows_a_slide_or_a_line() {
     let (rgba, _) = draw_stage(&mut r, &project, &live, 6000, 0);
     assert_eq!(brightest(&rgba), [0, 0, 0]);
 }
+
+/// Columns with lit pixels: how wide the text is.
+fn lit_columns(rgba: &[u8]) -> usize {
+    (0..320)
+        .filter(|x| rgba.chunks(320 * 4).any(|row| row[x * 4] > 128))
+        .count()
+}
+
+#[test]
+fn bible_verse_and_reference_follow_the_passage_on_air() {
+    use std::sync::Arc;
+
+    use probs_core::bible::{Passage, ShownVerses, Split, Translation, VerseText};
+    let mut r = renderer_or_skip!();
+    r.wait_for_fonts();
+    if !r.has_fonts() {
+        eprintln!("skipped: no system fonts");
+        return;
+    }
+    let (mut project, mut live) = stage_with(r#"{"type":"bible_reference"}"#);
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"source.set_prop","source":"Thing","key":"font_size","value":{"number":30}}"#,
+    );
+    let verse = |verse: u16| VerseText {
+        chapter: 3,
+        verse,
+        text: "Invented verse text".into(),
+    };
+    let passage = Arc::new(Passage {
+        translation: Translation {
+            abbrev: "SMP".into(),
+            name: "Sample".into(),
+            language: "nl".into(),
+            ..Translation::default()
+        },
+        book: 43,
+        book_name: "Johannes".into(),
+        book_short: "Joh".into(),
+        spec: "JHN 3:16-3:17".into(),
+        verses: vec![verse(16), verse(17)],
+    });
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 1000, 0);
+    assert_eq!(brightest(&rgba), [0, 0, 0], "nothing on air");
+
+    live.bible.shown = Some(ShownVerses {
+        passage,
+        split: Split::Verse,
+        position: 0,
+    });
+    live.bible.on_air = true;
+    live.bible.since_ms = 1000;
+    let (rgba, wake) = draw_stage(&mut r, &project, &live, 1200, 0);
+    assert!(brightest(&rgba)[0].abs_diff(188) <= 4, "fading in");
+    assert_eq!(wake, 1200);
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 1400, 0);
+    assert_eq!(brightest(&rgba), [255, 255, 255]);
+    let full = lit_columns(&rgba);
+
+    // "Joh 3:16" is narrower than "Johannes 3:16"; "(SMP)" makes it wider.
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"source.set_prop","source":"Thing","key":"book_names","value":{"text":"short"}}"#,
+    );
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 1400, 0);
+    let short = lit_columns(&rgba);
+    assert!(short > 0 && short < full, "{short} vs {full}");
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"source.set_prop","source":"Thing","key":"show_translation","value":{"bool":true}}"#,
+    );
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 1400, 0);
+    assert!(lit_columns(&rgba) > short);
+
+    // The Verse element shows the verse text.
+    let thing = project.sources.values().next().unwrap().id;
+    run(
+        &mut project,
+        &mut live,
+        &format!(
+            r#"{{"type":"source.update","source":"{thing}","kind":{{"type":"bible_verse"}}}}"#
+        ),
+    );
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 1400, 0);
+    assert_eq!(brightest(&rgba), [255, 255, 255]);
+    live.bible.on_air = false;
+    live.bible.previous = live
+        .bible
+        .shown
+        .as_ref()
+        .map(|s| probs_core::bible::OnScreen {
+            passage: Arc::clone(&s.passage),
+            verses: probs_core::bible::Verses { first: 0, last: 0 },
+        });
+    live.bible.since_ms = 2000;
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 2400, 0);
+    assert_eq!(brightest(&rgba), [0, 0, 0], "cleared");
+}
