@@ -7,7 +7,9 @@
 //! DeckLink and NDI. It must never wait on the UI thread.
 //!
 //! - [`compositor`]: layers onto canvases (M2-01).
-//! - [`text`]: static text rasterised with system fonts (M2-04).
+//! - [`text`]: styled text rasterised with system fonts (M2-04, M3-04).
+//!   Timers, the clock and stage messages are text too (M3-02/03), and a
+//!   stage message crossfades when it changes (M3-05).
 //! - [`Renderer`]: a scene or a screen's program (with its transition and
 //!   panic state) as layers.
 //!
@@ -17,18 +19,20 @@ pub mod compositor;
 pub mod text;
 pub mod thread;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+use probs_core::clock;
 use probs_core::ids::{SceneId, SourceId};
-use probs_core::live::{LiveState, Panic, ScreenLive, SlideshowLive, slide_index};
+use probs_core::live::{LiveState, Panic, ScreenLive, slide_index};
 use probs_core::model::{BlendMode, Project, SceneItem, Screen, SourceKind, TransitionKind};
-use probs_core::props::{PropValue, keys};
+use probs_core::props::{PropValue, PropertyBag, keys};
+use probs_core::timers::{self, ClockFormat, TimerFormat};
 
 pub use compositor::{Blend, CANVAS_FORMAT, Compositor, Content, Layer, TexId, linear};
-use text::{TextAlign, TextRenderer, TextStyle};
+use text::{TextRenderer, TextStyle};
 
 /// The files of a slideshow: its folder's listing, or its own list.
 pub fn slide_files<'a>(
@@ -59,10 +63,7 @@ const TEXT_TTL: u64 = 300;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TextKey {
     text: String,
-    family: String,
-    size: u32,
-    color: [u8; 4],
-    align: TextAlign,
+    style: TextStyle,
     width: u32,
     height: u32,
 }
@@ -88,9 +89,11 @@ pub struct Renderer {
     videos: HashMap<SourceId, TexId>,
     /// The images of each slideshow folder, in show order.
     slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
-    /// Where the slideshows are, and the time the frame is drawn for.
-    slideshows: BTreeMap<SourceId, SlideshowLive>,
+    /// What is live (slideshows, timers, the stage message), and the time
+    /// the frame is drawn for: [`clock::now_ms`] and the local time of day.
+    live: LiveState,
     now_ms: u64,
+    wall_ms: u64,
     /// The last slide each slideshow showed, kept up while the next one
     /// still loads.
     shown_slides: HashMap<SourceId, PathBuf>,
@@ -123,8 +126,9 @@ impl Renderer {
             frame: 0,
             videos: HashMap::new(),
             slide_folders: HashMap::new(),
-            slideshows: BTreeMap::new(),
+            live: LiveState::default(),
             now_ms: 0,
+            wall_ms: 0,
             shown_slides: HashMap::new(),
             wake_ms: u64::MAX,
         }
@@ -151,12 +155,23 @@ impl Renderer {
         self.slide_folders.insert(folder, files);
     }
 
-    /// The time and slideshow positions the next draws are for.
+    /// The time and live state the next draws are for.
     pub fn set_live(&mut self, now_ms: u64, live: &LiveState) {
+        self.set_live_at(now_ms, clock::wall_ms(), live);
+    }
+
+    /// [`Renderer::set_live`] at a given local time of day (tests).
+    pub fn set_live_at(&mut self, now_ms: u64, wall_ms: u64, live: &LiveState) {
         self.now_ms = now_ms;
-        if self.slideshows != live.slideshows {
-            self.slideshows = live.slideshows.clone();
+        self.wall_ms = wall_ms;
+        if self.live != *live {
+            self.live = live.clone();
         }
+    }
+
+    /// Asks for a redraw at `at_ms` ([`clock::now_ms`] time).
+    fn wake_at(&mut self, at_ms: u64) {
+        self.wake_ms = self.wake_ms.min(at_ms);
     }
 
     /// Starts tracking when the next draw changes by itself.
@@ -231,6 +246,11 @@ impl Renderer {
     }
 
     /// Waits until the system fonts are loaded (tests, thumbnails).
+    /// Whether system fonts are loaded and there is at least one.
+    pub fn has_fonts(&self) -> bool {
+        matches!(&self.fonts, Fonts::Ready(r) if r.has_fonts())
+    }
+
     pub fn wait_for_fonts(&mut self) {
         if let Fonts::Loading(rx) = &self.fonts {
             self.fonts = match rx.recv() {
@@ -426,6 +446,7 @@ impl Renderer {
         {
             match project.sources.get(&item.source).map(|s| &s.kind) {
                 Some(SourceKind::Slideshow { .. }) => self.slide_layers(project, item, &mut layers),
+                Some(SourceKind::StageMessage) => self.message_layers(project, item, &mut layers),
                 _ => layers.extend(self.item_layer(project, item)),
             }
         }
@@ -448,7 +469,7 @@ impl Renderer {
             return;
         };
         let files = slide_files(folder.as_deref(), files, &self.slide_folders).to_vec();
-        let state = self.slideshows.get(&source.id).copied().unwrap_or_default();
+        let state = self.live.slideshow(source.id);
         let pos = state.at(self.now_ms, *interval_ms, *fade_ms);
         self.wake_ms = self.wake_ms.min(pos.next_change_ms);
         let loaded = |renderer: &Self, n: Option<i64>| {
@@ -552,47 +573,105 @@ impl Renderer {
                     Some(PropValue::Text(text)) if !text.trim().is_empty() => text.clone(),
                     _ => return None,
                 };
-                let id = self.text_texture(text, &props, t.width, t.height)?;
+                let id =
+                    self.text_texture(text, TextStyle::from_props(&props), t.width, t.height)?;
                 Some(base(Content::Texture(id)))
             }
-            // Lyrics, Bible, timers, messages and media arrive in later milestones.
+            SourceKind::Timer { timer } => {
+                let def = project.timers.get(timer)?;
+                let reading =
+                    timers::read(def, &self.live.timer(*timer), self.now_ms, self.wall_ms);
+                if let Some(wait) = reading.next_change_in_ms() {
+                    self.wake_at(self.now_ms + wait);
+                }
+                let format = TimerFormat::parse(text_prop(&props, keys::FORMAT));
+                let mut style = TextStyle::from_props(&props);
+                if reading.ended
+                    && let Some(PropValue::Color(c)) = props.get(keys::OVERRUN_COLOR)
+                {
+                    style.color = [c.r, c.g, c.b, c.a];
+                }
+                let text = format.write(reading.seconds());
+                let id = self.text_texture(text, style, t.width, t.height)?;
+                Some(base(Content::Texture(id)))
+            }
+            SourceKind::Clock => {
+                let format = ClockFormat::parse(text_prop(&props, keys::FORMAT));
+                self.wake_at(self.now_ms + format.next_change_in_ms(self.wall_ms));
+                let text = format.write(self.wall_ms);
+                let id =
+                    self.text_texture(text, TextStyle::from_props(&props), t.width, t.height)?;
+                Some(base(Content::Texture(id)))
+            }
+            // Lyrics, Bible and live inputs arrive in later milestones.
             _ => None,
+        }
+    }
+
+    /// The stage message on air, crossfading from the one before while the
+    /// placement's fade runs (M3-05). Timer names in braces show their time.
+    fn message_layers(&mut self, project: &Project, item: &SceneItem, out: &mut Vec<Layer>) {
+        let props = project.effective_props(item);
+        let fade_ms = match props.get(keys::FADE_MS) {
+            Some(PropValue::Number(n)) if n.is_finite() => n.clamp(0.0, 60_000.0) as u32,
+            _ => 0,
+        };
+        let message = &self.live.message;
+        let p = timers::fade_progress(message.since_ms, self.now_ms, fade_ms);
+        let mut texts = Vec::with_capacity(2);
+        let mut next: Option<u64> = None;
+        let shown = [(&message.previous, 1.0 - p), (&message.current, p)];
+        for (content, opacity) in shown {
+            let Some(text) = content.as_ref().and_then(|c| c.text(project)) else {
+                continue;
+            };
+            if opacity <= 0.0 || text.trim().is_empty() {
+                continue;
+            }
+            let (text, wait) =
+                timers::expand_timers(text, project, &self.live, self.now_ms, self.wall_ms);
+            next = match (next, wait) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            texts.push((text, opacity));
+        }
+        if p < 1.0 {
+            self.wake_at(self.now_ms);
+        }
+        if let Some(wait) = next {
+            self.wake_at(self.now_ms + wait);
+        }
+        let t = &item.transform;
+        let style = TextStyle::from_props(&props);
+        for (text, opacity) in texts {
+            let Some(id) = self.text_texture(text, style.clone(), t.width, t.height) else {
+                continue;
+            };
+            out.push(Layer {
+                rect: [t.x, t.y, t.width, t.height],
+                rotation: t.rotation,
+                opacity: item.opacity * opacity,
+                blend: blend(item.blend),
+                ..Layer::texture(id, [0.0; 4])
+            });
         }
     }
 
     fn text_texture(
         &mut self,
         text: String,
-        props: &probs_core::props::PropertyBag,
+        style: TextStyle,
         width: f32,
         height: f32,
     ) -> Option<TexId> {
-        let family = match props.get(keys::FONT_FAMILY) {
-            Some(PropValue::Text(f)) => f.clone(),
-            _ => "Inter".to_owned(),
-        };
-        let size = match props.get(keys::FONT_SIZE) {
-            Some(PropValue::Number(n)) => *n as f32,
-            _ => 64.0,
-        };
-        let color = match props.get(keys::COLOR) {
-            Some(PropValue::Color(c)) => [c.r, c.g, c.b, c.a],
-            _ => [255; 4],
-        };
-        let align = match props.get(keys::ALIGN) {
-            Some(PropValue::Text(a)) => TextAlign::parse(a),
-            _ => TextAlign::Center,
-        };
         let (w, h) = (
             (width.round() as u32).clamp(1, 8192),
             (height.round() as u32).clamp(1, 8192),
         );
         let key = TextKey {
             text,
-            family,
-            size: (size * 10.0).round() as u32,
-            color,
-            align,
+            style,
             width: w,
             height: h,
         };
@@ -601,18 +680,20 @@ impl Renderer {
             *used = frame;
             return Some(*id);
         }
-        let style = TextStyle {
-            family: key.family.clone(),
-            size,
-            color,
-            align,
-        };
         let Fonts::Ready(renderer) = &mut self.fonts else {
             return None;
         };
-        let pixels = renderer.rasterize(&key.text, &style, w, h);
+        let pixels = renderer.rasterize(&key.text, &key.style, w, h);
         let id = self.compositor.texture_from_rgba(w, h, &pixels);
         self.texts.insert(key, (id, frame));
         Some(id)
+    }
+}
+
+/// A text property, or "" when it is not set.
+fn text_prop<'a>(props: &'a PropertyBag, key: &str) -> &'a str {
+    match props.get(key) {
+        Some(PropValue::Text(t)) => t,
+        _ => "",
     }
 }

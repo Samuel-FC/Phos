@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{ItemId, OutputId};
 use crate::live::Panic;
 use crate::model::{
-    BlendMode, FrameRate, Mode, ModeOverride, SourceKind, Transform, TransitionSpec,
+    BlendMode, FrameRate, Mode, ModeOverride, SourceKind, TimerKind, Transform, TransitionSpec,
 };
 use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
@@ -178,6 +178,69 @@ pub enum Command {
     /// Plays a video from the beginning.
     #[serde(rename = "media.restart")]
     MediaRestart { source: Ref },
+
+    // ── Timers (M3-01) ─────────────────────────────────────────────────
+    /// Adds a timer. Show it by placing a Timer element, or by writing its
+    /// name in braces in a stage message.
+    #[serde(rename = "timer.create")]
+    TimerCreate {
+        name: String,
+        kind: TimerKind,
+        /// Count past zero into overtime instead of stopping at 0:00.
+        #[serde(default)]
+        overrun: bool,
+    },
+    #[serde(rename = "timer.update")]
+    TimerUpdate {
+        timer: Ref,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        kind: Option<TimerKind>,
+        #[serde(default)]
+        overrun: Option<bool>,
+    },
+    /// Deletes a timer; Timer elements showing it go blank.
+    #[serde(rename = "timer.delete")]
+    TimerDelete { timer: Ref },
+    #[serde(rename = "timer.start")]
+    TimerStart { timer: Ref },
+    #[serde(rename = "timer.stop")]
+    TimerStop { timer: Ref },
+    /// Stops it and goes back to its full time (a stopwatch to 0:00).
+    #[serde(rename = "timer.reset")]
+    TimerReset { timer: Ref },
+    /// Sets the time it shows: what is left on a countdown, what a
+    /// stopwatch has counted. It keeps running or stays stopped.
+    #[serde(rename = "timer.set")]
+    TimerSet { timer: Ref, seconds: i64 },
+    /// Adds time (or takes it off, with a negative number): +60 gives a
+    /// countdown a minute more.
+    #[serde(rename = "timer.adjust")]
+    TimerAdjust { timer: Ref, seconds: i64 },
+
+    // ── Stage messages (M3-03) ─────────────────────────────────────────
+    #[serde(rename = "message.create")]
+    MessageCreate { name: String, text: String },
+    #[serde(rename = "message.update")]
+    MessageUpdate {
+        message: Ref,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+    },
+    #[serde(rename = "message.delete")]
+    MessageDelete { message: Ref },
+    /// Shows a saved message wherever a Stage message element is on air,
+    /// replacing the one shown.
+    #[serde(rename = "message.show")]
+    MessageShow { message: Ref },
+    /// Shows text typed for the moment, without saving it.
+    #[serde(rename = "message.show_text")]
+    MessageShowText { text: String },
+    #[serde(rename = "message.hide")]
+    MessageHide,
     /// Sends a screen to a display (or later a DeckLink port or NDI) on this
     /// Mac. Replies with the new output's id. Outputs start disengaged.
     #[serde(rename = "output.add")]
@@ -330,7 +393,15 @@ impl Command {
             | Self::SlideshowPause { .. }
             | Self::MediaPlay { .. }
             | Self::MediaPause { .. }
-            | Self::MediaRestart { .. } => Effect::Live,
+            | Self::MediaRestart { .. }
+            | Self::TimerStart { .. }
+            | Self::TimerStop { .. }
+            | Self::TimerReset { .. }
+            | Self::TimerSet { .. }
+            | Self::TimerAdjust { .. }
+            | Self::MessageShow { .. }
+            | Self::MessageShowText { .. }
+            | Self::MessageHide => Effect::Live,
             Self::Undo | Self::Redo => Effect::History,
             Self::OutputAdd { .. }
             | Self::OutputRemove { .. }

@@ -8,8 +8,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::clock;
-use crate::ids::{OutputId, SceneId, ScreenId, SourceId};
+use crate::ids::{OutputId, SceneId, ScreenId, SourceId, TimerId};
 use crate::model::{Project, TransitionKind, TransitionSpec};
+use crate::timers::{MessageContent, MessageLive, TimerLive};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LiveState {
@@ -26,6 +27,12 @@ pub struct LiveState {
     /// an entry stands at its start.
     #[serde(default)]
     pub media: BTreeMap<SourceId, MediaLive>,
+    /// Running and stopped timers; one without an entry stands at its start.
+    #[serde(default)]
+    pub timers: BTreeMap<TimerId, TimerLive>,
+    /// The stage message on air.
+    #[serde(default)]
+    pub message: MessageLive,
 }
 
 /// A video's position, anchored in time like a slideshow's: at `since_ms`
@@ -290,6 +297,10 @@ impl LiveState {
         self.media.get(&id).copied().unwrap_or_default()
     }
 
+    pub fn timer(&self, id: TimerId) -> TimerLive {
+        self.timers.get(&id).copied().unwrap_or_default()
+    }
+
     /// Starts the videos that just went on air from the beginning, and
     /// forgets the ones that left (so they stand on their first frame).
     pub fn follow_media(&mut self, before: &BTreeSet<SourceId>, after: &BTreeSet<SourceId>) {
@@ -309,6 +320,14 @@ impl LiveState {
         self.slideshows
             .retain(|id, _| project.sources.contains_key(id));
         self.media.retain(|id, _| project.sources.contains_key(id));
+        self.timers.retain(|id, _| project.timers.contains_key(id));
+        let gone = |c: &Option<MessageContent>| matches!(c, Some(MessageContent::Saved { message }) if !project.messages.contains_key(message));
+        if gone(&self.message.current) {
+            self.message.current = None;
+        }
+        if gone(&self.message.previous) {
+            self.message.previous = None;
+        }
         for live in self.screens.values_mut() {
             for slot in [&mut live.program, &mut live.preview] {
                 if slot.is_some_and(|s| project.scene(s).is_none()) {

@@ -30,6 +30,8 @@ crossbeam-channel = "0.5.17"
 # Lock-free queues from the audio decoders to the output callbacks (M2-13).
 rtrb = "0.4.1"
 thiserror = "2.0.21"
+# The local time of day, for the clock and countdowns to a time (M3-01).
+jiff = "1.1.1"
 # The control API (M1-12).
 probs-api = { path = "crates/probs-api" }
 axum = { version = "0.8.9", features = ["ws"] }
