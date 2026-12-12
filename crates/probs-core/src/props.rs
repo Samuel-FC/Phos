@@ -141,6 +141,11 @@ pub mod keys {
     /// What a Next lyrics element shows: `slide` (the whole next slide,
     /// Samuel 2026-12-12) or `first_line`.
     pub const LINES: &str = "lines";
+    /// A Bible reference's book name: `full` ("Johannes 3:16", Samuel
+    /// 2026-12-13) or `short` ("Joh 3:16").
+    pub const BOOK_NAMES: &str = "book_names";
+    /// Whether a Bible reference names the translation: "Johannes 3:16 (SV)".
+    pub const SHOW_TRANSLATION: &str = "show_translation";
 }
 
 /// A set of properties, sorted by key so saved files diff cleanly.

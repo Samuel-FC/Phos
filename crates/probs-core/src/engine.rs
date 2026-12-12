@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::apply::{CommandError, Reply, apply};
+use crate::bible::{self, BibleLibrary, NoBibles};
 use crate::clock;
 use crate::command::{Command, Effect, Origin};
 use crate::ids::TimerId;
@@ -46,7 +47,7 @@ pub struct Snapshot {
     pub edited: bool,
     pub can_undo: bool,
     pub can_redo: bool,
-    /// Increases with every change to the song library, so readers know
+    /// Increases with every change to the song or Bible library, so readers know
     /// when to search it again.
     pub library_revision: u64,
 }
@@ -91,6 +92,8 @@ pub struct EngineConfig {
     pub outputs_file: Option<PathBuf>,
     /// This Mac's song library. `None`: one in memory (tests).
     pub library: Option<Arc<dyn SongLibrary>>,
+    /// This Mac's Bible library. `None`: no translations.
+    pub bibles: Option<Arc<dyn BibleLibrary>>,
 }
 
 enum Message {
@@ -199,11 +202,13 @@ impl Engine {
             .library
             .clone()
             .unwrap_or_else(|| Arc::new(MemoryLibrary::default()));
+        let bibles = config.bibles.clone().unwrap_or_else(|| Arc::new(NoBibles));
         let state = State {
             project,
             live: LiveState::default(),
             outputs,
             library,
+            bibles,
             library_revision: 0,
             path,
             revision: 0,
@@ -247,6 +252,7 @@ struct State {
     live: LiveState,
     outputs: Outputs,
     library: Arc<dyn SongLibrary>,
+    bibles: Arc<dyn BibleLibrary>,
     library_revision: u64,
     path: Option<PathBuf>,
     revision: u64,
@@ -275,21 +281,33 @@ impl State {
     }
 
     fn handle(&mut self, command: &Command) -> Result<Reply, CommandError> {
-        if command.uses_songs() {
-            let reply = songs::apply_songs(
-                self.library.as_ref(),
-                &mut self.live.lyrics,
-                command,
-                clock::now_ms(),
-            )?;
+        if command.uses_songs() || command.uses_bible() {
+            let reply = if command.uses_songs() {
+                songs::apply_songs(
+                    self.library.as_ref(),
+                    &mut self.live.lyrics,
+                    command,
+                    clock::now_ms(),
+                )?
+            } else {
+                bible::apply_bible(
+                    self.bibles.as_ref(),
+                    &mut self.live.bible,
+                    command,
+                    clock::now_ms(),
+                )?
+            };
             if command.effect() == Effect::Library {
                 self.library_revision += 1;
+            }
+            if let Some(presenting) = command.presents() {
+                self.live.presenting = presenting;
             }
             return Ok(reply);
         }
         match command.effect() {
             Effect::Library => Err(CommandError::Invalid {
-                message: format!("{} needs the song library", command.name()),
+                message: format!("{} needs a library", command.name()),
             }),
             Effect::History => {
                 let (from, to) = match command {
@@ -378,9 +396,12 @@ impl State {
     fn replace(&mut self, project: Project, path: Option<PathBuf>) {
         self.project = project;
         self.path = path;
-        // Songs are not part of a project: the lyrics stay as they are.
+        // Songs and Bibles are not part of a project: lyrics and verses
+        // stay as they are.
         self.live = LiveState {
             lyrics: std::mem::take(&mut self.live.lyrics),
+            bible: std::mem::take(&mut self.live.bible),
+            presenting: self.live.presenting,
             ..LiveState::default()
         };
         self.undo.clear();
@@ -701,6 +722,7 @@ mod tests {
             recovery_dir: Some(dir.join("Recovery")),
             outputs_file: None,
             library: None,
+            bibles: None,
         };
         let path = dir.join("Sunday.probs");
         {

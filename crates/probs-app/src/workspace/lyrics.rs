@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use egui::{Align, Align2, FontId, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
-use probs_core::command::Ref;
+use probs_core::command::{Presenting, Ref};
 use probs_core::ids::SongId;
 use probs_core::songs::{Song, SongInUse, SongLibrary};
 use probs_core::{Command, EngineHandle, Origin, Snapshot};
@@ -427,18 +427,28 @@ impl Workspace {
         });
     }
 
-    /// Arrow keys, space and page keys step through the slides anywhere in
-    /// the workspace: not while typing, in the canvas editor, or while a
-    /// widget has keyboard focus (from Tab), where they press it or move
-    /// focus. Esc clears the focus.
-    pub(super) fn lyrics_keys(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+    /// Arrow keys, space and page keys step through the lyrics or the Bible
+    /// passage, whichever was picked or shown last (Samuel, 2026-12-13),
+    /// anywhere in the workspace: not while typing, in the canvas editor, or
+    /// while a widget has keyboard focus (from Tab), where they press it or
+    /// move focus. Esc clears the focus.
+    pub(super) fn slide_keys(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         use egui::Key;
-        let lyrics = &snap.live.lyrics;
+        let (lyrics, bible) = (&snap.live.lyrics, &snap.live.bible);
+        let (ready, forward, back) = match snap.live.presenting {
+            Presenting::Lyrics => (
+                lyrics.selected.is_some() || lyrics.shown.is_some(),
+                Command::LyricsNext,
+                Command::LyricsPrevious,
+            ),
+            Presenting::Bible => (
+                bible.selected.is_some() || bible.shown.is_some(),
+                Command::BibleNext,
+                Command::BiblePrevious,
+            ),
+        };
         let focused = ctx.memory(|m| m.focused().is_some());
-        if focused
-            || self.canvas_editor.is_some()
-            || (lyrics.selected.is_none() && lyrics.shown.is_none())
-        {
+        if focused || self.canvas_editor.is_some() || !ready {
             return;
         }
         let (next, previous) = ctx.input(|i| {
@@ -449,9 +459,9 @@ impl Workspace {
             )
         });
         if next {
-            self.run(Command::LyricsNext);
+            self.run(forward);
         } else if previous {
-            self.run(Command::LyricsPrevious);
+            self.run(back);
         }
     }
 
@@ -813,7 +823,7 @@ fn song_editor_ui(ui: &mut egui::Ui, editor: &mut SongEditor) -> Option<bool> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TileState {
+pub(super) enum TileState {
     Idle,
     OnAir,
     /// Shown last, then cleared.
@@ -821,7 +831,7 @@ enum TileState {
 }
 
 /// A slide in the grid: its section colour and label on top, its text below.
-fn slide_tile(
+pub(super) fn slide_tile(
     ui: &mut egui::Ui,
     number: usize,
     label: &str,

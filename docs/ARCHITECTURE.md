@@ -281,11 +281,23 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
   - **ChordPro:** directives for title, artist and copyright; `start_of_verse`/`chorus`/`bridge` and comment headings become sections; chords are stripped.
   - **Text:** `[Verse 1]` tags or a bare known section name on its own line; a blank line starts a new slide. A heading that repeats becomes an arrangement "Default". This is also the song editor's format, with arrangements written as `Name: Verse 1, Chorus, …`.
 - **Import in the app** runs on its own thread, adds each song with `song.create`, and skips a file whose title and sections are already in the library.
-- **Bible DB:** `translations`, `books` (canonical ids, plus NL/EN names and abbreviations), `verses`, with FTS.
-  - Importers: Zefania XML, OSIS, USFM.
-  - Bundled public-domain texts: Statenvertaling (original public-domain text), KJV, WEB.
-- **Reference parser:** "Joh 3:16-18", "Johannes 3:16", "1 Kor 13", "Ps. 23:1-3", "Jn 3:16", "Gen 1:1-2:3".
-- **Splitting a passage into slides:** one verse per slide, or auto-fitted by character count and the target component's box.
+
+### Bible as built (M5)
+
+- **Model** (`probs_core::bible`): `Translation{abbrev, name, language, bundled, rights}`, `BibleText` (books → verses, for import) and `Passage{translation, book, book_name, book_short, spec, verses}`, the verses a reference found.
+  - `spec` is the parsed reference in USFM codes ("JHN 3:16-3:18", spans joined by ";"), so a passage can be found again in another translation.
+  - `Passage::slides(Split)`: `verse` (one verse per slide, the default) or `combine {chars}` (verses that follow each other share a slide up to that many characters; at least 20).
+  - `Passage::text(verses)` numbers each verse when a slide has more than one; `reference(verses, RefStyle{short, translation})` gives "Johannes 3:16", "Joh 3:16-18", "Genesis 1:31-2:3" or "Johannes 3:16 (SV)".
+- **Library:** `~/Library/Application Support/ProBS/Bibles.sqlite` per Mac (`probs_bible::Bibles`, SQLite in WAL mode), behind the `BibleLibrary` trait in `probs-core`.
+  - Tables: `translations(abbrev, name, language, bundled, rights, version)`, `books(translation, book 1–66, name, short)`, `verses(translation, book, chapter, verse, text)` and the FTS5 table `verses_fts` (`unicode61 remove_diacritics 2`). Search finds verses with every word (prefix match), in Bible order.
+  - Book names: Dutch (HSV style: "Mattheüs", "1 Korinthe", "Psalm") and English come from ProBS's own table (`probs_bible::books`), so every translation in a language reads the same; other languages use the names in the file.
+  - Bundled translations (`probs_bible::bundled`, ADR-019): the Statenvertaling, KJV and WEB are TSV files compiled into the app (`crates/probs-bible/bibles/`, ~13 MB). At launch they are installed when missing or older than the shipped `#version`. The first launch takes about half a second, and a translation the church imported under the same abbreviation is left alone. Bundled translations cannot be deleted or overwritten.
+- **Importers** (`probs_bible::import`, the format picked from the content): Zefania XML, OSIS (container and milestone verses), USFM (one file per book or a folder; footnotes, cross-references, headings and word attributes are dropped; verse bridges are kept), and ProBS's own TSV. Only verse text is kept.
+- **Reference parser** (`probs_bible::reference`): Dutch and English names and abbreviations, accents and dots optional ("Joh 3:16-18", "1 Kor 13", "Ps. 23:1-3", "Jn 3:16", "Gen 1:1-2:3", "I Cor 13:4", "1e Petrus 2", "Joh 3 vers 16 tot 18", "Ps 23; 121"). An ambiguous name lists the books it could be. Half verses ("16a") are read as the whole verse.
+- **Commands:** `bible.select {reference, translation?}` (preview, nothing on air), `bible.show` (select and show the first slide), `bible.set_translation` (finds the selected and shown passage again in the other translation, keeping the slide), `bible.set_split`, `bible.show_slide {position}`, `bible.next`, `bible.previous`, `bible.clear`; `bible.add_translation {bible}` and `bible.delete_translation` change the library (`Effect::Library`).
+- **Live Bible** (`BibleLive` in `LiveState.bible`): the translation in use, the selected passage, the split, the slide shown (passage, split, position, on air or cleared), and what was on screen before the last change, for the crossfade. Next and Previous after Clear work as for lyrics.
+- **Which slides the keys step:** `LiveState.presenting` (`lyrics` | `bible`) is set by the last command that picked or showed lyrics or a Bible passage (`Command::presents()`); the workspace's arrow keys follow it (Samuel, 2026-12-13).
+- **Rendering:** a `bible_verse` element shows the verse text on air; a `bible_reference` element shows its reference. The reference has two placement properties, `book_names` (`full` | `short`) and `show_translation` (bool), with defaults "Johannes 3:16". Both crossfade with `fade_ms`.
 
 ## 11. API (`probs-api`)
 
@@ -308,7 +320,8 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 - **Project** is a `*.probs` JSON file with `schema_version` and migrations (`probs_core::persist`), written atomically. Media paths are absolute, with an optional "relative to project" mode for Dropbox portability (later).
 - **Crash recovery (M1):** the engine writes unsaved changes every 5 s to `~/Library/Application Support/ProBS/Recovery/recovery.json`, and once more when it stops. Saving, opening or starting a new project deletes it. At launch the app restores it if present (with a notice), else reopens the last project, else starts a new one (ADR-016).
 - **Workspace view state:** `workspace.json` next to `settings.json` holds the last project, the column width and the dock layout.
-- **Song library (M4):** `~/Library/Application Support/ProBS/Songs.sqlite` (SQLite, WAL), per Mac (§10, ADR-018). Bibles will get their own database in M5.
+- **Song library (M4):** `~/Library/Application Support/ProBS/Songs.sqlite` (SQLite, WAL), per Mac (§10, ADR-018).
+- **Bible library (M5):** `~/Library/Application Support/ProBS/Bibles.sqlite` (SQLite, WAL), per Mac, with the bundled translations installed at launch (§10, ADR-019). `workspace.json` also remembers the translation used last.
 - **Settings:** `~/Library/Application Support/ProBS/settings.json` holds the update channel, the skipped update version and the automatic-check switch (M0), later the API port and token, recent projects, and the device mapping (screen → output assignment per machine, so a project opened on another Mac doesn't fight over devices).
 
 ## 13. Platform and packaging (macOS)

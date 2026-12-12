@@ -684,9 +684,19 @@ pub fn apply(
         | Command::LyricsShowSection { .. }
         | Command::LyricsNext
         | Command::LyricsPrevious
-        | Command::LyricsClear => {
+        | Command::LyricsClear
+        | Command::BibleSelect { .. }
+        | Command::BibleShow { .. }
+        | Command::BibleSetTranslation { .. }
+        | Command::BibleSetSplit { .. }
+        | Command::BibleShowSlide { .. }
+        | Command::BibleNext
+        | Command::BiblePrevious
+        | Command::BibleClear
+        | Command::BibleAddTranslation { .. }
+        | Command::BibleDeleteTranslation { .. } => {
             return Err(CommandError::invalid(
-                "song and lyrics commands are applied by the engine",
+                "song, lyrics and Bible commands are applied by the engine",
             ));
         }
     };
