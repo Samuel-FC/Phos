@@ -40,6 +40,7 @@ use crate::media::PlayStatus;
 use crate::theme::palette;
 use probs_platform_macos::audio::AudioDevice;
 
+mod lyrics;
 mod text_style;
 mod timers;
 
@@ -193,10 +194,17 @@ pub(crate) struct Workspace {
     timer_edit: Option<timers::TimerEdit>,
     /// The quick message being typed.
     quick_message: String,
+    /// This Mac's song library (`None` if it could not be opened).
+    library: Option<Arc<probs_lyrics::Library>>,
+    lyrics: lyrics::LyricsView,
 }
 
 impl Workspace {
-    pub(crate) fn new(engine: EngineHandle, prefs: WorkspacePrefs) -> Self {
+    pub(crate) fn new(
+        engine: EngineHandle,
+        prefs: WorkspacePrefs,
+        library: Option<Arc<probs_lyrics::Library>>,
+    ) -> Self {
         Self {
             engine,
             prefs,
@@ -219,6 +227,8 @@ impl Workspace {
             audio_devices: Vec::new(),
             timer_edit: None,
             quick_message: String::new(),
+            library,
+            lyrics: lyrics::LyricsView::default(),
         }
     }
 
@@ -349,6 +359,7 @@ impl Workspace {
         if delete && let Some(item) = self.selected_item.take() {
             self.run(Command::ItemRemove { item });
         }
+        self.lyrics_keys(ctx, snap);
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -1164,6 +1175,8 @@ impl Workspace {
             }
             SourceKind::Clock => "clock-element-hint",
             SourceKind::StageMessage => "message-element-hint",
+            SourceKind::LyricsCurrent => "lyrics-current-element-hint",
+            SourceKind::LyricsNext => "lyrics-next-element-hint",
             _ => return,
         };
         ui.label(RichText::new(t(hint)).small().color(palette::TEXT_DIM));
@@ -1901,6 +1914,7 @@ impl Workspace {
     // ── Dialogs ────────────────────────────────────────────────────────
 
     fn dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        self.song_dialogs(ctx);
         if let Some(mut rename) = self.rename.take() {
             let mut done = None;
             let modal = egui::Modal::new(egui::Id::unique("rename")).show(ctx, |ui| {
@@ -2243,7 +2257,7 @@ impl TabViewer for DockViewer<'_> {
         };
         match tab {
             Tab::Elements => self.workspace.elements(ui, self.snap),
-            Tab::Lyrics => later(ui, "tab-lyrics-later"),
+            Tab::Lyrics => self.workspace.lyrics_tab(ui, self.snap),
             Tab::Bible => later(ui, "tab-bible-later"),
             Tab::Media => later(ui, "tab-media-later"),
             Tab::Timers => self.workspace.timers_tab(ui, self.snap),
@@ -2617,7 +2631,7 @@ fn transition_editor(ui: &mut egui::Ui, spec: &mut TransitionSpec) -> bool {
     changed
 }
 
-fn to_color32(c: Rgba) -> Color32 {
+pub(super) fn to_color32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 

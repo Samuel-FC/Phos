@@ -33,7 +33,7 @@ pub(super) fn is_text(kind: &SourceKind) -> bool {
 }
 
 /// The keys this section edits; the generic property list leaves them out.
-pub(super) const STYLE_KEYS: [&str; 22] = [
+pub(super) const STYLE_KEYS: [&str; 23] = [
     keys::FONT_FAMILY,
     keys::FONT_SIZE,
     keys::COLOR,
@@ -56,6 +56,7 @@ pub(super) const STYLE_KEYS: [&str; 22] = [
     keys::FORMAT,
     keys::OVERRUN_COLOR,
     keys::FADE_MS,
+    keys::LINES,
 ];
 
 /// What the edits change.
@@ -247,6 +248,20 @@ fn groups(kind: &SourceKind) -> Vec<(&'static str, bool, Vec<Row>)> {
         )),
         _ => {}
     }
+    if matches!(kind, SourceKind::LyricsNext) {
+        groups.push((
+            "style-next-lyrics",
+            true,
+            vec![row(
+                keys::LINES,
+                "style-next-shows",
+                choice(&[
+                    ("slide", "next-lines-slide"),
+                    ("first_line", "next-lines-first"),
+                ]),
+            )],
+        ));
+    }
     groups
 }
 
@@ -259,6 +274,7 @@ fn built_in(kind: &SourceKind, key: &str) -> Option<PropValue> {
         })),
         keys::OVERRUN_COLOR => Some(PropValue::Color(Rgba::rgb(0xff, 0x3b, 0x30))),
         keys::FADE_MS => Some(PropValue::Number(0.0)),
+        keys::LINES => Some(PropValue::Text("slide".into())),
         _ => probs_render::text::default_prop(key),
     }
 }

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock;
 use crate::ids::{OutputId, SceneId, ScreenId, SourceId, TimerId};
 use crate::model::{Project, TransitionKind, TransitionSpec};
+use crate::songs::LyricsLive;
 use crate::timers::{MessageContent, MessageLive, TimerLive};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -33,6 +34,9 @@ pub struct LiveState {
     /// The stage message on air.
     #[serde(default)]
     pub message: MessageLive,
+    /// The lyrics on air and the selected song (M4).
+    #[serde(default)]
+    pub lyrics: LyricsLive,
 }
 
 /// A video's position, anchored in time like a slideshow's: at `since_ms`

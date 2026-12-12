@@ -86,7 +86,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-12 | Signing keys: who creates the certificate and the update key, and how do the passwords stay out of the chat? | **A setup task:** `cargo xtask setup-signing` generates both with random passwords, uploads the four GitHub secrets without printing them, commits only the public key, and leaves a backup folder that Samuel moves into the password manager (ADR-015). |
 | 2026-12-12 | Who merges the release PRs (`dev` → `test`, `test` → `main`) during M0? | **Claude**, once CI is green: the two rc releases and v0.1.0 for the M0 exit test. Samuel does the checks that need a person (clean user account, Open Anyway, permissions). |
 | 2026-12-12 | Does the M0-03 menu bar work? | **Yes.** Samuel checked the ProBS, Window and Help menus, both dialogs, the GitHub link and ⌘Q in the running app. |
-| 2026-12-12 | Who merges the release PRs during M1, M2 and M3? | **Claude**, once CI is green (asked again per milestone). |
+| 2026-12-12 | Who merges the release PRs during M1, M2, M3 and M4? | **Claude**, once CI is green (asked again per milestone). |
 | 2026-12-12 | A Direct screen in a linked group: switch on the click, or wait for Transition All? | **Switch on the click.** Studio screens in the group cue to Preview; Direct screens go live at once. |
 | 2026-12-12 | Several outputs per screen? | **Yes** (ADR-011): a screen can drive several displays, DeckLink ports and NDI senders, each engaged separately. |
 | 2026-12-12 | Frame rates of the real screens? | **Mixed / not sure yet.** New screens default to 50 fps; every screen sets its own. |
@@ -95,6 +95,10 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-12 | What does a countdown do at 0:00 by default? | **It stops at 0:00** until reset. Each timer has an overrun switch that makes it count on into overtime (shown as -0:12 in the overrun colour). |
 | 2026-12-12 | The clock's default format? | **14:05** (24-hour, hours and minutes). Each placement can change the format. |
 | 2026-12-12 | Can a stage message contain a live timer? | **Yes, in M3.** A timer's name in braces (`{Countdown}`) in a message is replaced on screen by its running time. |
+| 2026-12-12 | Which ProPresenter holds the songs to import? | **ProPresenter 7 on a Mac** (libraries usually in `~/Documents/ProPresenter/Libraries`). The importer reads `.pro` files one by one or a whole library folder. |
+| 2026-12-12 | What does a new "Next lyrics" element show? | **The whole next slide**, like ProPresenter's stage display. "First line of the next slide" is a per-placement option. |
+| 2026-12-12 | How do the slide grid and the arrow keys treat an arrangement? | **Follow the arrangement:** the grid lists the slides in song order with repeats, and arrows and space walk through that order. A picker switches arrangements, or turns them off to show each section once. |
+| 2026-12-12 | Lyrics in two languages at once? | **No, one language per song.** A translation is a separate song. |
 
 ## 3. Derived functional rules
 
@@ -128,7 +132,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 - [ ] The real resolution and refresh rate of each screen: LED wall, side screens, stage, livestream. (2026-12-12: mixed / not sure yet; new screens default to 50 fps and each screen is set individually.)
 - [ ] The exact DeckLink model and connectors in use ("8K Duo" could be the DeckLink 8K Pro or the Duo 2). Is it in a Thunderbolt enclosure?
 - [ ] Which licensed Bible translations the church holds (NBV21? HSV? BGT?), and in what file format.
-- [ ] The ProPresenter version and library location, for the importer.
+- [x] ProPresenter version: 7 on a Mac (decided 2026-12-12, see Later decisions).
 - [ ] The current livestream chain (ATEM? a separate encoder PC?), to confirm the DeckLink/NDI output setup.
 - [ ] Should outputs come back on air by themselves after ProBS restarts (e.g. after a crash)? For now every launch starts with outputs off and ⌘1 engages them all (ADR-017).
 - [ ] Video playback (provisional default, M2-06, the usual OBS/ProPresenter behaviour): a video starts from the beginning when its scene goes on air on some screen, keeps playing while it stays on air (also while a scene with the same video replaces it), and stands on its first frame in Preview. Looping is per video (default on). `media.play`, `media.pause` and `media.restart` work over the API. Confirm, or say what the church needs (e.g. keep the position when a scene comes back).

@@ -218,6 +218,8 @@ fn make_dmg(app: &Path, dmg: &Path) -> Result<()> {
 }
 
 /// Detaches a mounted image, retrying while Spotlight or Finder still hold it.
+/// `hdiutil detach` can fail even though the volume went away (seen on CI),
+/// so what counts is whether it is still mounted.
 fn detach(mount: &Path) -> Result<()> {
     let mut last = None;
     for attempt in 0..5 {
@@ -230,15 +232,38 @@ fn detach(mount: &Path) -> Result<()> {
                 .arg(mount),
         ) {
             Ok(()) => return Ok(()),
+            Err(_) if !is_mounted(mount) => return Ok(()),
             Err(err) => last = Some(err),
         }
     }
-    util::run(
+    match util::run(
         Command::new("hdiutil")
             .args(["detach", "-force"])
             .arg(mount),
-    )
-    .map_err(|_| last.unwrap_or_else(|| anyhow::anyhow!("hdiutil detach failed")))
+    ) {
+        Ok(()) => Ok(()),
+        Err(_) if !is_mounted(mount) => Ok(()),
+        Err(_) => Err(last.unwrap_or_else(|| anyhow::anyhow!("hdiutil detach failed"))),
+    }
+}
+
+/// Whether a volume is mounted at `path`, as `mount` lists it. When that
+/// cannot be told, it counts as mounted, so a failed detach stays an error.
+fn is_mounted(path: &Path) -> bool {
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    let Ok(out) = Command::new("mount").output() else {
+        return true;
+    };
+    // macOS: "/dev/disk4s1 on /path (hfs, …)"; Linux: "… on /path type …".
+    let listed = String::from_utf8_lossy(&out.stdout);
+    let at = format!(" on {}", path.display());
+    !out.status.success()
+        || listed.lines().any(|line| {
+            line.split_once(&at)
+                .is_some_and(|(_, rest)| rest.starts_with(" (") || rest.starts_with(" type "))
+        })
 }
 
 #[cfg(test)]
@@ -274,6 +299,16 @@ mod tests {
         let (_, other_public) = keypair("other");
         assert!(key.sign(&zip, "1.2.3", &other_public).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_plain_folder_is_not_a_mount_point() {
+        let dir = std::env::temp_dir().join(format!("probs-mount-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!is_mounted(&dir));
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(!is_mounted(&dir), "a missing folder is not mounted");
+        assert!(is_mounted(Path::new("/dev")) || is_mounted(Path::new("/proc")));
     }
 
     #[test]
