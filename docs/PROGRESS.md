@@ -3,7 +3,7 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
-- **Phase:** **M4 (lyrics) is built on `dev`** (2026-12-12, session 7) and goes out as v0.5.0. Samuel approved M4 with merge permission to test and main. M3 is v0.4.0, M2 v0.3.0, M1 v0.2.0, M0 v0.1.0. **M5 (Bible) needs Samuel's go-ahead** (the merge permission is per milestone).
+- **Phase:** **M4 (lyrics) is released as v0.5.0** (2026-12-12, session 7). M3 is v0.4.0, M2 v0.3.0, M1 v0.2.0, M0 v0.1.0. **M5 (Bible) needs Samuel's go-ahead** (the merge permission is per milestone).
 - **M4 (session 7):** M4-01 song model and per-Mac SQLite library with accent-insensitive search, M4-02 song editor (paste or type tagged text, also plain .txt import; arrangements; live preview), M4-03 OpenLyrics import and export, M4-04 ChordPro import, M4-05 ProPresenter 7 `.pro` import (hand-written protobuf reader, RTF to text, groups, arrangements, CCLI; all 770 local church files import), M4-06 Lyrics dock (song list, slide grid following the arrangement, CURRENT/NEXT, keys), M4-07 Current and Next lyrics elements (whole next slide or first line, crossfade), M4-08 lyrics commands for the API (each sends `Event::Changed` with its name over `/api/v1/ws`). Details: ARCHITECTURE §10 "Songs as built (M4)", UI.md "Implemented (M4)", ADR-018.
 - **M3 (session 6):** M3-01 timer engine (countdown, countdown to a time, stopwatch, clock; start/stop/reset/set/adjust; stop at 0:00 or count into overtime; `timer.ended` event), M3-02 timer components with per-placement style, M3-03 stage messages (one on air, `{Timer}` tokens), M3-04 text styling (fonts incl. bundled Inter, bold/italic, alignment, line height, auto-fit, outline, shadow, box), M3-05 crossfade of message text (`fade_ms` per placement), M3-06 Timers & Messages dock and the Text style inspector. Text is now rasterised on its own thread. Details: ARCHITECTURE §4 and §6 "As built (M3)", UI.md "Implemented (M3)".
 - **M2 (session 5):** compositor, monitors, per-screen scheduler, colour/image/text layers, images with live reload, display outputs (hot-plug untested), transitions, panic with a logo per screen, engage/disengage, canvas editor, slideshow, video (BGRA copy path), media audio. ARCHITECTURE §6–§9, UI.md "Implemented (M2 so far)", ADR-017.
@@ -11,7 +11,7 @@
 - **M0-16 exit test:** passed on Samuel's Mac, except the clean standard-account run (Next steps).
 - **Code:** `probs-core`, `probs-lyrics`, `probs-api`, `probs-render`, `probs-media`, `probs-app`, `probs-updater`, `probs-platform-macos`, `xtask`. 156 tests (including offscreen GPU renders of the workspace, every dialog state, and the Timers and Lyrics tabs). Rust 1.100.1 is pinned.
 - **CI/CD:** `ci.yml` (Linux and macOS), `pr-guard.yml`, `release.yml` (Release rc/stable, Sync main into dev). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
-- **Branches:** `main` = v0.4.0, `test` = v0.4.0-rc.1 (same content), `dev` = M4 plus the xtask detach fix (`7be9aa5`). Work continues on `dev`.
+- **Branches:** `main` = v0.5.0, `test` = v0.5.0-rc.1 (same content), `dev` = main. Work continues on `dev`.
 - **Repo:** public at `github.com/Samuel-FC/ProBS`.
 - **Trello:** https://trello.com/b/cGOZCpgv/probs. All M0–M4 cards are in Done. IDs are in `TRACKING.md`.
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
@@ -41,6 +41,7 @@ See `REQUIREMENTS.md` §4.
 - `1f375ee` core, `probs-lyrics` and render: `probs_core::songs` (songs, arrangements, live lyrics, `SongLibrary`), song and lyrics commands applied by the engine (`Effect::Library`, `library_revision`), the SQLite library with FTS5, the importers and OpenLyrics export, and Current/Next lyrics rendering with a crossfade.
 - `6cabc85` UI: the Lyrics tab, song editor, import (own thread, skips duplicates) and export, Next lyrics "Shows" choice. Gotcha: in egui a button with keyboard focus (Tab) is pressed by Space and the arrow keys move focus, so the lyrics keys stand down while anything has focus.
 - Smoke test in the dev app (isolated `HOME`, API on 7071): `Songs.sqlite` created, a song created and stepped through over the API, and the lyrics element showed the second slide on the program monitor.
+- Release: PR #14 dev→test → v0.5.0-rc.1, PR #15 test→main → **v0.5.0** (Latest). Checksums, minisign (`version:0.5.0`) and the DMG (ULFO) were verified, and Sync main into dev ran. All M4 Trello cards are in Done with comments. Note: on a release PR, the first passing checks can come from the branch's push run; wait for the PR's own Linux and macOS runs before merging.
 
 ### Session 6 (2026-12-12): M3 shared components
 - Samuel: start M3 and merge to test and main when needed. M3 answers (REQUIREMENTS "Later decisions"): one stage message on air at a time (showing another replaces it), countdowns stop at 0:00 unless the timer counts into overtime, the clock shows 14:05 by default, and `{Timer}` tokens in messages are in M3.
