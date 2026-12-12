@@ -33,7 +33,7 @@ pub(super) fn is_text(kind: &SourceKind) -> bool {
 }
 
 /// The keys this section edits; the generic property list leaves them out.
-pub(super) const STYLE_KEYS: [&str; 23] = [
+pub(super) const STYLE_KEYS: [&str; 25] = [
     keys::FONT_FAMILY,
     keys::FONT_SIZE,
     keys::COLOR,
@@ -57,6 +57,8 @@ pub(super) const STYLE_KEYS: [&str; 23] = [
     keys::OVERRUN_COLOR,
     keys::FADE_MS,
     keys::LINES,
+    keys::BOOK_NAMES,
+    keys::SHOW_TRANSLATION,
 ];
 
 /// What the edits change.
@@ -248,6 +250,24 @@ fn groups(kind: &SourceKind) -> Vec<(&'static str, bool, Vec<Row>)> {
         )),
         _ => {}
     }
+    if matches!(kind, SourceKind::BibleReference) {
+        groups.push((
+            "style-reference",
+            true,
+            vec![
+                row(
+                    keys::BOOK_NAMES,
+                    "style-book-names",
+                    choice(&[("full", "book-names-full"), ("short", "book-names-short")]),
+                ),
+                row(
+                    keys::SHOW_TRANSLATION,
+                    "style-show-translation",
+                    Editor::Plain,
+                ),
+            ],
+        ));
+    }
     if matches!(kind, SourceKind::LyricsNext) {
         groups.push((
             "style-next-lyrics",
@@ -275,6 +295,8 @@ fn built_in(kind: &SourceKind, key: &str) -> Option<PropValue> {
         keys::OVERRUN_COLOR => Some(PropValue::Color(Rgba::rgb(0xff, 0x3b, 0x30))),
         keys::FADE_MS => Some(PropValue::Number(0.0)),
         keys::LINES => Some(PropValue::Text("slide".into())),
+        keys::BOOK_NAMES => Some(PropValue::Text("full".into())),
+        keys::SHOW_TRANSLATION => Some(PropValue::Bool(false)),
         _ => probs_render::text::default_prop(key),
     }
 }

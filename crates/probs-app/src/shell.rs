@@ -110,6 +110,7 @@ impl App {
                 None
             }
         };
+        let bibles = crate::workspace::open_bibles(&support.join("Bibles.sqlite"));
         let config = EngineConfig {
             recovery_dir: Some(probs_core::engine::recovery_dir(&support)),
             // Which displays show which screens is stored per Mac (ADR-009).
@@ -117,6 +118,9 @@ impl App {
             library: library
                 .clone()
                 .map(|l| l as Arc<dyn probs_core::songs::SongLibrary>),
+            bibles: bibles
+                .clone()
+                .map(|b| b as Arc<dyn probs_core::bible::BibleLibrary>),
         };
         let (engine, notice) = start_engine(&prefs, config);
         let handle = engine.handle();
@@ -158,7 +162,7 @@ impl App {
             Some(api) => tf("api-listening", &[("port", &api.addr().port())]),
             None => t("api-off").to_owned(),
         });
-        let mut workspace = Workspace::new(handle, prefs, library);
+        let mut workspace = Workspace::new(handle, prefs, library, bibles);
         workspace.dialog = notice;
         ui.workspace = Some(workspace);
         Self {

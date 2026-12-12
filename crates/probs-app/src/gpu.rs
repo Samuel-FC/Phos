@@ -428,13 +428,17 @@ mod tests {
     }
 
     /// An engine with two screens, a few scenes and layers, one scene live.
-    fn sample_engine(library: &std::sync::Arc<probs_lyrics::Library>) -> probs_core::Engine {
+    fn sample_engine(
+        library: &std::sync::Arc<probs_lyrics::Library>,
+        bibles: &std::sync::Arc<probs_bible::Bibles>,
+    ) -> probs_core::Engine {
         use probs_core::{Command, Origin};
         let engine = probs_core::Engine::start(
             probs_core::model::Project::default(),
             None,
             probs_core::EngineConfig {
                 library: Some(library.clone()),
+                bibles: Some(bibles.clone()),
                 ..probs_core::EngineConfig::default()
             },
         );
@@ -648,7 +652,9 @@ mod tests {
         // The operator workspace with a sample service, its monitors drawn
         // by the real render thread.
         let library = std::sync::Arc::new(probs_lyrics::Library::in_memory().unwrap());
-        let engine = sample_engine(&library);
+        let bibles = std::sync::Arc::new(probs_bible::Bibles::in_memory().unwrap());
+        probs_bible::bundled::install(&bibles).unwrap();
+        let engine = sample_engine(&library, &bibles);
         let render = probs_render::thread::RenderThread::start(
             gpu.device.clone(),
             gpu.queue.clone(),
@@ -744,6 +750,7 @@ mod tests {
             engine.handle(),
             crate::workspace::WorkspacePrefs::default(),
             Some(library.clone()),
+            Some(bibles.clone()),
         );
         workspace.canvases = canvases
             .iter()
@@ -882,6 +889,30 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Lyrics);
         }
         show(&mut workspace, &mut new_updates(), "lyrics");
+
+        // Bible: a passage in the Statenvertaling, its second verse on air,
+        // a Reference element selected.
+        for json in [
+            r#"{"type":"bible.select","reference":"Joh 3:14-18","translation":"SV"}"#,
+            r#"{"type":"bible.show_slide","position":2}"#,
+            r#"{"type":"source.create","name":"Scripture","kind":{"type":"bible_reference"}}"#,
+        ] {
+            let command: probs_core::Command = serde_json::from_str(json).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let scripture = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Scripture")
+            .unwrap()
+            .id;
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(scripture);
+            w.show_tab_for_test(crate::workspace::Tab::Bible);
+        }
+        show(&mut workspace, &mut new_updates(), "bible");
         drop(render);
 
         let mut about = ui::UiState {

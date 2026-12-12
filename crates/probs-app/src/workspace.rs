@@ -40,7 +40,10 @@ use crate::media::PlayStatus;
 use crate::theme::palette;
 use probs_platform_macos::audio::AudioDevice;
 
+mod bible;
 mod lyrics;
+
+pub(crate) use bible::open_bibles;
 mod text_style;
 mod timers;
 
@@ -78,6 +81,8 @@ pub(crate) struct WorkspacePrefs {
     pub(crate) last_project: Option<PathBuf>,
     pub(crate) column_width: f32,
     pub(crate) dock: DockState<Tab>,
+    /// The Bible translation used last (its abbreviation).
+    pub(crate) bible_translation: Option<String>,
 }
 
 impl Default for WorkspacePrefs {
@@ -85,6 +90,7 @@ impl Default for WorkspacePrefs {
         Self {
             last_project: None,
             column_width: 320.0,
+            bible_translation: None,
             dock: DockState::new(vec![
                 Tab::Elements,
                 Tab::Lyrics,
@@ -197,6 +203,9 @@ pub(crate) struct Workspace {
     /// This Mac's song library (`None` if it could not be opened).
     library: Option<Arc<probs_lyrics::Library>>,
     lyrics: lyrics::LyricsView,
+    /// This Mac's Bible library (`None` if it could not be opened).
+    bibles: Option<Arc<probs_bible::Bibles>>,
+    bible: bible::BibleView,
 }
 
 impl Workspace {
@@ -204,6 +213,7 @@ impl Workspace {
         engine: EngineHandle,
         prefs: WorkspacePrefs,
         library: Option<Arc<probs_lyrics::Library>>,
+        bibles: Option<Arc<probs_bible::Bibles>>,
     ) -> Self {
         Self {
             engine,
@@ -229,6 +239,8 @@ impl Workspace {
             quick_message: String::new(),
             library,
             lyrics: lyrics::LyricsView::default(),
+            bibles,
+            bible: bible::BibleView::default(),
         }
     }
 
@@ -359,7 +371,7 @@ impl Workspace {
         if delete && let Some(item) = self.selected_item.take() {
             self.run(Command::ItemRemove { item });
         }
-        self.lyrics_keys(ctx, snap);
+        self.slide_keys(ctx, snap);
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -1177,6 +1189,8 @@ impl Workspace {
             SourceKind::StageMessage => "message-element-hint",
             SourceKind::LyricsCurrent => "lyrics-current-element-hint",
             SourceKind::LyricsNext => "lyrics-next-element-hint",
+            SourceKind::BibleVerse => "bible-verse-element-hint",
+            SourceKind::BibleReference => "bible-reference-element-hint",
             _ => return,
         };
         ui.label(RichText::new(t(hint)).small().color(palette::TEXT_DIM));
@@ -1915,6 +1929,7 @@ impl Workspace {
 
     fn dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         self.song_dialogs(ctx);
+        self.bible_dialogs(ctx);
         if let Some(mut rename) = self.rename.take() {
             let mut done = None;
             let modal = egui::Modal::new(egui::Id::unique("rename")).show(ctx, |ui| {
@@ -2258,7 +2273,7 @@ impl TabViewer for DockViewer<'_> {
         match tab {
             Tab::Elements => self.workspace.elements(ui, self.snap),
             Tab::Lyrics => self.workspace.lyrics_tab(ui, self.snap),
-            Tab::Bible => later(ui, "tab-bible-later"),
+            Tab::Bible => self.workspace.bible_tab(ui, self.snap),
             Tab::Media => later(ui, "tab-media-later"),
             Tab::Timers => self.workspace.timers_tab(ui, self.snap),
             Tab::Audio => later(ui, "tab-audio-later"),

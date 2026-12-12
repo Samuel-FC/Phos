@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 crossbeam-channel.workspace = true
 probs-api.workspace = true
+probs-bible.workspace = true
 probs-core.workspace = true
 probs-lyrics.workspace = true
 probs-media.workspace = true
