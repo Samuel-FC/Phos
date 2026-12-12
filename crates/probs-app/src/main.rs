@@ -11,6 +11,7 @@ mod gpu;
 mod i18n;
 mod licences;
 mod logging;
+mod media;
 mod menu;
 #[cfg(target_os = "macos")]
 mod permissions_ui;

@@ -24,6 +24,7 @@ use probs_render::thread::RenderThread;
 
 use crate::gpu::{Acquired, Canvas, EguiFrame, EguiPainter, Gpu, WindowSurface};
 use crate::i18n::{t, tf};
+use crate::media::Media;
 use crate::menu::{AppMenu, MenuAction};
 use crate::settings::Settings;
 use crate::update::UpdateController;
@@ -76,6 +77,8 @@ struct App {
 /// The main control window and everything needed to draw it.
 struct ControlWindow {
     window: Arc<Window>,
+    /// Keeps the project's images decoded and current.
+    media: Option<Media>,
     /// Draws every screen's canvases; stopped before the engine.
     render: Option<RenderThread>,
     canvases: HashMap<ScreenId, Canvas>,
@@ -324,6 +327,9 @@ impl App {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
+            if let Some(media) = &w.media {
+                workspace.media_status = media.statuses();
+            }
         }
 
         let raw_input = w.egui_state.take_egui_input(&w.window);
@@ -437,6 +443,7 @@ impl ApplicationHandler<UserEvent> for App {
             workspace.prefs.save();
         }
         if let Some(w) = &mut self.window {
+            w.media = None;
             w.render = None;
         }
         // Stop the API, then the engine, which writes unsaved changes to the
@@ -484,7 +491,7 @@ impl ControlWindow {
         let painter = EguiPainter::new(&gpu, surface.format());
 
         // New frames of the canvases repaint the monitors.
-        let render = engine.map(|engine| {
+        let render = engine.clone().map(|engine| {
             let repaint = proxy.clone();
             RenderThread::start(
                 gpu.device.clone(),
@@ -495,6 +502,10 @@ impl ControlWindow {
                 }),
             )
         });
+        let media = engine
+            .as_ref()
+            .zip(render.as_ref())
+            .map(|(engine, render)| Media::start(engine, render.sender(), proxy.clone()));
 
         let egui_ctx = egui::Context::default();
         theme::apply(&egui_ctx);
@@ -521,6 +532,7 @@ impl ControlWindow {
         window.request_redraw();
         Ok(Self {
             window,
+            media,
             render,
             canvases: HashMap::new(),
             gpu,

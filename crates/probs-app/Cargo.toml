@@ -13,8 +13,10 @@ name = "ProBS"
 path = "src/main.rs"
 
 [dependencies]
+crossbeam-channel.workspace = true
 probs-api.workspace = true
 probs-core.workspace = true
+probs-media.workspace = true
 probs-platform-macos.workspace = true
 probs-render.workspace = true
 probs-updater.workspace = true

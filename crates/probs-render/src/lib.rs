@@ -112,8 +112,8 @@ impl Renderer {
     /// Sets (or replaces) the decoded pixels of an image file.
     pub fn set_image(&mut self, path: &Path, width: u32, height: u32, rgba: &[u8]) {
         let id = match self.images.get(path) {
-            Some(id) => self.compositor.update_rgba(*id, width, height, rgba),
-            None => self.compositor.texture_from_rgba(width, height, rgba),
+            Some(id) => self.compositor.update_image(*id, width, height, rgba),
+            None => self.compositor.image_from_rgba(width, height, rgba),
         };
         self.images.insert(path.to_path_buf(), id);
     }

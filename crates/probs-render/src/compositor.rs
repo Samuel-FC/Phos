@@ -113,6 +113,8 @@ pub struct Compositor {
     shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     pipelines: HashMap<(wgpu::TextureFormat, Blend), wgpu::RenderPipeline>,
+    mip_layout: wgpu::BindGroupLayout,
+    mip_pipeline: wgpu::RenderPipeline,
     textures: HashMap<TexId, Texture>,
     white: TexId,
     next_id: u64,
@@ -176,6 +178,54 @@ impl Compositor {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("probs mip source"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let mip_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("probs mip shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("mip.wgsl").into()),
+        });
+        let mip_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("probs mip"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("probs mip"),
+                    bind_group_layouts: &[Some(&mip_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &mip_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &mip_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: CANVAS_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let mut compositor = Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -185,6 +235,8 @@ impl Compositor {
             shader,
             sampler,
             pipelines: HashMap::new(),
+            mip_layout,
+            mip_pipeline,
             textures: HashMap::new(),
             white: TexId(0),
             next_id: 1,
@@ -244,6 +296,99 @@ impl Compositor {
         });
         self.write(&texture, width, height, rgba);
         self.insert(texture)
+    }
+
+    /// A texture for an image (sRGB RGBA, straight alpha) with mipmaps, so
+    /// it stays smooth when drawn smaller than its pixel size.
+    pub fn image_from_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> TexId {
+        let levels = 32 - width.max(height).max(1).leading_zeros();
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("probs image (mipmapped)"),
+            size: extent(width, height),
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: CANVAS_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        self.write(&texture, width, height, rgba);
+        self.generate_mips(&texture);
+        self.insert(texture)
+    }
+
+    /// Replaces an image's pixels (see [`Self::image_from_rgba`]).
+    pub fn update_image(&mut self, id: TexId, width: u32, height: u32, rgba: &[u8]) -> TexId {
+        match self.textures.get(&id) {
+            Some(t)
+                if t.texture.width() == width
+                    && t.texture.height() == height
+                    && t.texture.mip_level_count() > 1 =>
+            {
+                let texture = t.texture.clone();
+                self.write(&texture, width, height, rgba);
+                self.generate_mips(&texture);
+                id
+            }
+            _ => {
+                self.remove(id);
+                self.image_from_rgba(width, height, rgba)
+            }
+        }
+    }
+
+    fn generate_mips(&self, texture: &wgpu::Texture) {
+        let levels = texture.mip_level_count();
+        if levels < 2 {
+            return;
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("probs mips"),
+            });
+        let level_view = |level: u32| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("probs mip level"),
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        for level in 1..levels {
+            let source = level_view(level - 1);
+            let target = level_view(level);
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("probs mip source"),
+                layout: &self.mip_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&source),
+                }],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("probs mip"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.mip_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
     }
 
     /// Replaces a texture's pixels; recreates it when the size changed.

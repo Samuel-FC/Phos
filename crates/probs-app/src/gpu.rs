@@ -601,6 +601,77 @@ mod tests {
             engine.handle(),
             Box::new(|| {}),
         );
+        // An image (a logo with a transparent background) through the real
+        // loader and ImageIO, and an image whose file is missing.
+        let dir = std::env::temp_dir().join(format!("probs-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let logo = dir.join("logo.png");
+        {
+            let (w, h) = (240u32, 120u32);
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let inside = (x as f32 - 120.0).powi(2) / 110.0f32.powi(2)
+                        + (y as f32 - 60.0).powi(2) / 50.0f32.powi(2)
+                        < 1.0;
+                    let px = if inside {
+                        [0xf2, 0xc9, (x % 256) as u8, 255]
+                    } else {
+                        [0, 0, 0, 0]
+                    };
+                    rgba.extend_from_slice(&px);
+                }
+            }
+            let file = std::fs::File::create(&logo).unwrap();
+            let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&rgba)
+                .unwrap();
+        }
+        let missing = dir.join("gone.png");
+        let h = engine.handle();
+        for command in [
+            serde_json::json!({"type":"source.create","name":"Logo","kind":{"type":"image","path":logo}}),
+            serde_json::json!({"type":"source.create","name":"Old logo","kind":{"type":"image","path":missing}}),
+            serde_json::json!({"type":"item.add","screen":"Side screen","scene":"Welcome","source":"Logo",
+                "transform":{"x":1320,"y":60,"width":480,"height":240}}),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(command).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let sender = render.sender();
+        let loader = probs_media::ImageLoader::start(
+            std::sync::Arc::new(probs_platform_macos::image::ImageIo),
+            Box::new(move |update| {
+                if let probs_media::MediaUpdate::Image { path, image } = update {
+                    let _ = sender.send(probs_render::thread::RenderMessage::Image {
+                        path,
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.rgba,
+                    });
+                }
+            }),
+        );
+        loader.set_wanted(probs_render::Renderer::image_paths(&h.snapshot().project));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let statuses = loader.statuses();
+            if statuses.get(&logo) == Some(&probs_media::MediaStatus::Ready)
+                && statuses.get(&missing) == Some(&probs_media::MediaStatus::Missing)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            loader.statuses().get(&logo),
+            Some(&probs_media::MediaStatus::Ready)
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let monitors = loop {
             if render.fonts_ready() || std::time::Instant::now() > deadline {
@@ -624,6 +695,7 @@ mod tests {
             .map(|(id, c)| (*id, [c.program, c.preview]))
             .collect();
         workspace.render_stats = render.stats.lock().unwrap().clone();
+        workspace.media_status = loader.statuses();
         let mut workspace = ui::UiState {
             workspace: Some(workspace),
             api_status: Some("API on port 7070".into()),

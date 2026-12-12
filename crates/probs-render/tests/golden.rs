@@ -302,3 +302,29 @@ fn text_is_drawn_with_system_fonts() {
     assert!(column_empty(2) && column_empty(397));
     assert_eq!(linear([255, 255, 255, 255]), [1.0; 4]);
 }
+
+#[test]
+fn shrunk_images_use_alpha_weighted_mipmaps() {
+    let mut r = renderer_or_skip!();
+    // 64×64: opaque red and fully transparent (black) texels alternating.
+    let mut rgba = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64 {
+        for x in 0..64 {
+            rgba.extend_from_slice(if (x + y) % 2 == 0 {
+                &[255, 0, 0, 255]
+            } else {
+                &[0, 0, 0, 0]
+            });
+        }
+    }
+    let image = r.compositor.image_from_rgba(64, 64, &rgba);
+    let layers = [
+        Layer::solid([0.0, 0.0, 16.0, 16.0], [255, 255, 255, 255]),
+        Layer::texture(image, [4.0, 4.0, 8.0, 8.0]),
+    ];
+    let out = render_layers(&mut r, [16, 16], &layers);
+    // Half-covered red over white: (1, .5, .5) linear. Averaging the black
+    // of the transparent texels would give a darker, duller red.
+    let p = pixel(&out, 16, 8, 8);
+    assert!(near(p, [255, 188, 188, 255], 3), "{p:?}");
+}

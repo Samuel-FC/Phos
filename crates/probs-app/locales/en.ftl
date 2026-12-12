@@ -215,3 +215,11 @@ logo = Logo
 logo-none = None
 logo-hint = The image "To Logo" shows on this screen. Add images in the Elements dock.
 logo-missing-hint = Pick a logo in Screen settings first.
+
+## Media files (M2-05)
+file = File
+change-file = Change…
+media-loading = Loading…
+media-missing = File not found
+media-online-only = Online-only in Dropbox: make it available offline
+media-unreadable = Cannot read the file: { $reason }

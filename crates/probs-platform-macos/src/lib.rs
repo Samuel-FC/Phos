@@ -10,4 +10,6 @@
 #![allow(unsafe_code)]
 
 #[cfg(target_os = "macos")]
+pub mod image;
+#[cfg(target_os = "macos")]
 pub mod permissions;

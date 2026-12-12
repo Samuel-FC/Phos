@@ -19,11 +19,12 @@ use probs_core::command::Ref;
 use probs_core::ids::{ItemId, SceneId, ScreenId, SourceId};
 use probs_core::live::Panic;
 use probs_core::model::{
-    FrameRate, Mode, ModeOverride, Project, SceneItem, Screen, SourceKind, Transform,
+    FrameRate, Mode, ModeOverride, Project, SceneItem, Screen, Source, SourceKind, Transform,
+    TransitionKind, TransitionSpec,
 };
-use probs_core::model::{TransitionKind, TransitionSpec};
 use probs_core::props::{PropValue, Rgba, effective};
 use probs_core::{Command, EngineHandle, Origin, Reply, Snapshot};
+use probs_media::MediaStatus;
 use probs_render::thread::ScreenStats;
 use serde::{Deserialize, Serialize};
 
@@ -151,6 +152,8 @@ pub(crate) struct Workspace {
     /// Each screen's program and preview canvases, drawn by the render thread.
     pub(crate) canvases: HashMap<ScreenId, [egui::TextureId; 2]>,
     pub(crate) render_stats: HashMap<ScreenId, ScreenStats>,
+    /// Image files that are missing, online-only, unreadable or loading.
+    pub(crate) media_status: HashMap<PathBuf, MediaStatus>,
 }
 
 impl Workspace {
@@ -168,6 +171,7 @@ impl Workspace {
             file_request: None,
             canvases: HashMap::new(),
             render_stats: HashMap::new(),
+            media_status: HashMap::new(),
         }
     }
 
@@ -850,6 +854,7 @@ impl Workspace {
                         .color(palette::TEXT_DIM),
                 );
                 ui.add_space(8.0);
+                self.media_file(ui, source);
                 self.source_defaults(ui, source.id, &source.props);
             } else {
                 ui.label(RichText::new(t("inspector-empty")).color(palette::TEXT_DIM));
@@ -966,7 +971,46 @@ impl Workspace {
         }
         ui.add_space(10.0);
         section(ui, t("global-defaults"));
+        self.media_file(ui, source);
         self.source_defaults(ui, source.id, &source.props);
+    }
+
+    /// The file of an image or video element: its name, its status, and a
+    /// button to pick another file.
+    fn media_file(&mut self, ui: &mut egui::Ui, source: &Source) {
+        let (path, video) = match &source.kind {
+            SourceKind::Image { path } => (path, false),
+            SourceKind::Video { path, .. } => (path, true),
+            _ => return,
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("file")).color(palette::TEXT_DIM));
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            ui.label(name).on_hover_text(path.display().to_string());
+            if ui.small_button(t("change-file")).clicked()
+                && let Some(new) = pick_media(video)
+            {
+                let kind = match &source.kind {
+                    SourceKind::Video { looping, .. } => SourceKind::Video {
+                        path: new,
+                        looping: *looping,
+                    },
+                    _ => SourceKind::Image { path: new },
+                };
+                self.run(Command::SourceUpdate {
+                    source: Ref::from(source.id),
+                    name: None,
+                    kind: Some(kind),
+                });
+            }
+        });
+        if let Some(warning) = self.media_status.get(path).and_then(status_warning) {
+            ui.label(RichText::new(warning).small().color(palette::WARN));
+        }
+        ui.add_space(6.0);
     }
 
     fn source_defaults(
@@ -1071,11 +1115,24 @@ impl Workspace {
                                 .show(ui, |ui| {
                                     ui.vertical(|ui| {
                                         ui.label(&source.name);
-                                        ui.label(
-                                            RichText::new(source.kind.label())
-                                                .small()
-                                                .color(palette::TEXT_DIM),
-                                        );
+                                        let warning = match &source.kind {
+                                            SourceKind::Image { path } => self
+                                                .media_status
+                                                .get(path)
+                                                .filter(|s| **s != MediaStatus::Loading)
+                                                .and_then(status_warning),
+                                            _ => None,
+                                        };
+                                        match warning {
+                                            Some(warning) => ui.label(
+                                                RichText::new(warning).small().color(palette::WARN),
+                                            ),
+                                            None => ui.label(
+                                                RichText::new(source.kind.label())
+                                                    .small()
+                                                    .color(palette::TEXT_DIM),
+                                            ),
+                                        };
                                     });
                                 });
                         })
@@ -1527,6 +1584,17 @@ fn override_dot(ui: &mut egui::Ui, overridden: bool) {
     } else {
         t("inherited")
     });
+}
+
+/// What to tell the operator about an image file, if anything.
+fn status_warning(status: &MediaStatus) -> Option<String> {
+    match status {
+        MediaStatus::Ready => None,
+        MediaStatus::Loading => Some(t("media-loading").to_owned()),
+        MediaStatus::Missing => Some(t("media-missing").to_owned()),
+        MediaStatus::OnlineOnly => Some(t("media-online-only").to_owned()),
+        MediaStatus::Unreadable(why) => Some(tf("media-unreadable", &[("reason", why)])),
+    }
 }
 
 /// "Fade · 0.5 s", "Dip · 1 s" or "Cut".

@@ -7,4 +7,11 @@
 //! source is shared by every placement, so the same video stays in sync across
 //! screens.
 //!
+//! - [`images`]: decoding through a platform [`ImageDecoder`] and live reload
+//!   (M2-05).
+//!
 //! Design: `docs/ARCHITECTURE.md` §7.
+
+pub mod images;
+
+pub use images::{DecodeError, DecodedImage, ImageDecoder, ImageLoader, MediaStatus, MediaUpdate};
