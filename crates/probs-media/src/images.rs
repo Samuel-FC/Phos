@@ -20,6 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{Receiver, Sender};
+use notify::event::{AccessKind, AccessMode, EventKind};
 use notify::{RecursiveMode, Watcher as _};
 
 /// Decoded pixels: sRGB, straight alpha, rows top to bottom.
@@ -106,6 +107,15 @@ impl ImageLoader {
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             let message = match event {
                 Ok(event) if event.need_rescan() => Message::Rescan,
+                // Reading a file is an event too on Linux (inotify): our own
+                // reads must not trigger another read. Only "closed after
+                // writing" matters.
+                Ok(event)
+                    if matches!(event.kind, EventKind::Access(kind)
+                        if kind != AccessKind::Close(AccessMode::Write)) =>
+                {
+                    return;
+                }
                 Ok(event) => Message::Changed(event.paths),
                 Err(_) => Message::Rescan,
             };
