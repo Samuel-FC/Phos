@@ -407,6 +407,8 @@ mod tests {
             r#"{"type":"project.update","transition":{"kind":"cut","duration_ms":0}}"#,
             r#"{"type":"scene.take","scene":"Welcome"}"#,
             r#"{"type":"scene.cue","scene":"Worship"}"#,
+            r##"{"type":"screen.update","screen":"Side screen","transition":{"kind":"dip","duration_ms":1000,"color":"#ffffff"}}"##,
+            r#"{"type":"screen.panic","screen":"Stage","to":"black"}"#,
         ] {
             let command: Command = serde_json::from_str(json).unwrap();
             h.execute(command, Origin::Ui).unwrap();

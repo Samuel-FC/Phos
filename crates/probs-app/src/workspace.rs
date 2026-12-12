@@ -17,9 +17,11 @@ use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Stroke
 use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
 use probs_core::ids::{ItemId, SceneId, ScreenId, SourceId};
+use probs_core::live::Panic;
 use probs_core::model::{
     FrameRate, Mode, ModeOverride, Project, SceneItem, Screen, SourceKind, Transform,
 };
+use probs_core::model::{TransitionKind, TransitionSpec};
 use probs_core::props::{PropValue, Rgba, effective};
 use probs_core::{Command, EngineHandle, Origin, Reply, Snapshot};
 use probs_render::thread::ScreenStats;
@@ -284,6 +286,61 @@ impl Workspace {
                     if ui.button(t("clear-all")).clicked() {
                         self.run(Command::ScreenClear { screen: None });
                     }
+                    ui.add_space(8.0);
+                    let spec = snap.project.settings.default_transition;
+                    let picker = tf(
+                        "transition-picker",
+                        &[("summary", &transition_summary(&spec))],
+                    );
+                    ui.menu_button(picker, |ui| {
+                        ui.label(RichText::new(t("transition-default")).strong());
+                        let mut edited = spec;
+                        if transition_editor(ui, &mut edited) {
+                            self.run(Command::ProjectUpdate {
+                                mode: None,
+                                transition: Some(edited),
+                            });
+                        }
+                    })
+                    .response
+                    .on_hover_text(t("transition-default-hint"));
+                    ui.add_space(8.0);
+                    let panicked = snap.live.screens.values().any(|s| s.panic.is_some());
+                    if ui
+                        .button(t("panic-black"))
+                        .on_hover_text(t("panic-black-hint"))
+                        .clicked()
+                    {
+                        self.run(Command::ScreenPanic {
+                            screen: None,
+                            to: Panic::Black,
+                        });
+                    }
+                    if ui
+                        .button(t("panic-logo"))
+                        .on_hover_text(t("panic-logo-hint"))
+                        .clicked()
+                    {
+                        self.run(Command::ScreenPanic {
+                            screen: None,
+                            to: Panic::Logo,
+                        });
+                    }
+                    if panicked {
+                        let restore = egui::Button::new(
+                            RichText::new(t("panic-restore"))
+                                .color(Color32::BLACK)
+                                .strong(),
+                        )
+                        .fill(palette::WARN);
+                        if ui
+                            .add(restore)
+                            .on_hover_text(t("panic-restore-hint"))
+                            .clicked()
+                        {
+                            self.run(Command::ScreenRestore { screen: None });
+                        }
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add_enabled(snap.can_redo, egui::Button::new(t("redo")))
@@ -440,6 +497,10 @@ impl Workspace {
                                     .color(palette::TEXT_DIM),
                             );
                         }
+                        let status = live.panic.map(|p| match p {
+                            Panic::Black => t("panic-status-black"),
+                            Panic::Logo => t("panic-status-logo"),
+                        });
                         monitor(
                             ui,
                             project,
@@ -448,7 +509,45 @@ impl Workspace {
                             canvas.map(|c| c[0]),
                             palette::LIVE,
                             t("live"),
+                            status,
                         );
+                        ui.horizontal(|ui| {
+                            let target = Some(Ref::from(screen.id));
+                            if live.panic.is_some() {
+                                if ui.small_button(t("panic-restore")).clicked() {
+                                    self.run(Command::ScreenRestore { screen: target });
+                                }
+                            } else {
+                                if ui.small_button(t("panic-black")).clicked() {
+                                    self.run(Command::ScreenPanic {
+                                        screen: target.clone(),
+                                        to: Panic::Black,
+                                    });
+                                }
+                                let logo = ui
+                                    .add_enabled(
+                                        screen.logo.is_some(),
+                                        egui::Button::new(t("panic-logo")).small(),
+                                    )
+                                    .on_disabled_hover_text(t("logo-missing-hint"));
+                                if logo.clicked() {
+                                    self.run(Command::ScreenPanic {
+                                        screen: target,
+                                        to: Panic::Logo,
+                                    });
+                                }
+                            }
+                            if let Some(spec) = screen.transition {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(transition_summary(&spec))
+                                            .small()
+                                            .color(palette::TEXT_DIM),
+                                    )
+                                    .on_hover_text(t("transition-own-hint"));
+                                });
+                            }
+                        });
                         if mode == Mode::Studio {
                             ui.add_space(4.0);
                             let take = egui::Button::new(t("transition"))
@@ -468,6 +567,7 @@ impl Workspace {
                                 canvas.map(|c| c[1]),
                                 palette::PREVIEW,
                                 t("preview"),
+                                None,
                             );
                         }
                         ui.add_space(8.0);
@@ -1094,6 +1194,17 @@ impl Workspace {
     fn screen_settings_ui(&mut self, ui: &mut egui::Ui, screen: &Screen) {
         let mut update = screen_update(screen.id, |_| {});
         let mut changed = false;
+        let mut reset_transition = false;
+        let mut logo: Option<Option<SourceId>> = None;
+        let snap = self.engine.snapshot();
+        let project_transition = snap.project.settings.default_transition;
+        let images: Vec<(SourceId, String)> = snap
+            .project
+            .sources
+            .values()
+            .filter(|s| matches!(s.kind, SourceKind::Image { .. }))
+            .map(|s| (s.id, s.name.clone()))
+            .collect();
         egui::Grid::new("screen-settings-grid")
             .num_columns(2)
             .show(ui, |ui| {
@@ -1159,6 +1270,52 @@ impl Workspace {
                 }
                 ui.end_row();
 
+                ui.label(t("transition"));
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let own = screen.transition.is_some();
+                        if ui.selectable_label(!own, t("transition-inherit")).clicked() && own {
+                            reset_transition = true;
+                        }
+                        if ui.selectable_label(own, t("transition-custom")).clicked()
+                            && !own
+                            && let Command::ScreenUpdate { transition, .. } = &mut update
+                        {
+                            *transition = Some(project_transition);
+                            changed = true;
+                        }
+                    });
+                    if let Some(mut spec) = screen.transition
+                        && transition_editor(ui, &mut spec)
+                        && let Command::ScreenUpdate { transition, .. } = &mut update
+                    {
+                        *transition = Some(spec);
+                        changed = true;
+                    }
+                });
+                ui.end_row();
+
+                ui.label(t("logo"));
+                let name_of = |id: Option<SourceId>| {
+                    id.and_then(|id| images.iter().find(|(i, _)| *i == id))
+                        .map_or_else(|| t("logo-none").to_owned(), |(_, n)| n.clone())
+                };
+                let mut picked = screen.logo;
+                egui::ComboBox::from_id_salt("logo")
+                    .selected_text(name_of(picked))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut picked, None, t("logo-none"));
+                        for (id, name) in &images {
+                            ui.selectable_value(&mut picked, Some(*id), name);
+                        }
+                    })
+                    .response
+                    .on_hover_text(t("logo-hint"));
+                if picked != screen.logo {
+                    logo = Some(picked);
+                }
+                ui.end_row();
+
                 ui.label(t("output"));
                 ui.label(
                     RichText::new(t("output-placeholder-hint"))
@@ -1169,6 +1326,17 @@ impl Workspace {
             });
         if changed {
             self.run(update);
+        }
+        if reset_transition {
+            self.run(Command::ScreenResetTransition {
+                screen: Ref::from(screen.id),
+            });
+        }
+        if let Some(logo) = logo {
+            self.run(Command::ScreenSetLogo {
+                screen: Ref::from(screen.id),
+                source: logo.map(Ref::from),
+            });
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -1361,6 +1529,65 @@ fn override_dot(ui: &mut egui::Ui, overridden: bool) {
     });
 }
 
+/// "Fade · 0.5 s", "Dip · 1 s" or "Cut".
+fn transition_summary(spec: &TransitionSpec) -> String {
+    let kind = match spec.kind {
+        TransitionKind::Cut => return t("transition-cut").to_owned(),
+        TransitionKind::Fade => t("transition-fade"),
+        TransitionKind::Dip => t("transition-dip"),
+    };
+    let seconds = format!("{}", f64::from(spec.duration_ms) / 1000.0);
+    tf(
+        "transition-summary",
+        &[
+            ("kind", &kind),
+            ("seconds", &seconds),
+            ("unit", &t("seconds-unit")),
+        ],
+    )
+}
+
+/// Kind, duration and dip colour of a transition; returns whether it changed.
+fn transition_editor(ui: &mut egui::Ui, spec: &mut TransitionSpec) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for (kind, label) in [
+            (TransitionKind::Cut, t("transition-cut")),
+            (TransitionKind::Fade, t("transition-fade")),
+            (TransitionKind::Dip, t("transition-dip-to")),
+        ] {
+            changed |= ui.selectable_value(&mut spec.kind, kind, label).changed();
+        }
+    });
+    if spec.kind != TransitionKind::Cut {
+        ui.horizontal(|ui| {
+            ui.label(t("transition-duration"));
+            let mut seconds = spec.duration_ms as f32 / 1000.0;
+            let drag = egui::DragValue::new(&mut seconds)
+                .range(0.05..=10.0)
+                .speed(0.02)
+                .max_decimals(2)
+                .suffix(format!(" {}", t("seconds-unit")));
+            if ui.add(drag).changed() {
+                spec.duration_ms = (seconds * 1000.0).round() as u32;
+                changed = true;
+            }
+        });
+    }
+    if spec.kind == TransitionKind::Dip {
+        ui.horizontal(|ui| {
+            ui.label(t("colour"));
+            let mut color = to_color32(spec.color);
+            if ui.color_edit_button_srgba(&mut color).changed() {
+                let [r, g, b, _] = color.to_srgba_unmultiplied();
+                spec.color = Rgba { r, g, b, a: 255 };
+                changed = true;
+            }
+        });
+    }
+    changed
+}
+
 fn to_color32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
@@ -1443,6 +1670,7 @@ fn monitor(
     canvas: Option<egui::TextureId>,
     border: Color32,
     label: &str,
+    status: Option<&str>,
 ) {
     let width = ui.available_width();
     let aspect = screen.canvas.height as f32 / screen.canvas.width.max(1) as f32;
@@ -1520,9 +1748,12 @@ fn monitor(
         }
     }
     painter.rect_stroke(rect, 4.0, Stroke::new(2.0, border), StrokeKind::Inside);
-    let name = scene
-        .and_then(|s| project.scene(s))
-        .map_or_else(|| t("nothing").to_owned(), |s| s.name.clone());
+    let name = match status {
+        Some(status) => status.to_owned(),
+        None => scene
+            .and_then(|s| project.scene(s))
+            .map_or_else(|| t("nothing").to_owned(), |s| s.name.clone()),
+    };
     let chip = egui::Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(0.0, 0.0));
     let galley = painter.layout_no_wrap(
         format!("{label} · {name}"),

@@ -188,3 +188,30 @@ permissions-note = Permissions belong to the app’s signature, so updates keep 
 ## Render engine (M2)
 render-idle = Idle · { $target } fps
 render-stats = { $fps } fps · CPU { $cpu } ms · GPU { $gpu } ms · { $dropped } dropped
+
+## Transitions and panic (M2)
+transition-default = Default transition
+transition-picker = Transition: { $summary }
+transition-default-hint = The transition every screen uses unless it has its own (Screen settings).
+transition-own-hint = This screen has its own transition.
+transition-inherit = Project default
+transition-custom = Own
+transition-cut = Cut
+transition-fade = Fade
+transition-dip = Dip
+transition-dip-to = Dip to colour
+transition-duration = Duration
+transition-summary = { $kind } · { $seconds } { $unit }
+seconds-unit = s
+panic-black = To Black
+panic-black-hint = Cut every screen to black at once. Program and preview are kept.
+panic-logo = To Logo
+panic-logo-hint = Cut every screen to its logo at once (black where no logo is set).
+panic-restore = Restore
+panic-restore-hint = Fade every screen back to its program.
+panic-status-black = BLACK
+panic-status-logo = LOGO
+logo = Logo
+logo-none = None
+logo-hint = The image "To Logo" shows on this screen. Add images in the Elements dock.
+logo-missing-hint = Pick a logo in Screen settings first.
