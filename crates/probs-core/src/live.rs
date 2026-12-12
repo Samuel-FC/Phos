@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::bible::BibleLive;
 use crate::clock;
+use crate::command::Presenting;
 use crate::ids::{OutputId, SceneId, ScreenId, SourceId, TimerId};
 use crate::model::{Project, TransitionKind, TransitionSpec};
 use crate::songs::LyricsLive;
@@ -37,6 +39,13 @@ pub struct LiveState {
     /// The lyrics on air and the selected song (M4).
     #[serde(default)]
     pub lyrics: LyricsLive,
+    /// The Bible passage on air and the selected one (M5).
+    #[serde(default)]
+    pub bible: BibleLive,
+    /// What the arrow keys step through: lyrics or Bible, whichever was
+    /// picked or shown last.
+    #[serde(default)]
+    pub presenting: Presenting,
 }
 
 /// A video's position, anchored in time like a slideshow's: at `since_ms`

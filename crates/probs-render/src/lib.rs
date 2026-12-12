@@ -543,6 +543,12 @@ impl Renderer {
                 Some(SourceKind::LyricsNext) => {
                     self.lyrics_layers(project, item, true, &mut layers)
                 }
+                Some(SourceKind::BibleVerse) => {
+                    self.bible_layers(project, item, false, &mut layers);
+                }
+                Some(SourceKind::BibleReference) => {
+                    self.bible_layers(project, item, true, &mut layers);
+                }
                 _ => layers.extend(self.item_layer(project, item)),
             }
         }
@@ -776,6 +782,51 @@ impl Renderer {
             1.0
         } else {
             timers::fade_progress(lyrics.since_ms, self.now_ms, fade_ms(&props))
+        };
+        if p < 1.0 {
+            self.wake_at(self.now_ms);
+        }
+        let texts = [(0u8, before, 1.0 - p), (1, now, p)]
+            .into_iter()
+            .filter_map(|(slot, text, opacity)| {
+                text.filter(|t| opacity > 0.0 && !t.trim().is_empty())
+                    .map(|t| (slot, t, opacity))
+            })
+            .collect();
+        self.faded_text(item, &props, texts, out);
+    }
+
+    /// The verse on air, or its reference, crossfading when it changes.
+    fn bible_layers(
+        &mut self,
+        project: &Project,
+        item: &SceneItem,
+        reference: bool,
+        out: &mut Vec<Layer>,
+    ) {
+        let props = project.effective_props(item);
+        let style = probs_core::bible::RefStyle {
+            short: matches!(props.get(keys::BOOK_NAMES), Some(PropValue::Text(b)) if b == "short"),
+            translation: matches!(
+                props.get(keys::SHOW_TRANSLATION),
+                Some(PropValue::Bool(true))
+            ),
+        };
+        let text = |on: Option<probs_core::bible::OnScreen>| {
+            on.map(|s| {
+                if reference {
+                    s.reference(style)
+                } else {
+                    s.text()
+                }
+            })
+        };
+        let bible = &self.live.bible;
+        let (before, now) = (text(bible.previous.clone()), text(bible.on_screen()));
+        let p = if before == now {
+            1.0
+        } else {
+            timers::fade_progress(bible.since_ms, self.now_ms, fade_ms(&props))
         };
         if p < 1.0 {
             self.wake_at(self.now_ms);

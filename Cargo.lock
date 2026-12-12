@@ -3414,6 +3414,7 @@ dependencies = [
  "png",
  "pollster",
  "probs-api",
+ "probs-bible",
  "probs-core",
  "probs-lyrics",
  "probs-media",
@@ -3438,6 +3439,11 @@ version = "0.0.0"
 [[package]]
 name = "probs-bible"
 version = "0.0.0"
+dependencies = [
+ "probs-core",
+ "quick-xml 0.42.0",
+ "rusqlite",
+]
 
 [[package]]
 name = "probs-core"

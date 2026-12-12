@@ -9,6 +9,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::bible::{BibleText, Split};
 use crate::ids::{ItemId, OutputId};
 use crate::live::Panic;
 use crate::model::{
@@ -401,6 +402,48 @@ pub enum Command {
     #[serde(rename = "lyrics.clear")]
     LyricsClear,
 
+    // ── Bible (M5) ─────────────────────────────────────────────────────
+    /// Makes a passage ("Joh 3:16-18", "1 Kor 13") the one the Bible tab
+    /// and `bible.next` work on. Without a translation: the one used last.
+    /// Nothing on screen changes.
+    #[serde(rename = "bible.select")]
+    BibleSelect {
+        reference: String,
+        #[serde(default)]
+        translation: Option<String>,
+    },
+    /// Selects a passage and shows its first slide.
+    #[serde(rename = "bible.show")]
+    BibleShow {
+        reference: String,
+        #[serde(default)]
+        translation: Option<String>,
+    },
+    /// Shows the selected passage, and the verses on air, in another
+    /// translation (by abbreviation).
+    #[serde(rename = "bible.set_translation")]
+    BibleSetTranslation { translation: String },
+    /// How passages are split into slides: one verse each, or combined.
+    #[serde(rename = "bible.set_split")]
+    BibleSetSplit { split: Split },
+    /// Shows the slide at `position` (from 0) of the selected passage.
+    #[serde(rename = "bible.show_slide")]
+    BibleShowSlide { position: usize },
+    /// Shows the next slide; after another passage was selected, its first.
+    #[serde(rename = "bible.next")]
+    BibleNext,
+    #[serde(rename = "bible.previous")]
+    BiblePrevious,
+    /// Hides the verse and reference everywhere.
+    #[serde(rename = "bible.clear")]
+    BibleClear,
+    /// Adds a translation to this Mac's Bible library (replacing one with
+    /// the same abbreviation). The app imports files and sends this.
+    #[serde(rename = "bible.add_translation")]
+    BibleAddTranslation { bible: Box<BibleText> },
+    #[serde(rename = "bible.delete_translation")]
+    BibleDeleteTranslation { translation: String },
+
     // ── History ────────────────────────────────────────────────────────
     #[serde(rename = "undo")]
     Undo,
@@ -454,10 +497,20 @@ impl Command {
             | Self::LyricsShowSection { .. }
             | Self::LyricsNext
             | Self::LyricsPrevious
-            | Self::LyricsClear => Effect::Live,
-            Self::SongCreate { .. } | Self::SongUpdate { .. } | Self::SongDelete { .. } => {
-                Effect::Library
-            }
+            | Self::LyricsClear
+            | Self::BibleSelect { .. }
+            | Self::BibleShow { .. }
+            | Self::BibleSetTranslation { .. }
+            | Self::BibleSetSplit { .. }
+            | Self::BibleShowSlide { .. }
+            | Self::BibleNext
+            | Self::BiblePrevious
+            | Self::BibleClear => Effect::Live,
+            Self::SongCreate { .. }
+            | Self::SongUpdate { .. }
+            | Self::SongDelete { .. }
+            | Self::BibleAddTranslation { .. }
+            | Self::BibleDeleteTranslation { .. } => Effect::Library,
             Self::Undo | Self::Redo => Effect::History,
             Self::OutputAdd { .. }
             | Self::OutputRemove { .. }
@@ -485,6 +538,45 @@ impl Command {
         )
     }
 
+    /// Whether the engine applies it with the Bible library
+    /// ([`crate::bible::apply_bible`]).
+    pub fn uses_bible(&self) -> bool {
+        matches!(
+            self,
+            Self::BibleSelect { .. }
+                | Self::BibleShow { .. }
+                | Self::BibleSetTranslation { .. }
+                | Self::BibleSetSplit { .. }
+                | Self::BibleShowSlide { .. }
+                | Self::BibleNext
+                | Self::BiblePrevious
+                | Self::BibleClear
+                | Self::BibleAddTranslation { .. }
+                | Self::BibleDeleteTranslation { .. }
+        )
+    }
+
+    /// Which of lyrics or Bible this command puts in front: the arrow keys
+    /// step through whatever was picked or shown last (Samuel, 2026-12-13).
+    pub fn presents(&self) -> Option<Presenting> {
+        match self {
+            Self::LyricsSelectSong { .. }
+            | Self::LyricsSetArrangement { .. }
+            | Self::LyricsShowSlide { .. }
+            | Self::LyricsShowSection { .. }
+            | Self::LyricsNext
+            | Self::LyricsPrevious => Some(Presenting::Lyrics),
+            Self::BibleSelect { .. }
+            | Self::BibleShow { .. }
+            | Self::BibleSetTranslation { .. }
+            | Self::BibleSetSplit { .. }
+            | Self::BibleShowSlide { .. }
+            | Self::BibleNext
+            | Self::BiblePrevious => Some(Presenting::Bible),
+            _ => None,
+        }
+    }
+
     /// The `type` tag, e.g. "scene.take", for logs and events.
     pub fn name(&self) -> String {
         serde_json::to_value(self)
@@ -492,6 +584,15 @@ impl Command {
             .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_owned))
             .unwrap_or_default()
     }
+}
+
+/// What the arrow keys step through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Presenting {
+    #[default]
+    Lyrics,
+    Bible,
 }
 
 /// Who sent a command.

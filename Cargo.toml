@@ -50,6 +50,7 @@ notify = "9.0.0"
 # Songs (M4): the song library in SQLite (bundled, with FTS5 search) and the
 # OpenLyrics importer and exporter.
 probs-lyrics = { path = "crates/probs-lyrics" }
+probs-bible = { path = "crates/probs-bible" }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 quick-xml = "0.42.0"
 

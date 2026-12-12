@@ -93,6 +93,16 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Song editor** window: Title, Authors, Copyright, CCLI number; Lyrics as tagged text (`[Verse 1]`, a blank line starts a new slide); Arrangements, one per line ("Default: Verse 1, Chorus, Verse 2, Chorus"); "Starts in" (the arrangement a song opens in); and a live preview of the sections and slides in their colours. Errors (no title, an arrangement naming a section that doesn't exist) show under the fields.
 - **Elements:** New Element has Lyrics (current) and Lyrics (next); their inspector says what they show. Next lyrics has a Text style group "Next lyrics → Shows: The whole next slide / The first line of the next slide", per placement.
 
+## Implemented (M5: Bible)
+- **Bible** dock tab, in three columns:
+  - **Passage:** a Reference field ("Joh 3:16-18 · 1 Kor 13 · Ps 23"; Dutch or English book names). While typing it shows what it finds ("Johannes 3:16-18 · 3 verses · press Enter") or why not ("Psalm 151 is not in the Statenvertaling"), and Enter picks it (nothing goes on air yet). Below: the **Translation** picker (remembered between launches; switching while a verse is on air shows the same verse in the other translation), **Slides** (One verse per slide, or Combine verses up to N characters), and **Search** (words, accents don't matter; click a result to pick that verse). **Translations…** at the bottom.
+  - **Verses:** the passage title and translation, and a tile per slide with its short reference ("Joh 3:16") and text. The slide on air has a red border, a grey one after Clear. Clicking a tile shows it.
+  - **On air:** CURRENT and NEXT with the full reference and translation, and ◀ Previous, Next ▶ and Clear.
+- **Keys:** the arrow keys, Space and the page keys step the Bible or the lyrics, whichever was picked or shown last.
+- **Translations** window: each translation with its abbreviation, name, language and rights (hover); bundled ones are marked and can't be deleted. **Import File…** (Zefania XML, OSIS, USFM) and **Import USFM Folder…** read on their own thread, then a form asks for the name, abbreviation and language before adding it.
+- **Elements:** New Element has Bible verse and Bible reference. The reference has a Text style group "Reference": Book name (Full "Johannes 3:16" / Short "Joh 3:16") and Show the translation, per placement.
+- **About → Licences** lists the bundled Bible texts with their sources and rights.
+
 ## Mockups
 The interactive design canvas is a private Claude artifact: https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (slug `773b8a8f-55a1-4dd7-b9c1-184c6ee15214`). Its sources are copied to `mockups/canvas/`, and the design language is in `mockups/README.md`. It has these boards:
 1. **Main** (interactive): toolbar, four screen columns (LED wall, Side screen, Stage, Livestream) with Live/Preview monitors, scene list and layer stack. It also has the Studio/Direct toggle with per-screen override, Transition All, an excluded scene, an inspector with inherited/overridden properties, and the lyrics dock driving the Current/Next components.

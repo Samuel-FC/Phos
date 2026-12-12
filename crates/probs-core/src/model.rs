@@ -581,9 +581,10 @@ impl SourceKind {
                 PropValue::Text(crate::timers::ClockFormat::H24.as_str().into()),
             ),
             Self::LyricsNext => fading().with(keys::LINES, PropValue::Text("slide".into())),
-            Self::StageMessage | Self::LyricsCurrent | Self::BibleVerse | Self::BibleReference => {
-                fading()
-            }
+            Self::BibleReference => fading()
+                .with(keys::BOOK_NAMES, PropValue::Text("full".into()))
+                .with(keys::SHOW_TRANSLATION, PropValue::Bool(false)),
+            Self::StageMessage | Self::LyricsCurrent | Self::BibleVerse => fading(),
             _ => PropertyBag::new(),
         }
     }

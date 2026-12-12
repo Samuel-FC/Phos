@@ -86,7 +86,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-12 | Signing keys: who creates the certificate and the update key, and how do the passwords stay out of the chat? | **A setup task:** `cargo xtask setup-signing` generates both with random passwords, uploads the four GitHub secrets without printing them, commits only the public key, and leaves a backup folder that Samuel moves into the password manager (ADR-015). |
 | 2026-12-12 | Who merges the release PRs (`dev` → `test`, `test` → `main`) during M0? | **Claude**, once CI is green: the two rc releases and v0.1.0 for the M0 exit test. Samuel does the checks that need a person (clean user account, Open Anyway, permissions). |
 | 2026-12-12 | Does the M0-03 menu bar work? | **Yes.** Samuel checked the ProBS, Window and Help menus, both dialogs, the GitHub link and ⌘Q in the running app. |
-| 2026-12-12 | Who merges the release PRs during M1, M2, M3 and M4? | **Claude**, once CI is green (asked again per milestone). |
+| 2026-12-12 | Who merges the release PRs during M1, M2, M3, M4 and M5? | **Claude**, once CI is green (asked again per milestone; M5: Samuel answered "continu" on 2026-12-13 to the question that asked for the go-ahead and the merge permission). |
 | 2026-12-12 | A Direct screen in a linked group: switch on the click, or wait for Transition All? | **Switch on the click.** Studio screens in the group cue to Preview; Direct screens go live at once. |
 | 2026-12-12 | Several outputs per screen? | **Yes** (ADR-011): a screen can drive several displays, DeckLink ports and NDI senders, each engaged separately. |
 | 2026-12-12 | Frame rates of the real screens? | **Mixed / not sure yet.** New screens default to 50 fps; every screen sets its own. |
@@ -99,6 +99,10 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-12 | What does a new "Next lyrics" element show? | **The whole next slide**, like ProPresenter's stage display. "First line of the next slide" is a per-placement option. |
 | 2026-12-12 | How do the slide grid and the arrow keys treat an arrangement? | **Follow the arrangement:** the grid lists the slides in song order with repeats, and arrows and space walk through that order. A picker switches arrangements, or turns them off to show each section once. |
 | 2026-12-12 | Lyrics in two languages at once? | **No, one language per song.** A translation is a separate song. |
+| 2026-12-13 | Which Bible translations does the church read from? | **HSV, plus English (KJV and WEB).** KJV, WEB and the Statenvertaling are bundled (public domain). The HSV is licensed: it can't be bundled, and ProPresenter's downloaded Bibles can't be imported, so the church needs an HSV file it is allowed to use (§4). |
+| 2026-12-13 | How is a Bible passage split into slides? | **One verse per slide** by default, the same on every screen; a long verse shrinks to fit. The Bible tab can switch to combining short verses up to a length. |
+| 2026-12-13 | What does a new Reference element show? | **"Johannes 3:16"**: the full book name in the translation's language, without the translation. Each placement can add the translation or abbreviate the book. |
+| 2026-12-13 | What do the arrow keys step through once lyrics and Bible both exist? | **Whatever was shown last**, like ProPresenter: picking or showing a verse makes the keys step the Bible; picking or showing a lyric slide makes them step the lyrics. |
 
 ## 3. Derived functional rules
 
@@ -131,7 +135,8 @@ This file records what the product owner (Samuel) asked for and every answer giv
 
 - [ ] The real resolution and refresh rate of each screen: LED wall, side screens, stage, livestream. (2026-12-12: mixed / not sure yet; new screens default to 50 fps and each screen is set individually.)
 - [ ] The exact DeckLink model and connectors in use ("8K Duo" could be the DeckLink 8K Pro or the Duo 2). Is it in a Thunderbolt enclosure?
-- [ ] Which licensed Bible translations the church holds (NBV21? HSV? BGT?), and in what file format.
+- [x] Bible translations: HSV, KJV and WEB (decided 2026-12-13, see Later decisions).
+- [ ] **HSV file:** the church reads from the HSV, which is licensed (Gereformeerde Bijbelstichting). ProBS needs it as a Zefania XML, OSIS or USFM file the church may use (ask the GBS for a presentation licence and file). Until then the bundled Statenvertaling is the Dutch text.
 - [x] ProPresenter version: 7 on a Mac (decided 2026-12-12, see Later decisions).
 - [ ] The current livestream chain (ATEM? a separate encoder PC?), to confirm the DeckLink/NDI output setup.
 - [ ] Should outputs come back on air by themselves after ProBS restarts (e.g. after a crash)? For now every launch starts with outputs off and ⌘1 engages them all (ADR-017).
