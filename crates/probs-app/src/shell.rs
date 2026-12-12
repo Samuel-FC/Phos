@@ -102,10 +102,21 @@ impl App {
         let support = Settings::path()
             .parent()
             .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
+        // Songs are kept per Mac, not in the project (REQUIREMENTS §2).
+        let library = match probs_lyrics::Library::open(&support.join("Songs.sqlite")) {
+            Ok(library) => Some(Arc::new(library)),
+            Err(e) => {
+                tracing::error!("could not open the song library: {e}");
+                None
+            }
+        };
         let config = EngineConfig {
             recovery_dir: Some(probs_core::engine::recovery_dir(&support)),
             // Which displays show which screens is stored per Mac (ADR-009).
             outputs_file: Some(support.join("outputs.json")),
+            library: library
+                .clone()
+                .map(|l| l as Arc<dyn probs_core::songs::SongLibrary>),
         };
         let (engine, notice) = start_engine(&prefs, config);
         let handle = engine.handle();
@@ -147,7 +158,7 @@ impl App {
             Some(api) => tf("api-listening", &[("port", &api.addr().port())]),
             None => t("api-off").to_owned(),
         });
-        let mut workspace = Workspace::new(handle, prefs);
+        let mut workspace = Workspace::new(handle, prefs, library);
         workspace.dialog = notice;
         ui.workspace = Some(workspace);
         Self {
