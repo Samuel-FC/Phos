@@ -47,6 +47,11 @@ cosmic-text = "0.19.0"
 # Media (M2-05): images reload live when their files change (FSEvents on macOS).
 probs-media = { path = "crates/probs-media" }
 notify = "9.0.0"
+# Songs (M4): the song library in SQLite (bundled, with FTS5 search) and the
+# OpenLyrics importer and exporter.
+probs-lyrics = { path = "crates/probs-lyrics" }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+quick-xml = "0.42.0"
 
 # App shell (M0-03). egui-wgpu and egui-winit are built against one exact wgpu
 # and winit release: bump these five together, and match wgpu/winit to the
@@ -80,7 +85,7 @@ minisign-verify = "0.3.2"
 # The updater's HTTP client: blocking (it runs on its own thread, so no async
 # runtime), rustls with the macOS trust store through the platform verifier.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
-serde = { version = "1.0.230", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 probs-updater = { path = "crates/probs-updater" }
 

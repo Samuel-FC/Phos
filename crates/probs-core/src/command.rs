@@ -16,6 +16,7 @@ use crate::model::{
 };
 use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
+use crate::songs::Song;
 
 /// An id or a unique name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -357,6 +358,49 @@ pub enum Command {
     #[serde(rename = "items.copy_to_screen")]
     ItemsCopyToScreen { scene: Ref, from: Ref, to: Ref },
 
+    // ── Songs and lyrics (M4) ──────────────────────────────────────────
+    /// Adds a song to this Mac's song library. Without an id it gets a new
+    /// one, which the reply reports.
+    #[serde(rename = "song.create")]
+    SongCreate { song: Box<Song> },
+    /// Replaces the song with the same id. Shown lyrics follow at once.
+    #[serde(rename = "song.update")]
+    SongUpdate { song: Box<Song> },
+    /// Deletes a song from the library. Lyrics on air stay until changed.
+    #[serde(rename = "song.delete")]
+    SongDelete { song: Ref },
+    /// Makes a song the one the dock and `lyrics.next` work on, in its own
+    /// arrangement. Nothing on screen changes.
+    #[serde(rename = "lyrics.select_song")]
+    LyricsSelectSong { song: Ref },
+    /// Shows the selected song in another arrangement; none: each section
+    /// once. A slide of it on air keeps its place.
+    #[serde(rename = "lyrics.set_arrangement")]
+    LyricsSetArrangement {
+        #[serde(default)]
+        arrangement: Option<String>,
+    },
+    /// Shows the slide at `position` (from 0, in the arrangement's order) of
+    /// the given song, or of the selected one.
+    #[serde(rename = "lyrics.show_slide")]
+    LyricsShowSlide {
+        #[serde(default)]
+        song: Option<Ref>,
+        position: usize,
+    },
+    /// Shows the next time a section starts (e.g. "Chorus"), from the
+    /// current slide on.
+    #[serde(rename = "lyrics.show_section")]
+    LyricsShowSection { section: String },
+    /// Shows the next slide; after another song was selected, its first.
+    #[serde(rename = "lyrics.next")]
+    LyricsNext,
+    #[serde(rename = "lyrics.previous")]
+    LyricsPrevious,
+    /// Hides the lyrics everywhere; `lyrics.next` goes on from there.
+    #[serde(rename = "lyrics.clear")]
+    LyricsClear,
+
     // ── History ────────────────────────────────────────────────────────
     #[serde(rename = "undo")]
     Undo,
@@ -375,6 +419,8 @@ pub enum Effect {
     History,
     /// This Mac's outputs (`output.*`): saved per Mac, never undone.
     Outputs,
+    /// This Mac's song library (`song.*`): saved at once, never undone.
+    Library,
 }
 
 impl Command {
@@ -401,7 +447,17 @@ impl Command {
             | Self::TimerAdjust { .. }
             | Self::MessageShow { .. }
             | Self::MessageShowText { .. }
-            | Self::MessageHide => Effect::Live,
+            | Self::MessageHide
+            | Self::LyricsSelectSong { .. }
+            | Self::LyricsSetArrangement { .. }
+            | Self::LyricsShowSlide { .. }
+            | Self::LyricsShowSection { .. }
+            | Self::LyricsNext
+            | Self::LyricsPrevious
+            | Self::LyricsClear => Effect::Live,
+            Self::SongCreate { .. } | Self::SongUpdate { .. } | Self::SongDelete { .. } => {
+                Effect::Library
+            }
             Self::Undo | Self::Redo => Effect::History,
             Self::OutputAdd { .. }
             | Self::OutputRemove { .. }
@@ -409,6 +465,24 @@ impl Command {
             | Self::OutputDisengage { .. } => Effect::Outputs,
             _ => Effect::Document,
         }
+    }
+
+    /// Whether the engine applies it with the song library
+    /// ([`crate::songs::apply_songs`]).
+    pub fn uses_songs(&self) -> bool {
+        matches!(
+            self,
+            Self::SongCreate { .. }
+                | Self::SongUpdate { .. }
+                | Self::SongDelete { .. }
+                | Self::LyricsSelectSong { .. }
+                | Self::LyricsSetArrangement { .. }
+                | Self::LyricsShowSlide { .. }
+                | Self::LyricsShowSection { .. }
+                | Self::LyricsNext
+                | Self::LyricsPrevious
+                | Self::LyricsClear
+        )
     }
 
     /// The `type` tag, e.g. "scene.take", for logs and events.

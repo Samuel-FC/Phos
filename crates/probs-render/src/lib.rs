@@ -537,6 +537,12 @@ impl Renderer {
             match project.sources.get(&item.source).map(|s| &s.kind) {
                 Some(SourceKind::Slideshow { .. }) => self.slide_layers(project, item, &mut layers),
                 Some(SourceKind::StageMessage) => self.message_layers(project, item, &mut layers),
+                Some(SourceKind::LyricsCurrent) => {
+                    self.lyrics_layers(project, item, false, &mut layers);
+                }
+                Some(SourceKind::LyricsNext) => {
+                    self.lyrics_layers(project, item, true, &mut layers)
+                }
                 _ => layers.extend(self.item_layer(project, item)),
             }
         }
@@ -712,12 +718,8 @@ impl Renderer {
     /// placement's fade runs (M3-05). Timer names in braces show their time.
     fn message_layers(&mut self, project: &Project, item: &SceneItem, out: &mut Vec<Layer>) {
         let props = project.effective_props(item);
-        let fade_ms = match props.get(keys::FADE_MS) {
-            Some(PropValue::Number(n)) if n.is_finite() => n.clamp(0.0, 60_000.0) as u32,
-            _ => 0,
-        };
         let message = &self.live.message;
-        let p = timers::fade_progress(message.since_ms, self.now_ms, fade_ms);
+        let p = timers::fade_progress(message.since_ms, self.now_ms, fade_ms(&props));
         let mut texts = Vec::with_capacity(2);
         let mut next: Option<u64> = None;
         let shown = [(&message.previous, 1.0 - p), (&message.current, p)];
@@ -742,8 +744,62 @@ impl Renderer {
         if let Some(wait) = next {
             self.wake_at(self.now_ms + wait);
         }
+        self.faded_text(item, &props, texts, out);
+    }
+
+    /// A Current or Next lyrics element (M4-07): the same song everywhere,
+    /// crossfading when its text changes and gone when the lyrics are
+    /// cleared.
+    fn lyrics_layers(
+        &mut self,
+        project: &Project,
+        item: &SceneItem,
+        next: bool,
+        out: &mut Vec<Layer>,
+    ) {
+        let props = project.effective_props(item);
+        let first_line =
+            next && matches!(props.get(keys::LINES), Some(PropValue::Text(l)) if l == "first_line");
+        let pick = |text: &probs_core::songs::LyricsText| {
+            let slide = if next { &text.next } else { &text.current };
+            slide.as_ref().map(|s| {
+                if first_line {
+                    s.lines().next().unwrap_or_default().to_owned()
+                } else {
+                    s.clone()
+                }
+            })
+        };
+        let lyrics = &self.live.lyrics;
+        let (before, now) = (pick(&lyrics.previous), pick(&lyrics.text()));
+        let p = if before == now {
+            1.0
+        } else {
+            timers::fade_progress(lyrics.since_ms, self.now_ms, fade_ms(&props))
+        };
+        if p < 1.0 {
+            self.wake_at(self.now_ms);
+        }
+        let texts = [(0u8, before, 1.0 - p), (1, now, p)]
+            .into_iter()
+            .filter_map(|(slot, text, opacity)| {
+                text.filter(|t| opacity > 0.0 && !t.trim().is_empty())
+                    .map(|t| (slot, t, opacity))
+            })
+            .collect();
+        self.faded_text(item, &props, texts, out);
+    }
+
+    /// Text layers for `item`, each at its own opacity (a crossfade).
+    fn faded_text(
+        &mut self,
+        item: &SceneItem,
+        props: &PropertyBag,
+        texts: Vec<(u8, String, f32)>,
+        out: &mut Vec<Layer>,
+    ) {
         let t = &item.transform;
-        let style = TextStyle::from_props(&props);
+        let style = TextStyle::from_props(props);
         for (slot, text, opacity) in texts {
             let Some(id) =
                 self.text_texture((item.id, slot), text, style.clone(), t.width, t.height)
@@ -830,6 +886,14 @@ impl Renderer {
                 }
             }
         }
+    }
+}
+
+/// A crossfade's length from the `fade_ms` property (0: cut).
+fn fade_ms(props: &PropertyBag) -> u32 {
+    match props.get(keys::FADE_MS) {
+        Some(PropValue::Number(n)) if n.is_finite() => n.clamp(0.0, 60_000.0) as u32,
+        _ => 0,
     }
 }
 

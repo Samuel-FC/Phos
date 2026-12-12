@@ -21,6 +21,7 @@ use crate::live::LiveState;
 use crate::model::Project;
 use crate::outputs::{Outputs, apply_output};
 use crate::persist::{self, Recovery};
+use crate::songs::{self, MemoryLibrary, SongLibrary};
 use crate::timers;
 
 /// How many document edits can be undone.
@@ -45,6 +46,9 @@ pub struct Snapshot {
     pub edited: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// Increases with every change to the song library, so readers know
+    /// when to search it again.
+    pub library_revision: u64,
 }
 
 /// What happened, for the UI, API WebSocket and Companion feedback.
@@ -85,6 +89,8 @@ pub struct EngineConfig {
     pub recovery_dir: Option<PathBuf>,
     /// This Mac's outputs (`outputs.json`). `None`: not saved (tests).
     pub outputs_file: Option<PathBuf>,
+    /// This Mac's song library. `None`: one in memory (tests).
+    pub library: Option<Arc<dyn SongLibrary>>,
 }
 
 enum Message {
@@ -189,10 +195,16 @@ impl Engine {
             .as_deref()
             .map(Outputs::load)
             .unwrap_or_default();
+        let library = config
+            .library
+            .clone()
+            .unwrap_or_else(|| Arc::new(MemoryLibrary::default()));
         let state = State {
             project,
             live: LiveState::default(),
             outputs,
+            library,
+            library_revision: 0,
             path,
             revision: 0,
             edited,
@@ -234,6 +246,8 @@ struct State {
     project: Project,
     live: LiveState,
     outputs: Outputs,
+    library: Arc<dyn SongLibrary>,
+    library_revision: u64,
     path: Option<PathBuf>,
     revision: u64,
     edited: bool,
@@ -256,11 +270,27 @@ impl State {
             edited: self.edited,
             can_undo: !self.undo.is_empty(),
             can_redo: !self.redo.is_empty(),
+            library_revision: self.library_revision,
         }
     }
 
     fn handle(&mut self, command: &Command) -> Result<Reply, CommandError> {
+        if command.uses_songs() {
+            let reply = songs::apply_songs(
+                self.library.as_ref(),
+                &mut self.live.lyrics,
+                command,
+                clock::now_ms(),
+            )?;
+            if command.effect() == Effect::Library {
+                self.library_revision += 1;
+            }
+            return Ok(reply);
+        }
         match command.effect() {
+            Effect::Library => Err(CommandError::Invalid {
+                message: format!("{} needs the song library", command.name()),
+            }),
             Effect::History => {
                 let (from, to) = match command {
                     Command::Undo => (&mut self.undo, &mut self.redo),
@@ -348,7 +378,11 @@ impl State {
     fn replace(&mut self, project: Project, path: Option<PathBuf>) {
         self.project = project;
         self.path = path;
-        self.live = LiveState::default();
+        // Songs are not part of a project: the lyrics stay as they are.
+        self.live = LiveState {
+            lyrics: std::mem::take(&mut self.live.lyrics),
+            ..LiveState::default()
+        };
         self.undo.clear();
         self.redo.clear();
         self.last_merge = None;
@@ -583,6 +617,36 @@ mod tests {
     }
 
     #[test]
+    fn songs_go_to_the_library_and_lyrics_are_live_not_undone() {
+        let engine = engine();
+        let h = engine.handle();
+        let reply = h
+            .execute(
+                cmd(r#"{"type":"song.create","song":{"title":"Morning Song","sections":[{"label":"Verse 1","slides":["one","two"]}]}}"#),
+                Origin::Api,
+            )
+            .unwrap();
+        assert!(reply.created.is_some());
+        let snap = h.snapshot();
+        assert_eq!(snap.library_revision, 1);
+        assert!(
+            !snap.edited && !snap.can_undo,
+            "the library is not the project"
+        );
+        for json in [
+            r#"{"type":"lyrics.select_song","song":"morning song"}"#,
+            r#"{"type":"lyrics.next"}"#,
+            r#"{"type":"lyrics.next"}"#,
+        ] {
+            h.execute(cmd(json), Origin::Api).unwrap();
+        }
+        let snap = h.snapshot();
+        assert_eq!(snap.live.lyrics.text().current.as_deref(), Some("two"));
+        assert_eq!(snap.library_revision, 1);
+        assert!(!snap.can_undo);
+    }
+
+    #[test]
     fn a_countdown_ends_by_itself_and_reports_it() {
         let engine = engine();
         let h = engine.handle();
@@ -636,6 +700,7 @@ mod tests {
         let config = EngineConfig {
             recovery_dir: Some(dir.join("Recovery")),
             outputs_file: None,
+            library: None,
         };
         let path = dir.join("Sunday.probs");
         {
