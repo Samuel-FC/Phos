@@ -72,6 +72,10 @@ id_type!(
     MessageId
 );
 id_type!(
+    /// A song in this Mac's song library.
+    SongId
+);
+id_type!(
     /// A physical output of a screen on this Mac (a display, later a
     /// DeckLink port or an NDI sender).
     OutputId

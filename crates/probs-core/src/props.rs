@@ -138,6 +138,9 @@ pub mod keys {
     pub const OVERRUN_COLOR: &str = "overrun_color";
     /// Crossfade when the content changes, in milliseconds (0: cut).
     pub const FADE_MS: &str = "fade_ms";
+    /// What a Next lyrics element shows: `slide` (the whole next slide,
+    /// Samuel 2026-12-12) or `first_line`.
+    pub const LINES: &str = "lines";
 }
 
 /// A set of properties, sorted by key so saved files diff cleanly.

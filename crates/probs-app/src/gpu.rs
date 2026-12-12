@@ -428,12 +428,15 @@ mod tests {
     }
 
     /// An engine with two screens, a few scenes and layers, one scene live.
-    fn sample_engine() -> probs_core::Engine {
+    fn sample_engine(library: &std::sync::Arc<probs_lyrics::Library>) -> probs_core::Engine {
         use probs_core::{Command, Origin};
         let engine = probs_core::Engine::start(
             probs_core::model::Project::default(),
             None,
-            probs_core::EngineConfig::default(),
+            probs_core::EngineConfig {
+                library: Some(library.clone()),
+                ..probs_core::EngineConfig::default()
+            },
         );
         let h = engine.handle();
         for json in [
@@ -644,7 +647,8 @@ mod tests {
 
         // The operator workspace with a sample service, its monitors drawn
         // by the real render thread.
-        let engine = sample_engine();
+        let library = std::sync::Arc::new(probs_lyrics::Library::in_memory().unwrap());
+        let engine = sample_engine(&library);
         let render = probs_render::thread::RenderThread::start(
             gpu.device.clone(),
             gpu.queue.clone(),
@@ -739,6 +743,7 @@ mod tests {
         let mut workspace = crate::workspace::Workspace::new(
             engine.handle(),
             crate::workspace::WorkspacePrefs::default(),
+            Some(library.clone()),
         );
         workspace.canvases = canvases
             .iter()
@@ -844,6 +849,39 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Timers);
         }
         show(&mut workspace, &mut new_updates(), "timers");
+
+        // Lyrics: a song (invented text) with an arrangement, its second
+        // slide on air, a Next lyrics element selected.
+        for json in [
+            r#"{"type":"song.create","song":{"title":"Morning Light","authors":"Ann Writer","ccli":"1234567","sections":[
+                {"label":"Verse 1","slides":["Morning light is on the hills\nbirds are singing in the trees","All the fields awake again\nand the river runs with ease"]},
+                {"label":"Chorus","slides":["Sing a song of morning\nsing it loud and clear"]},
+                {"label":"Verse 2","slides":["Evening comes and stars appear\nquiet settles on the land"]},
+                {"label":"Bridge","slides":["Every day a new beginning"]}],
+                "arrangements":[{"name":"Default","sections":["Verse 1","Chorus","Verse 2","Chorus","Bridge","Chorus"]}],
+                "arrangement":"Default"}}"#,
+            r#"{"type":"song.create","song":{"title":"Evening Hymn","authors":"Bob Maker","sections":[{"label":"Verse 1","slides":["The day is over"]}]}}"#,
+            r#"{"type":"song.create","song":{"title":"Één Lied","sections":[{"label":"Couplet 1","slides":["Een nieuw lied"]}]}}"#,
+            r#"{"type":"lyrics.select_song","song":"Morning Light"}"#,
+            r#"{"type":"lyrics.show_slide","position":1}"#,
+            r#"{"type":"source.create","name":"Next lyrics","kind":{"type":"lyrics_next"}}"#,
+        ] {
+            let command: probs_core::Command = serde_json::from_str(json).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let next = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Next lyrics")
+            .unwrap()
+            .id;
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(next);
+            w.show_tab_for_test(crate::workspace::Tab::Lyrics);
+        }
+        show(&mut workspace, &mut new_updates(), "lyrics");
         drop(render);
 
         let mut about = ui::UiState {

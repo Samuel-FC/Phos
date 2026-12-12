@@ -675,6 +675,20 @@ pub fn apply(
                 "undo and redo are handled by the engine",
             ));
         }
+        Command::SongCreate { .. }
+        | Command::SongUpdate { .. }
+        | Command::SongDelete { .. }
+        | Command::LyricsSelectSong { .. }
+        | Command::LyricsSetArrangement { .. }
+        | Command::LyricsShowSlide { .. }
+        | Command::LyricsShowSection { .. }
+        | Command::LyricsNext
+        | Command::LyricsPrevious
+        | Command::LyricsClear => {
+            return Err(CommandError::invalid(
+                "song and lyrics commands are applied by the engine",
+            ));
+        }
     };
     let media_after = crate::live::media_on_air(project, live);
     if media_after != media_before {

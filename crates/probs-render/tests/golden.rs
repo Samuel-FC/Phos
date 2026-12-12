@@ -727,3 +727,99 @@ fn new_text_is_rasterised_off_the_render_thread_keeping_the_old_text_up() {
     let (rgba, _) = draw_stage(&mut r, &project, &live, 0, 0);
     assert_eq!(brightest(&rgba), [255, 0, 0], "then the new text");
 }
+
+/// Rows of the canvas with any lit pixel.
+fn lit_rows(rgba: &[u8]) -> usize {
+    rgba.chunks(320 * 4)
+        .filter(|row| row.chunks(4).any(|p| p[0] > 128))
+        .count()
+}
+
+#[test]
+fn lyrics_fade_in_change_and_clear_and_next_shows_a_slide_or_a_line() {
+    use probs_core::songs::{MemoryLibrary, apply_songs};
+    let mut r = renderer_or_skip!();
+    r.wait_for_fonts();
+    if !r.has_fonts() {
+        eprintln!("skipped: no system fonts");
+        return;
+    }
+    let library = MemoryLibrary::default();
+    let song = |live: &mut LiveState, json: &str, now: u64| {
+        let command: Command = serde_json::from_str(json).unwrap();
+        apply_songs(&library, &mut live.lyrics, &command, now).unwrap();
+    };
+    let (mut project, mut live) = stage_with(r#"{"type":"lyrics_current"}"#);
+    // Two lines fit the 90 px stage.
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"source.set_prop","source":"Thing","key":"font_size","value":{"number":30}}"#,
+    );
+    song(
+        &mut live,
+        r#"{"type":"song.create","song":{"title":"Invented","sections":[
+            {"label":"Verse 1","slides":["First slide\nsecond line","Next slide\nmore"]}]}}"#,
+        0,
+    );
+    song(
+        &mut live,
+        r#"{"type":"lyrics.select_song","song":"Invented"}"#,
+        0,
+    );
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 1000, 0);
+    assert_eq!(brightest(&rgba), [0, 0, 0], "selecting shows nothing");
+
+    song(&mut live, r#"{"type":"lyrics.next"}"#, 1000);
+    let (rgba, wake) = draw_stage(&mut r, &project, &live, 1200, 0);
+    assert!(brightest(&rgba)[0].abs_diff(188) <= 4, "fading in");
+    assert_eq!(wake, 1200, "redrawn every frame while it fades");
+    let (rgba, wake) = draw_stage(&mut r, &project, &live, 1400, 0);
+    assert_eq!(brightest(&rgba), [255, 255, 255]);
+    assert_eq!(wake, u64::MAX, "then still");
+    let two_lines = lit_rows(&rgba);
+
+    song(&mut live, r#"{"type":"lyrics.clear"}"#, 2000);
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 2200, 0);
+    assert!(brightest(&rgba)[0].abs_diff(188) <= 4, "fading out");
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 2400, 0);
+    assert_eq!(brightest(&rgba), [0, 0, 0], "cleared");
+
+    // The Next element shows the slide after the current one, whole or
+    // only its first line.
+    let next = project.sources.values().next().unwrap().id;
+    run(
+        &mut project,
+        &mut live,
+        &format!(r#"{{"type":"source.update","source":"{next}","kind":{{"type":"lyrics_next"}}}}"#),
+    );
+    song(
+        &mut live,
+        r#"{"type":"lyrics.show_slide","position":0}"#,
+        3000,
+    );
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 4000, 0);
+    assert_eq!(brightest(&rgba), [255, 255, 255]);
+    let whole = lit_rows(&rgba);
+    assert!(
+        whole * 10 > two_lines * 7,
+        "the whole next slide: {whole} vs {two_lines}"
+    );
+    run(
+        &mut project,
+        &mut live,
+        &format!(
+            r#"{{"type":"source.set_prop","source":"{next}","key":"lines","value":{{"text":"first_line"}}}}"#
+        ),
+    );
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 4000, 0);
+    let one_line = lit_rows(&rgba);
+    assert!(
+        one_line > 0 && one_line * 10 < whole * 7,
+        "{one_line} vs {whole}"
+    );
+    // On the last slide there is no next one.
+    song(&mut live, r#"{"type":"lyrics.next"}"#, 5000);
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 6000, 0);
+    assert_eq!(brightest(&rgba), [0, 0, 0]);
+}
