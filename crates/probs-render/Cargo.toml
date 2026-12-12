@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 cosmic-text.workspace = true
+crossbeam-channel.workspace = true
 probs-core.workspace = true
 wgpu.workspace = true
 

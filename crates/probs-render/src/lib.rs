@@ -15,9 +15,11 @@
 
 pub mod compositor;
 pub mod text;
+pub mod thread;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use probs_core::ids::SceneId;
 use probs_core::live::{Panic, ScreenLive};
@@ -43,10 +45,18 @@ struct TextKey {
     height: u32,
 }
 
+/// System fonts take a moment to load, so they load on their own thread and
+/// text appears once they are ready; drawing never waits for them.
+enum Fonts {
+    Loading(Receiver<TextRenderer>),
+    Ready(Box<TextRenderer>),
+    Failed,
+}
+
 /// Turns ProBS scenes into pixels.
 pub struct Renderer {
     pub compositor: Compositor,
-    text: Option<TextRenderer>,
+    fonts: Fonts,
     texts: HashMap<TextKey, (TexId, u64)>,
     images: HashMap<PathBuf, TexId>,
     /// Two scene buffers per canvas size, for transitions.
@@ -55,15 +65,47 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// A renderer; system fonts load on first use of text.
+    /// A renderer. System fonts start loading in the background.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("probs-fonts".into())
+            .spawn(move || {
+                let _ = tx.send(TextRenderer::new());
+            });
         Self {
             compositor: Compositor::new(device, queue),
-            text: None,
+            fonts: match spawned {
+                Ok(_) => Fonts::Loading(rx),
+                Err(_) => Fonts::Failed,
+            },
             texts: HashMap::new(),
             images: HashMap::new(),
             scratch: HashMap::new(),
             frame: 0,
+        }
+    }
+
+    /// Whether the system fonts are loaded. Returns `true` once they are, so
+    /// the caller can redraw the text that was skipped until then.
+    pub fn poll_fonts(&mut self) -> bool {
+        if let Fonts::Loading(rx) = &self.fonts {
+            match rx.try_recv() {
+                Ok(text) => self.fonts = Fonts::Ready(Box::new(text)),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.fonts = Fonts::Failed,
+            }
+        }
+        matches!(self.fonts, Fonts::Ready(_))
+    }
+
+    /// Waits until the system fonts are loaded (tests, thumbnails).
+    pub fn wait_for_fonts(&mut self) {
+        if let Fonts::Loading(rx) = &self.fonts {
+            self.fonts = match rx.recv() {
+                Ok(text) => Fonts::Ready(Box::new(text)),
+                Err(_) => Fonts::Failed,
+            };
         }
     }
 
@@ -364,7 +406,9 @@ impl Renderer {
             color,
             align,
         };
-        let renderer = self.text.get_or_insert_with(TextRenderer::new);
+        let Fonts::Ready(renderer) = &mut self.fonts else {
+            return None;
+        };
         let pixels = renderer.rasterize(&key.text, &style, w, h);
         let id = self.compositor.texture_from_rgba(w, h, &pixels);
         self.texts.insert(key, (id, frame));

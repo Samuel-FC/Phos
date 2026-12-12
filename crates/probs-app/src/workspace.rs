@@ -22,6 +22,7 @@ use probs_core::model::{
 };
 use probs_core::props::{PropValue, Rgba, effective};
 use probs_core::{Command, EngineHandle, Origin, Reply, Snapshot};
+use probs_render::thread::ScreenStats;
 use serde::{Deserialize, Serialize};
 
 use crate::fonts;
@@ -145,6 +146,9 @@ pub(crate) struct Workspace {
     pub(crate) dialog: Option<String>,
     /// A file action the toolbar asked for, picked up by the shell.
     pub(crate) file_request: Option<FileAction>,
+    /// Each screen's program and preview canvases, drawn by the render thread.
+    pub(crate) canvases: HashMap<ScreenId, [egui::TextureId; 2]>,
+    pub(crate) render_stats: HashMap<ScreenId, ScreenStats>,
 }
 
 impl Workspace {
@@ -160,6 +164,8 @@ impl Workspace {
             notice: None,
             dialog: None,
             file_request: None,
+            canvases: HashMap::new(),
+            render_stats: HashMap::new(),
         }
     }
 
@@ -426,7 +432,23 @@ impl Workspace {
                         );
                         ui.add_space(6.0);
 
-                        monitor(ui, project, screen, live.program, palette::LIVE, t("live"));
+                        let canvas = self.canvases.get(&screen.id).copied();
+                        if let Some(stats) = self.render_stats.get(&screen.id) {
+                            ui.label(
+                                egui::RichText::new(render_stats(stats))
+                                    .small()
+                                    .color(palette::TEXT_DIM),
+                            );
+                        }
+                        monitor(
+                            ui,
+                            project,
+                            screen,
+                            live.program,
+                            canvas.map(|c| c[0]),
+                            palette::LIVE,
+                            t("live"),
+                        );
                         if mode == Mode::Studio {
                             ui.add_space(4.0);
                             let take = egui::Button::new(t("transition"))
@@ -443,6 +465,7 @@ impl Workspace {
                                 project,
                                 screen,
                                 live.preview,
+                                canvas.map(|c| c[1]),
                                 palette::PREVIEW,
                                 t("preview"),
                             );
@@ -1393,11 +1416,31 @@ fn text_field(ui: &mut egui::Ui, id: egui::Id, current: &str) -> Option<String> 
 }
 
 /// A monitor: the canvas in proportion, with a wireframe of the scene.
+/// "50 fps · CPU 0.4 ms · GPU 1.1 ms · 0 dropped", or idle.
+fn render_stats(stats: &ScreenStats) -> String {
+    if stats.fps < 0.5 {
+        return tf("render-idle", &[("target", &stats.target_fps)]);
+    }
+    tf(
+        "render-stats",
+        &[
+            ("fps", &format!("{:.0}", stats.fps)),
+            ("cpu", &format!("{:.1}", stats.frame_ms)),
+            ("gpu", &format!("{:.1}", stats.gpu_ms)),
+            ("dropped", &stats.dropped),
+        ],
+    )
+}
+
+/// A program or preview monitor: the rendered canvas when the render thread
+/// runs, else a wireframe of the scene.
+#[allow(clippy::too_many_arguments)]
 fn monitor(
     ui: &mut egui::Ui,
     project: &Project,
     screen: &Screen,
     scene: Option<SceneId>,
+    canvas: Option<egui::TextureId>,
     border: Color32,
     label: &str,
 ) {
@@ -1408,7 +1451,22 @@ fn monitor(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, Color32::BLACK);
     let scale = rect.width() / screen.canvas.width.max(1) as f32;
-    if let Some(instance) = scene.and_then(|s| screen.instances.get(&s)) {
+    if let Some(texture) = canvas {
+        // Keep the canvas aspect inside the monitor (it may be clamped).
+        let fit = (rect.width() / screen.canvas.width.max(1) as f32)
+            .min(rect.height() / screen.canvas.height.max(1) as f32);
+        let size = vec2(
+            screen.canvas.width as f32 * fit,
+            screen.canvas.height as f32 * fit,
+        );
+        let image = egui::Rect::from_center_size(rect.center(), size);
+        painter.image(
+            texture,
+            image,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else if let Some(instance) = scene.and_then(|s| screen.instances.get(&s)) {
         for item in instance.items.iter().filter(|i| i.visible) {
             let Some(source) = project.sources.get(&item.source) else {
                 continue;

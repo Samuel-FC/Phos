@@ -3069,6 +3069,7 @@ dependencies = [
  "probs-api",
  "probs-core",
  "probs-platform-macos",
+ "probs-render",
  "probs-updater",
  "rfd",
  "semver",
@@ -3138,6 +3139,7 @@ name = "probs-render"
 version = "0.0.0"
 dependencies = [
  "cosmic-text",
+ "crossbeam-channel",
  "png",
  "pollster",
  "probs-core",

@@ -184,3 +184,7 @@ update-engaged-banner = Outputs are engaged. Installing is blocked during a serv
 licence-free-software = ProBS is free software: you can redistribute it and change it under the terms of the GNU General Public License, version 3. It comes with no warranty.
 licence-exception = An additional permission allows linking ProBS with the Blackmagic DeckLink SDK and the NDI® SDK.
 permissions-note = Permissions belong to the app’s signature, so updates keep them. Changes in System Settings may need a restart of ProBS.
+
+## Render engine (M2)
+render-idle = Idle · { $target } fps
+render-stats = { $fps } fps · CPU { $cpu } ms · GPU { $gpu } ms · { $dropped } dropped

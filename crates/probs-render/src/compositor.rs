@@ -10,6 +10,8 @@ use wgpu::util::DeviceExt as _;
 
 /// The format of every canvas texture.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The same bytes, read without sRGB decoding (see [`Compositor::gamma_view`]).
+pub const GAMMA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// How a layer combines with what is below it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -21,9 +23,15 @@ pub enum Blend {
     Screen,
 }
 
-/// A texture owned by the compositor.
+/// A texture owned by the compositor. Ids are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TexId(u64);
+
+impl TexId {
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+}
 
 /// What a layer shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -282,7 +290,7 @@ impl Compositor {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
+            view_formats: &[GAMMA_FORMAT],
         });
         self.insert(texture)
     }
@@ -303,6 +311,25 @@ impl Compositor {
 
     pub fn view(&self, id: TexId) -> Option<&wgpu::TextureView> {
         self.textures.get(&id).map(|t| &t.view)
+    }
+
+    /// A view of a render target that reads the stored sRGB bytes as they
+    /// are, without decoding to linear: for painters that expect
+    /// gamma-encoded textures, such as egui.
+    pub fn gamma_view(&self, id: TexId) -> Option<wgpu::TextureView> {
+        let t = self.textures.get(&id)?;
+        if !t
+            .texture
+            .usage()
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        {
+            return None;
+        }
+        Some(t.texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("probs canvas (gamma)"),
+            format: Some(GAMMA_FORMAT),
+            ..Default::default()
+        }))
     }
 
     pub fn texture(&self, id: TexId) -> Option<&wgpu::Texture> {

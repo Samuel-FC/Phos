@@ -4,7 +4,8 @@
 //! We use our own shell instead of eframe so that output windows and frame
 //! pacing stay under our control (ADR-001).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -15,11 +16,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Theme, Window, WindowId};
 
 use probs_api::{ApiConfig, ApiServer};
+use probs_core::ids::ScreenId;
 use probs_core::model::Project;
 use probs_core::persist::{self, Recovery};
-use probs_core::{Engine, EngineConfig, FileOp};
+use probs_core::{Engine, EngineConfig, EngineHandle, FileOp};
+use probs_render::thread::RenderThread;
 
-use crate::gpu::{Acquired, EguiFrame, EguiPainter, Gpu, WindowSurface};
+use crate::gpu::{Acquired, Canvas, EguiFrame, EguiPainter, Gpu, WindowSurface};
 use crate::i18n::{t, tf};
 use crate::menu::{AppMenu, MenuAction};
 use crate::settings::Settings;
@@ -73,6 +76,9 @@ struct App {
 /// The main control window and everything needed to draw it.
 struct ControlWindow {
     window: Arc<Window>,
+    /// Draws every screen's canvases; stopped before the engine.
+    render: Option<RenderThread>,
+    canvases: HashMap<ScreenId, Canvas>,
     gpu: Gpu,
     surface: WindowSurface,
     painter: EguiPainter,
@@ -301,6 +307,25 @@ impl App {
             }
         }
 
+        if let (Some(render), Some(workspace)) = (&w.render, &mut self.ui.workspace) {
+            let monitors = render
+                .monitors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            w.painter.sync_canvases(&w.gpu, &monitors, &mut w.canvases);
+            workspace.canvases = w
+                .canvases
+                .iter()
+                .map(|(id, c)| (*id, [c.program, c.preview]))
+                .collect();
+            workspace.render_stats = render
+                .stats
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+        }
+
         let raw_input = w.egui_state.take_egui_input(&w.window);
         let ui_state = &mut self.ui;
         let updates = &mut self.updates;
@@ -354,7 +379,8 @@ impl ApplicationHandler<UserEvent> for App {
         if self.window.is_some() {
             return;
         }
-        match ControlWindow::open(event_loop, self.proxy.clone()) {
+        let engine = self.engine.as_ref().map(Engine::handle);
+        match ControlWindow::open(event_loop, self.proxy.clone(), engine) {
             Ok(window) => {
                 self.updates.attach(&window.egui_ctx);
                 self.window = Some(window);
@@ -410,6 +436,9 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(workspace) = &self.ui.workspace {
             workspace.prefs.save();
         }
+        if let Some(w) = &mut self.window {
+            w.render = None;
+        }
         // Stop the API, then the engine, which writes unsaved changes to the
         // recovery file so the next launch can restore them.
         self.api = None;
@@ -435,7 +464,11 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 impl ControlWindow {
-    fn open(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>) -> Result<Self> {
+    fn open(
+        event_loop: &ActiveEventLoop,
+        proxy: EventLoopProxy<UserEvent>,
+        engine: Option<EngineHandle>,
+    ) -> Result<Self> {
         let attributes = Window::default_attributes()
             .with_title("ProBS")
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
@@ -449,6 +482,19 @@ impl ControlWindow {
 
         let (gpu, surface) = Gpu::for_window(Arc::clone(&window))?;
         let painter = EguiPainter::new(&gpu, surface.format());
+
+        // New frames of the canvases repaint the monitors.
+        let render = engine.map(|engine| {
+            let repaint = proxy.clone();
+            RenderThread::start(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                engine,
+                Box::new(move || {
+                    let _ = repaint.send_event(UserEvent::Repaint(Duration::ZERO));
+                }),
+            )
+        });
 
         let egui_ctx = egui::Context::default();
         theme::apply(&egui_ctx);
@@ -475,6 +521,8 @@ impl ControlWindow {
         window.request_redraw();
         Ok(Self {
             window,
+            render,
+            canvases: HashMap::new(),
             gpu,
             surface,
             painter,
