@@ -11,6 +11,7 @@
 //! Design: `docs/ARCHITECTURE.md` §4, §5 and §12.
 
 pub mod apply;
+pub mod bible;
 pub mod clock;
 pub mod command;
 pub mod engine;
