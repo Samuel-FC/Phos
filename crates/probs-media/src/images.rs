@@ -518,6 +518,24 @@ mod tests {
         None
     }
 
+    /// The next image of `path` that differs from `before`: a late file
+    /// event of an earlier write may deliver the old picture once more.
+    fn next_new_image(
+        rx: &Receiver<MediaUpdate>,
+        path: &Path,
+        before: [u8; 4],
+        within: Duration,
+    ) -> Option<[u8; 4]> {
+        let deadline = Instant::now() + within;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match next_image(rx, path, left)? {
+                same if same == before => continue,
+                other => return Some(other),
+            }
+        }
+    }
+
     #[test]
     fn knows_when_png_jpeg_and_heif_files_are_complete() {
         let dir = temp_dir("complete");
@@ -584,7 +602,7 @@ mod tests {
         let replaced = Instant::now();
         std::fs::rename(&tmp, &path).expect("rename");
         assert_eq!(
-            next_image(&rx, &path, Duration::from_secs(5)),
+            next_new_image(&rx, &path, [255, 0, 0, 255], Duration::from_secs(5)),
             Some([0, 0, 255, 255])
         );
         eprintln!("atomic replace shown after {:?}", replaced.elapsed());
@@ -596,7 +614,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         std::fs::write(&path, &full).expect("write");
         assert_eq!(
-            next_image(&rx, &path, Duration::from_secs(5)),
+            next_new_image(&rx, &path, [0, 0, 255, 255], Duration::from_secs(5)),
             Some([0, 255, 0, 255])
         );
         // A late event of the second write may read the file once more.

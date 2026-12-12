@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock;
 use crate::command::{Command, Ref};
-use crate::ids::{ItemId, SceneId, ScreenId, SourceId};
+use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SourceId, TimerId};
 use crate::live::LiveState;
 use crate::model::{
-    Mode, Project, SceneDef, SceneInstance, SceneItem, Screen, Size, Source, SourceKind, Transform,
+    Mode, Project, SceneDef, SceneInstance, SceneItem, Screen, Size, Source, SourceKind,
+    StageMessage, TimerDef, TimerKind, Transform,
 };
+use crate::timers::{self, MessageContent, TimerAction};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "error", rename_all = "snake_case")]
@@ -336,6 +338,141 @@ pub fn apply(
             live.media.insert(id, next);
             return Ok(Reply::default());
         }
+        Command::TimerCreate {
+            name,
+            kind,
+            overrun,
+        } => {
+            check_timer_kind(kind)?;
+            let timer = TimerDef {
+                id: TimerId::new(),
+                name: non_empty(name)?,
+                kind: kind.clone(),
+                overrun: *overrun,
+            };
+            let id = timer.id;
+            project.timers.insert(id, timer);
+            Reply::created(id)
+        }
+        Command::TimerUpdate {
+            timer,
+            name,
+            kind,
+            overrun,
+        } => {
+            let id = resolve_timer(project, timer)?;
+            let name = name.as_deref().map(non_empty).transpose()?;
+            if let Some(kind) = kind {
+                check_timer_kind(kind)?;
+            }
+            let def = project
+                .timers
+                .get_mut(&id)
+                .ok_or_else(|| CommandError::not_found("timer", id))?;
+            if let Some(name) = name {
+                def.name = name;
+            }
+            if let Some(kind) = kind {
+                if *kind != def.kind {
+                    // A new kind or duration starts from the top.
+                    live.timers.remove(&id);
+                }
+                def.kind = kind.clone();
+            }
+            if let Some(overrun) = overrun {
+                def.overrun = *overrun;
+            }
+            Reply::default()
+        }
+        Command::TimerDelete { timer } => {
+            let id = resolve_timer(project, timer)?;
+            project.timers.shift_remove(&id);
+            live.timers.remove(&id);
+            Reply::default()
+        }
+        Command::TimerStart { timer }
+        | Command::TimerStop { timer }
+        | Command::TimerReset { timer }
+        | Command::TimerSet { timer, .. }
+        | Command::TimerAdjust { timer, .. } => {
+            let id = resolve_timer(project, timer)?;
+            let def = project
+                .timers
+                .get(&id)
+                .ok_or_else(|| CommandError::not_found("timer", id))?;
+            if matches!(def.kind, TimerKind::CountdownTo { .. }) {
+                return Err(CommandError::invalid(format!(
+                    "{} counts down to a time of day: change its time instead",
+                    def.name
+                )));
+            }
+            let action = match command {
+                Command::TimerStart { .. } => TimerAction::Start,
+                Command::TimerStop { .. } => TimerAction::Stop,
+                Command::TimerReset { .. } => TimerAction::Reset,
+                Command::TimerSet { seconds, .. } => TimerAction::Set(*seconds),
+                Command::TimerAdjust { seconds, .. } => TimerAction::Adjust(*seconds),
+                _ => return Err(CommandError::invalid("not a timer action")),
+            };
+            let next = timers::act(def, &live.timer(id), action, clock::now_ms());
+            live.timers.insert(id, next);
+            Reply::default()
+        }
+        Command::MessageCreate { name, text } => {
+            let message = StageMessage {
+                id: MessageId::new(),
+                name: non_empty(name)?,
+                text: text.clone(),
+            };
+            let id = message.id;
+            project.messages.insert(id, message);
+            Reply::created(id)
+        }
+        Command::MessageUpdate {
+            message,
+            name,
+            text,
+        } => {
+            let id = resolve_message(project, message)?;
+            let name = name.as_deref().map(non_empty).transpose()?;
+            let m = project
+                .messages
+                .get_mut(&id)
+                .ok_or_else(|| CommandError::not_found("message", id))?;
+            if let Some(name) = name {
+                m.name = name;
+            }
+            if let Some(text) = text {
+                m.text.clone_from(text);
+            }
+            Reply::default()
+        }
+        Command::MessageDelete { message } => {
+            let id = resolve_message(project, message)?;
+            project.messages.shift_remove(&id);
+            live.retain_valid(project);
+            Reply::default()
+        }
+        Command::MessageShow { message } => {
+            let id = resolve_message(project, message)?;
+            live.message
+                .change(Some(MessageContent::Saved { message: id }), clock::now_ms());
+            Reply::default()
+        }
+        Command::MessageShowText { text } => {
+            if text.trim().is_empty() {
+                return Err(CommandError::invalid("the message is empty"));
+            }
+            live.message.change(
+                Some(MessageContent::Text { text: text.clone() }),
+                clock::now_ms(),
+            );
+            Reply::default()
+        }
+        Command::MessageHide => {
+            live.message.change(None, clock::now_ms());
+            Reply::default()
+        }
         Command::ScreenSetAudio {
             screen,
             gain_db,
@@ -611,6 +748,34 @@ pub fn resolve_source(project: &Project, r: &Ref) -> Result<SourceId, CommandErr
         r,
         project.sources.values().map(|s| (s.id, s.name.clone())),
     )
+}
+
+pub fn resolve_timer(project: &Project, r: &Ref) -> Result<TimerId, CommandError> {
+    resolve(
+        "timer",
+        r,
+        project.timers.values().map(|t| (t.id, t.name.clone())),
+    )
+}
+
+pub fn resolve_message(project: &Project, r: &Ref) -> Result<MessageId, CommandError> {
+    resolve(
+        "message",
+        r,
+        project.messages.values().map(|m| (m.id, m.name.clone())),
+    )
+}
+
+fn check_timer_kind(kind: &TimerKind) -> Result<(), CommandError> {
+    match kind {
+        TimerKind::Countdown { seconds } if i64::from(*seconds) > timers::MAX_SECONDS => {
+            Err(CommandError::invalid("a countdown can be at most 99 hours"))
+        }
+        TimerKind::CountdownTo { time } if timers::parse_time_of_day(time).is_none() => Err(
+            CommandError::invalid(format!("{time:?} is not a time like 10:30")),
+        ),
+        _ => Ok(()),
+    }
 }
 
 fn screen_mut(project: &mut Project, id: ScreenId) -> Result<&mut Screen, CommandError> {
@@ -901,6 +1066,74 @@ mod tests {
             .is_err()
         );
         assert!(f.run(Command::Undo).is_err());
+    }
+
+    #[test]
+    fn timers_and_messages_over_json() {
+        let mut f = Fixture::new();
+        f.ok(
+            r#"{"type":"timer.create","name":"Sermon","kind":{"type":"countdown","seconds":1800}}"#,
+        )
+        .expect("created");
+        f.ok(r#"{"type":"timer.create","name":"Doors","kind":{"type":"countdown_to","time":"10:00"}}"#)
+            .expect("created");
+        assert!(
+            f.run(Command::TimerCreate {
+                name: "Bad".into(),
+                kind: TimerKind::CountdownTo {
+                    time: "25:00".into()
+                },
+                overrun: false,
+            })
+            .is_err()
+        );
+        f.ok(r#"{"type":"timer.start","timer":"sermon"}"#);
+        f.ok(r#"{"type":"timer.adjust","timer":"Sermon","seconds":60}"#);
+        let id = resolve_timer(&f.project, &Ref::from("Sermon")).unwrap();
+        let def = &f.project.timers[&id];
+        let shown = timers::read(def, &f.live.timer(id), clock::now_ms(), 0).seconds();
+        assert!((1859..=1860).contains(&shown), "{shown}");
+        assert!(
+            f.run(Command::TimerStart {
+                timer: Ref::from("Doors")
+            })
+            .is_err(),
+            "a countdown to a time follows the clock"
+        );
+        // A new duration starts from the top.
+        f.ok(
+            r#"{"type":"timer.update","timer":"Sermon","kind":{"type":"countdown","seconds":600}}"#,
+        );
+        assert_eq!(f.live.timer(id), timers::TimerLive::default());
+        f.ok(r#"{"type":"timer.delete","timer":"Sermon"}"#);
+        assert!(f.project.timers.len() == 1 && f.live.timers.is_empty());
+
+        f.ok(r#"{"type":"message.create","name":"Car","text":"Car AB-12 is blocking the exit"}"#)
+            .expect("created");
+        f.ok(r#"{"type":"message.show","message":"car"}"#);
+        let car = resolve_message(&f.project, &Ref::from("Car")).unwrap();
+        assert_eq!(
+            f.live.message.current,
+            Some(MessageContent::Saved { message: car })
+        );
+        f.ok(r#"{"type":"message.show_text","text":"5 min"}"#);
+        assert_eq!(
+            f.live.message.previous,
+            Some(MessageContent::Saved { message: car }),
+            "one at a time: it replaces the shown one"
+        );
+        assert!(
+            f.run(Command::MessageShowText { text: "  ".into() })
+                .is_err()
+        );
+        f.ok(r#"{"type":"message.show","message":"Car"}"#);
+        f.ok(r#"{"type":"message.delete","message":"Car"}"#);
+        assert_eq!(
+            f.live.message.current, None,
+            "a deleted message goes off air"
+        );
+        f.ok(r#"{"type":"message.hide"}"#);
+        assert_eq!(Command::MessageHide.effect(), crate::command::Effect::Live);
     }
 
     #[test]

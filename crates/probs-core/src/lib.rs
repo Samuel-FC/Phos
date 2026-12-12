@@ -20,6 +20,7 @@ pub mod model;
 pub mod outputs;
 pub mod persist;
 pub mod props;
+pub mod timers;
 
 pub use apply::{CommandError, Reply};
 pub use command::{Command, Origin, Ref};
