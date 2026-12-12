@@ -9,9 +9,13 @@
 //!
 //! - [`images`]: decoding through a platform [`ImageDecoder`] and live reload
 //!   (M2-05).
+//! - [`slides`]: the images of slideshow folders, listed again as files come
+//!   and go (M2-12).
 //!
 //! Design: `docs/ARCHITECTURE.md` §7.
 
 pub mod images;
+pub mod slides;
 
 pub use images::{DecodeError, DecodedImage, ImageDecoder, ImageLoader, MediaStatus, MediaUpdate};
+pub use slides::{Listing, SlideFolders};

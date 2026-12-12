@@ -5,11 +5,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::clock;
 use crate::command::{Command, Ref};
 use crate::ids::{ItemId, SceneId, ScreenId, SourceId};
 use crate::live::LiveState;
 use crate::model::{
-    Mode, Project, SceneDef, SceneInstance, SceneItem, Screen, Size, Source, Transform,
+    Mode, Project, SceneDef, SceneInstance, SceneItem, Screen, Size, Source, SourceKind, Transform,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
@@ -280,6 +281,35 @@ pub fn apply(
                     slot.go_live(program, spec);
                 }
             }
+            Reply::default()
+        }
+        Command::SlideshowNext { source }
+        | Command::SlideshowPrevious { source }
+        | Command::SlideshowGoTo { source, .. }
+        | Command::SlideshowPlay { source }
+        | Command::SlideshowPause { source } => {
+            let id = resolve_source(project, source)?;
+            let Some(SourceKind::Slideshow { interval_ms, .. }) =
+                project.sources.get(&id).map(|s| &s.kind)
+            else {
+                return Err(CommandError::invalid(format!(
+                    "{} is not a slideshow",
+                    project.sources.get(&id).map_or("the element", |s| &s.name)
+                )));
+            };
+            let now = clock::now_ms();
+            let state = live.slideshow(id);
+            let shown = state.at(now, *interval_ms, 0).current;
+            let next = match command {
+                Command::SlideshowNext { .. } => state.jump(shown + 1, now, *interval_ms),
+                Command::SlideshowPrevious { .. } => state.jump(shown - 1, now, *interval_ms),
+                Command::SlideshowGoTo { slide, .. } => {
+                    state.jump(i64::try_from(*slide).unwrap_or(0), now, *interval_ms)
+                }
+                Command::SlideshowPlay { .. } => state.set_playing(true, now, *interval_ms),
+                _ => state.set_playing(false, now, *interval_ms),
+            };
+            live.slideshows.insert(id, next);
             Reply::default()
         }
         Command::ScreenSetLogo { screen, source } => {
@@ -837,6 +867,67 @@ mod tests {
         assert!(f.live.screen(wall).program.is_some());
         f.ok(r#"{"type":"scene.delete","scene":"A"}"#);
         assert_eq!(f.live.screen(wall).program, None);
+    }
+
+    #[test]
+    fn slideshows_advance_by_time_and_jump_on_commands() {
+        use crate::live::{SlideshowLive, slide_index};
+        // Playing from slide 0 at t=0, 5 s per slide, 1 s dissolve.
+        let s = SlideshowLive::default();
+        let p = s.at(2_000, 5_000, 1_000);
+        assert_eq!((p.current, p.previous, p.fade), (0, None, 1.0));
+        assert_eq!(p.next_change_ms, 5_000);
+        // Half way through the dissolve into slide 1.
+        let p = s.at(5_500, 5_000, 1_000);
+        assert_eq!((p.current, p.previous, p.fade), (1, Some(0), 0.5));
+        assert_eq!(p.next_change_ms, 5_500, "animating");
+        let p = s.at(12_000, 5_000, 1_000);
+        assert_eq!((p.current, p.previous), (2, None));
+        // Slide numbers wrap around the slides there are, both ways.
+        assert_eq!(slide_index(7, 3), Some(1));
+        assert_eq!(slide_index(-1, 3), Some(2));
+        assert_eq!(slide_index(4, 0), None);
+        // A jump dissolves from what was shown and restarts the interval.
+        let j = s.jump(5, 12_000, 5_000);
+        let p = j.at(12_250, 5_000, 1_000);
+        assert_eq!((p.current, p.previous, p.fade), (5, Some(2), 0.25));
+        assert_eq!(j.at(17_000, 5_000, 1_000).current, 6);
+        // Paused: stays.
+        let paused = j.set_playing(false, 13_000, 5_000);
+        assert_eq!(paused.at(60_000, 5_000, 1_000).current, 5);
+        assert_eq!(paused.at(60_000, 5_000, 1_000).next_change_ms, u64::MAX);
+        // Never faster than the minimum.
+        assert_eq!(s.at(1_000, 10, 0).current, 2);
+
+        // The commands.
+        let mut f = Fixture::new();
+        let show = f
+            .ok(r#"{"type":"source.create","name":"Announcements","kind":{"type":"slideshow","folder":"/tmp/slides","interval_ms":60000}}"#)
+            .expect("created");
+        f.ok(r#"{"type":"slideshow.next","source":"Announcements"}"#);
+        let state = f.live.slideshows.values().next().copied().expect("state");
+        assert_eq!((state.slide, state.from, state.playing), (1, Some(0), true));
+        f.ok(r#"{"type":"slideshow.pause","source":"Announcements"}"#);
+        f.ok(r#"{"type":"slideshow.previous","source":"Announcements"}"#);
+        f.ok(r#"{"type":"slideshow.previous","source":"Announcements"}"#);
+        let state = f.live.slideshow(show.parse().expect("id"));
+        assert_eq!((state.slide, state.playing), (-1, false));
+        f.ok(r#"{"type":"slideshow.go_to","source":"Announcements","slide":4}"#);
+        f.ok(r#"{"type":"slideshow.play","source":"Announcements"}"#);
+        let state = f.live.slideshow(show.parse().expect("id"));
+        assert_eq!((state.slide, state.playing, state.from), (4, true, None));
+        // Only slideshows.
+        f.ok(r#"{"type":"source.create","name":"Red","kind":{"type":"color"}}"#);
+        assert!(
+            f.run(
+                serde_json::from_str(r#"{"type":"slideshow.next","source":"Red"}"#).expect("json")
+            )
+            .is_err()
+        );
+        // Deleting the source forgets its position.
+        f.ok(r#"{"type":"source.delete","source":"Announcements"}"#);
+        f.live.retain_valid(&f.project);
+        assert!(f.live.slideshows.is_empty());
     }
 
     #[test]

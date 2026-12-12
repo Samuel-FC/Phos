@@ -95,6 +95,11 @@ pub enum RenderMessage {
     DetachOutput(OutputId),
     /// Draw this scene of this screen for the canvas editor, or stop.
     Editor(Option<(ScreenId, SceneId)>),
+    /// The images of a slideshow folder, in show order.
+    SlideFolder {
+        folder: PathBuf,
+        files: Arc<Vec<PathBuf>>,
+    },
 }
 
 /// The scene the canvas editor shows.
@@ -104,6 +109,8 @@ struct EditorState {
     /// The texture and its size, once the screen is known.
     target: Option<(TexId, [u32; 2])>,
     drawn: Option<(u64, u64)>,
+    /// When the scene changes by itself (a slideshow).
+    wake_ms: u64,
 }
 
 /// An output surface the render thread presents to.
@@ -211,6 +218,8 @@ struct ScreenState {
     /// What was drawn last: (revision, image generation), and whether a
     /// transition was still running then.
     drawn: Option<(u64, u64, bool)>,
+    /// When what was drawn changes by itself (a slideshow).
+    wake_ms: u64,
     frames: Vec<Instant>,
     stats: ScreenStats,
     gpu_done: Arc<Mutex<Option<f64>>>,
@@ -315,6 +324,9 @@ impl Loop {
             RenderMessage::DetachOutput(output) => {
                 self.outputs.remove(&output);
             }
+            RenderMessage::SlideFolder { folder, files } => {
+                self.renderer.set_slide_folder(folder, files);
+            }
             RenderMessage::Editor(wanted) => {
                 let current = self.editor.as_ref().map(|e| (e.screen, e.scene));
                 if current != wanted {
@@ -330,6 +342,7 @@ impl Loop {
                         scene,
                         target: None,
                         drawn: None,
+                        wake_ms: u64::MAX,
                     });
                 }
             }
@@ -372,6 +385,7 @@ impl Loop {
                     preview,
                     next_due: Instant::now(),
                     drawn: None,
+                    wake_ms: u64::MAX,
                     frames: Vec::new(),
                     stats: ScreenStats::default(),
                     gpu_done: Arc::default(),
@@ -411,6 +425,7 @@ impl Loop {
         let now = Instant::now();
         let now_ms = clock::now_ms();
         let invalidated = std::mem::take(&mut self.invalidated);
+        self.renderer.set_live(now_ms, &snap.live);
         let mut drew = false;
         let mut stats = Vec::new();
         let mut drawn = Vec::new();
@@ -431,7 +446,10 @@ impl Loop {
             let live = snap.live.screen(screen.id);
             let transitioning = live.transition.is_some_and(|t| t.progress(now_ms) < 1.0);
             let key = (snap.revision, generation, transitioning);
-            let up_to_date = state.drawn == Some(key) && !transitioning && !invalidated;
+            let up_to_date = state.drawn == Some(key)
+                && !transitioning
+                && !invalidated
+                && now_ms < state.wake_ms;
             if up_to_date {
                 continue;
             }
@@ -441,6 +459,7 @@ impl Loop {
             }
             let (program, preview) = (state.program, state.preview);
             let started = Instant::now();
+            self.renderer.begin_draw();
             let mut encoder = self.renderer.compositor.device().create_command_encoder(
                 &wgpu::CommandEncoderDescriptor {
                     label: Some("probs frame"),
@@ -477,6 +496,7 @@ impl Loop {
                     *gpu_done.lock().unwrap_or_else(PoisonError::into_inner) = Some(ms);
                 });
             state.drawn = Some(key);
+            state.wake_ms = self.renderer.wake_ms();
             state.stats.frame_ms = started.elapsed().as_secs_f64() * 1000.0;
             if let Some(ms) = *state
                 .gpu_done
@@ -545,10 +565,13 @@ impl Loop {
             }
         };
         let key = (snap.revision, self.generation);
-        if editor.drawn == Some(key) {
+        let now_ms = clock::now_ms();
+        if editor.drawn == Some(key) && now_ms < editor.wake_ms {
             return false;
         }
         editor.drawn = Some(key);
+        self.renderer.set_live(now_ms, &snap.live);
+        self.renderer.begin_draw();
         let scene = editor.scene;
         let mut encoder = self.renderer.compositor.device().create_command_encoder(
             &wgpu::CommandEncoderDescriptor {
@@ -558,6 +581,9 @@ impl Loop {
         self.renderer
             .render_scene(&mut encoder, target, &snap.project, screen, Some(scene));
         self.renderer.compositor.queue().submit([encoder.finish()]);
+        if let Some(editor) = self.editor.as_mut() {
+            editor.wake_ms = self.renderer.wake_ms();
+        }
         true
     }
 

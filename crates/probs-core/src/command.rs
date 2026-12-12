@@ -155,6 +155,20 @@ pub enum Command {
         #[serde(default)]
         screen: Option<Ref>,
     },
+    /// Shows the next slide of a slideshow (on every screen it is placed).
+    #[serde(rename = "slideshow.next")]
+    SlideshowNext { source: Ref },
+    #[serde(rename = "slideshow.previous")]
+    SlideshowPrevious { source: Ref },
+    /// Shows slide `slide` (counted from 0, in the slideshow's order).
+    #[serde(rename = "slideshow.go_to")]
+    SlideshowGoTo { source: Ref, slide: usize },
+    /// Moves on by itself every interval (the default).
+    #[serde(rename = "slideshow.play")]
+    SlideshowPlay { source: Ref },
+    /// Stays on the slide shown until next, previous, go to or play.
+    #[serde(rename = "slideshow.pause")]
+    SlideshowPause { source: Ref },
     /// Sends a screen to a display (or later a DeckLink port or NDI) on this
     /// Mac. Replies with the new output's id. Outputs start disengaged.
     #[serde(rename = "output.add")]
@@ -290,7 +304,12 @@ impl Command {
             | Self::TransitionAll
             | Self::ScreenClear { .. }
             | Self::ScreenPanic { .. }
-            | Self::ScreenRestore { .. } => Effect::Live,
+            | Self::ScreenRestore { .. }
+            | Self::SlideshowNext { .. }
+            | Self::SlideshowPrevious { .. }
+            | Self::SlideshowGoTo { .. }
+            | Self::SlideshowPlay { .. }
+            | Self::SlideshowPause { .. } => Effect::Live,
             Self::Undo | Self::Redo => Effect::History,
             Self::OutputAdd { .. }
             | Self::OutputRemove { .. }

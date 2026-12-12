@@ -328,3 +328,71 @@ fn shrunk_images_use_alpha_weighted_mipmaps() {
     let p = pixel(&out, 16, 8, 8);
     assert!(near(p, [255, 188, 188, 255], 3), "{p:?}");
 }
+
+#[test]
+fn slideshows_dissolve_fit_and_wake_for_the_next_slide() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    // Three slides: red and blue squares (16×16) and a wide green one.
+    let dir = std::path::PathBuf::from("/slides");
+    let files = ["1.png", "2.png", "3.png"].map(|n| dir.join(n));
+    let solid = |rgba: [u8; 4], w: usize, h: usize| rgba.repeat(w * h);
+    r.set_image(&files[0], 16, 16, &solid([255, 0, 0, 255], 16, 16));
+    r.set_image(&files[1], 16, 16, &solid([0, 0, 255, 255], 16, 16));
+    r.set_image(&files[2], 32, 8, &solid([0, 255, 0, 255], 32, 8));
+    let json = serde_json::json!({"type":"source.create","name":"Show","kind":{
+        "type":"slideshow","files":files,"interval_ms":5000,"fade_ms":1000}});
+    apply(
+        &mut project,
+        &mut live,
+        &serde_json::from_value(json).unwrap(),
+    )
+    .unwrap();
+    // On top of the red scene, over the whole canvas (64×36).
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"Show"}"#,
+    );
+    let screen = project.screens[0].clone();
+    let state = live.screen(screen.id);
+    let draw = |r: &mut Renderer, live: &LiveState, now: u64| {
+        r.set_live(now, live);
+        r.begin_draw();
+        let target = r.compositor.render_target(64, 36);
+        let mut encoder = r
+            .compositor
+            .device()
+            .create_command_encoder(&Default::default());
+        r.render_program(&mut encoder, target, &project, &screen, &state, now);
+        r.compositor.queue().submit([encoder.finish()]);
+        (r.compositor.read_rgba(target).unwrap(), r.wake_ms())
+    };
+    // Slide 1 at t=2 s, fitted (36×36 in the middle, red bars of the scene
+    // either side), and the next change is due at 5 s.
+    let (rgba, wake) = draw(&mut r, &live, 2_000);
+    assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
+    assert_eq!(wake, 5_000);
+    // Half way through the dissolve to slide 2, in linear light.
+    let (rgba, wake) = draw(&mut r, &live, 5_500);
+    let p = pixel(&rgba, 64, 32, 18);
+    assert!(near(p, [188, 0, 188, 255], 2), "dissolve {p:?}");
+    assert_eq!(wake, 5_500, "redraws every frame while dissolving");
+    // Slide 3 is wide: fitted 64×16, so the red scene shows above it.
+    let (rgba, _) = draw(&mut r, &live, 11_000);
+    assert!(near(pixel(&rgba, 64, 32, 18), [0, 255, 0, 255], 2));
+    assert!(near(pixel(&rgba, 64, 32, 4), [255, 0, 0, 255], 2));
+    // The next slide after the last is the first again.
+    let (rgba, _) = draw(&mut r, &live, 16_000);
+    assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
+    // Slides around the current one are wanted; the others are not.
+    let wanted = Renderer::wanted_images(&project, &live, &Default::default(), 2_000);
+    assert!(
+        files.iter().all(|f| wanted.contains(f)),
+        "3 slides: all near"
+    );
+    // A slide that is not loaded yet keeps the last one up.
+    r.remove_image(&files[1]);
+    let (rgba, _) = draw(&mut r, &live, 7_000);
+    assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
+}

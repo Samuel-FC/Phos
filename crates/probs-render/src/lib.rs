@@ -17,17 +17,39 @@ pub mod compositor;
 pub mod text;
 pub mod thread;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use probs_core::ids::SceneId;
-use probs_core::live::{Panic, ScreenLive};
+use probs_core::ids::{SceneId, SourceId};
+use probs_core::live::{LiveState, Panic, ScreenLive, SlideshowLive, slide_index};
 use probs_core::model::{BlendMode, Project, SceneItem, Screen, SourceKind, TransitionKind};
 use probs_core::props::{PropValue, keys};
 
 pub use compositor::{Blend, CANVAS_FORMAT, Compositor, Content, Layer, TexId, linear};
 use text::{TextAlign, TextRenderer, TextStyle};
+
+/// The files of a slideshow: its folder's listing, or its own list.
+pub fn slide_files<'a>(
+    folder: Option<&Path>,
+    files: &'a [PathBuf],
+    folders: &'a HashMap<PathBuf, Arc<Vec<PathBuf>>>,
+) -> &'a [PathBuf] {
+    match folder {
+        Some(folder) => folders.get(folder).map_or(&[], |f| f.as_slice()),
+        None => files,
+    }
+}
+
+fn blend(mode: BlendMode) -> Blend {
+    match mode {
+        BlendMode::Normal => Blend::Normal,
+        BlendMode::Add => Blend::Add,
+        BlendMode::Multiply => Blend::Multiply,
+        BlendMode::Screen => Blend::Screen,
+    }
+}
 
 /// Opaque black, the background of every canvas.
 const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -62,7 +84,21 @@ pub struct Renderer {
     /// Two scene buffers per canvas size, for transitions.
     scratch: HashMap<[u32; 2], [TexId; 2]>,
     frame: u64,
+    /// The images of each slideshow folder, in show order.
+    slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
+    /// Where the slideshows are, and the time the frame is drawn for.
+    slideshows: BTreeMap<SourceId, SlideshowLive>,
+    now_ms: u64,
+    /// The last slide each slideshow showed, kept up while the next one
+    /// still loads.
+    shown_slides: HashMap<SourceId, PathBuf>,
+    /// When what was drawn since [`Renderer::begin_draw`] changes by itself
+    /// next (a slide change or a dissolve); `u64::MAX`: never.
+    wake_ms: u64,
 }
+
+/// How many slides ahead of the current one are decoded in advance.
+const SLIDES_AHEAD: i64 = 2;
 
 impl Renderer {
     /// A renderer. System fonts start loading in the background.
@@ -83,7 +119,83 @@ impl Renderer {
             images: HashMap::new(),
             scratch: HashMap::new(),
             frame: 0,
+            slide_folders: HashMap::new(),
+            slideshows: BTreeMap::new(),
+            now_ms: 0,
+            shown_slides: HashMap::new(),
+            wake_ms: u64::MAX,
         }
+    }
+
+    /// Sets the listing of a slideshow folder.
+    pub fn set_slide_folder(&mut self, folder: PathBuf, files: Arc<Vec<PathBuf>>) {
+        self.slide_folders.insert(folder, files);
+    }
+
+    /// The time and slideshow positions the next draws are for.
+    pub fn set_live(&mut self, now_ms: u64, live: &LiveState) {
+        self.now_ms = now_ms;
+        if self.slideshows != live.slideshows {
+            self.slideshows = live.slideshows.clone();
+        }
+    }
+
+    /// Starts tracking when the next draw changes by itself.
+    pub fn begin_draw(&mut self) {
+        self.wake_ms = u64::MAX;
+    }
+
+    /// When what was drawn since [`Renderer::begin_draw`] changes by itself
+    /// (`u64::MAX`: never).
+    pub fn wake_ms(&self) -> u64 {
+        self.wake_ms
+    }
+
+    /// The image files a project needs now: its images, and for each
+    /// slideshow the slides around the one shown (the previous, for the
+    /// dissolve, and the next ones, decoded before they are due).
+    pub fn wanted_images(
+        project: &Project,
+        live: &LiveState,
+        folders: &HashMap<PathBuf, Arc<Vec<PathBuf>>>,
+        now_ms: u64,
+    ) -> BTreeSet<PathBuf> {
+        let mut wanted: BTreeSet<PathBuf> = Self::image_paths(project).into_iter().collect();
+        for source in project.sources.values() {
+            let SourceKind::Slideshow {
+                folder,
+                files,
+                interval_ms,
+                fade_ms,
+            } = &source.kind
+            else {
+                continue;
+            };
+            let files = slide_files(folder.as_deref(), files, folders);
+            let pos = live.slideshow(source.id).at(now_ms, *interval_ms, *fade_ms);
+            let around = (pos.current - 1..=pos.current + SLIDES_AHEAD).chain(pos.previous);
+            for n in around {
+                if let Some(i) = slide_index(n, files.len()) {
+                    wanted.insert(files[i].clone());
+                }
+            }
+        }
+        wanted
+    }
+
+    /// The folders of the project's slideshows.
+    pub fn slide_folders(project: &Project) -> BTreeSet<PathBuf> {
+        project
+            .sources
+            .values()
+            .filter_map(|s| match &s.kind {
+                SourceKind::Slideshow {
+                    folder: Some(folder),
+                    ..
+                } => Some(folder.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the system fonts are loaded. Returns `true` once they are, so
@@ -293,11 +405,83 @@ impl Renderer {
             .iter()
             .filter(|i| i.visible && i.opacity > 0.0)
         {
-            if let Some(layer) = self.item_layer(project, item) {
-                layers.push(layer);
+            match project.sources.get(&item.source).map(|s| &s.kind) {
+                Some(SourceKind::Slideshow { .. }) => self.slide_layers(project, item, &mut layers),
+                _ => layers.extend(self.item_layer(project, item)),
             }
         }
         layers
+    }
+
+    /// A slideshow's slide, fitted inside the layer (keeping its aspect), and
+    /// while it dissolves in, the slide before it underneath.
+    fn slide_layers(&mut self, project: &Project, item: &SceneItem, out: &mut Vec<Layer>) {
+        let Some(source) = project.sources.get(&item.source) else {
+            return;
+        };
+        let SourceKind::Slideshow {
+            folder,
+            files,
+            interval_ms,
+            fade_ms,
+        } = &source.kind
+        else {
+            return;
+        };
+        let files = slide_files(folder.as_deref(), files, &self.slide_folders).to_vec();
+        let state = self.slideshows.get(&source.id).copied().unwrap_or_default();
+        let pos = state.at(self.now_ms, *interval_ms, *fade_ms);
+        self.wake_ms = self.wake_ms.min(pos.next_change_ms);
+        let loaded = |renderer: &Self, n: Option<i64>| {
+            let path = &files[slide_index(n?, files.len())?];
+            renderer.images.contains_key(path).then(|| path.clone())
+        };
+        let current = loaded(self, Some(pos.current));
+        let previous = loaded(self, pos.previous);
+        let current = match current {
+            Some(path) => {
+                self.shown_slides.insert(source.id, path.clone());
+                Some(path)
+            }
+            // Still loading: keep the last slide up rather than going black.
+            None => self
+                .shown_slides
+                .get(&source.id)
+                .filter(|p| self.images.contains_key(*p))
+                .cloned(),
+        };
+        let fade = if previous.is_some() && previous != current {
+            pos.fade
+        } else {
+            1.0
+        };
+        if let Some(previous) = previous.filter(|_| fade < 1.0) {
+            out.extend(self.fitted_image(&previous, item, 1.0));
+        }
+        if let Some(current) = current {
+            out.extend(self.fitted_image(&current, item, fade));
+        }
+    }
+
+    /// An image fitted inside an item's rectangle, centred.
+    fn fitted_image(&self, path: &Path, item: &SceneItem, opacity: f32) -> Option<Layer> {
+        let id = *self.images.get(path)?;
+        let [w, h] = self.compositor.size(id)?;
+        let t = &item.transform;
+        let scale = (t.width / w.max(1) as f32).min(t.height / h.max(1) as f32);
+        let (lw, lh) = (w as f32 * scale, h as f32 * scale);
+        Some(Layer {
+            rect: [
+                t.x + (t.width - lw) / 2.0,
+                t.y + (t.height - lh) / 2.0,
+                lw,
+                lh,
+            ],
+            rotation: t.rotation,
+            opacity: item.opacity * opacity,
+            blend: blend(item.blend),
+            ..Layer::texture(id, [0.0; 4])
+        })
     }
 
     fn item_layer(&mut self, project: &Project, item: &SceneItem) -> Option<Layer> {
@@ -312,12 +496,7 @@ impl Renderer {
             uv: [0.0, 0.0, 1.0, 1.0],
             tint: [1.0; 4],
             opacity: item.opacity,
-            blend: match item.blend {
-                BlendMode::Normal => Blend::Normal,
-                BlendMode::Add => Blend::Add,
-                BlendMode::Multiply => Blend::Multiply,
-                BlendMode::Screen => Blend::Screen,
-            },
+            blend: blend(item.blend),
         };
         match &source.kind {
             SourceKind::Color => {

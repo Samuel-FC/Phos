@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
@@ -18,7 +19,7 @@ use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
 use probs_core::ids::OutputId;
 use probs_core::ids::{ItemId, SceneId, ScreenId, SourceId};
-use probs_core::live::Panic;
+use probs_core::live::{LiveState, Panic, slide_index};
 use probs_core::model::{
     FrameRate, Mode, ModeOverride, Project, SceneItem, Screen, Source, SourceKind, Transform,
     TransitionKind, TransitionSpec,
@@ -174,6 +175,8 @@ pub(crate) struct Workspace {
     /// The editor's canvas as the render thread draws it: screen, scene,
     /// texture.
     pub(crate) editor_canvas: Option<(ScreenId, SceneId, egui::TextureId)>,
+    /// The images of each slideshow folder, in show order.
+    pub(crate) slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
 }
 
 impl Workspace {
@@ -195,6 +198,7 @@ impl Workspace {
             displays: Vec::new(),
             canvas_editor: None,
             editor_canvas: None,
+            slide_folders: HashMap::new(),
         }
     }
 
@@ -206,6 +210,15 @@ impl Workspace {
     fn open_editor(&mut self, screen: ScreenId, scene: SceneId) {
         self.editing.insert(screen, scene);
         self.canvas_editor = Some(CanvasEditor::new(screen, scene));
+    }
+
+    /// Selects an element and closes the canvas editor, for the UI snapshot
+    /// test.
+    #[cfg(test)]
+    pub(crate) fn select_source_for_test(&mut self, source: SourceId) {
+        self.canvas_editor = None;
+        self.selected_item = None;
+        self.selected_source = Some(source);
     }
 
     /// Opens the canvas editor with safe areas and a selected layer, for the
@@ -909,7 +922,7 @@ impl Workspace {
         egui::ScrollArea::vertical().show(ui, |ui| {
             let project = &snap.project;
             if let Some((_, _, item)) = self.selected_item.and_then(|id| project.item(id)) {
-                self.item_inspector(ui, project, item);
+                self.item_inspector(ui, project, &snap.live, item);
             } else if let Some(source) =
                 self.selected_source.and_then(|id| project.sources.get(&id))
             {
@@ -921,6 +934,7 @@ impl Workspace {
                 );
                 ui.add_space(8.0);
                 self.media_file(ui, source);
+                self.slideshow(ui, &snap.live, source);
                 self.source_defaults(ui, source.id, &source.props);
             } else {
                 ui.label(RichText::new(t("inspector-empty")).color(palette::TEXT_DIM));
@@ -928,7 +942,13 @@ impl Workspace {
         });
     }
 
-    fn item_inspector(&mut self, ui: &mut egui::Ui, project: &Project, item: &SceneItem) {
+    fn item_inspector(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        live: &LiveState,
+        item: &SceneItem,
+    ) {
         let Some(source) = project.sources.get(&item.source) else {
             return;
         };
@@ -1038,7 +1058,178 @@ impl Workspace {
         ui.add_space(10.0);
         section(ui, t("global-defaults"));
         self.media_file(ui, source);
+        self.slideshow(ui, live, source);
         self.source_defaults(ui, source.id, &source.props);
+    }
+
+    /// A slideshow's slides, where it is, and its controls: previous, play or
+    /// pause, next, the time per slide and the dissolve; a click on a slide
+    /// shows it.
+    fn slideshow(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
+        let SourceKind::Slideshow {
+            folder,
+            files,
+            interval_ms,
+            fade_ms,
+        } = &source.kind
+        else {
+            return;
+        };
+        let slides =
+            probs_render::slide_files(folder.as_deref(), files, &self.slide_folders).to_vec();
+        let id = Ref::from(source.id);
+        ui.horizontal(|ui| {
+            let (label, shown) = match folder {
+                Some(folder) => (
+                    t("slideshow-folder"),
+                    folder.file_name().map_or_else(
+                        || folder.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    ),
+                ),
+                None => (
+                    t("slideshow-images"),
+                    tf("slideshow-count", &[("count", &files.len())]),
+                ),
+            };
+            ui.label(RichText::new(label).color(palette::TEXT_DIM));
+            let response = ui.label(shown);
+            if let Some(folder) = folder {
+                response.on_hover_text(folder.display().to_string());
+            }
+            if ui.small_button(t("change-file")).clicked() {
+                let picked = if folder.is_some() {
+                    rfd::FileDialog::new()
+                        .pick_folder()
+                        .map(|f| (Some(f), Vec::new()))
+                } else {
+                    pick_images().map(|files| (None, files))
+                };
+                if let Some((folder, files)) = picked {
+                    self.run(Command::SourceUpdate {
+                        source: id.clone(),
+                        name: None,
+                        kind: Some(SourceKind::Slideshow {
+                            folder,
+                            files,
+                            interval_ms: *interval_ms,
+                            fade_ms: *fade_ms,
+                        }),
+                    });
+                }
+            }
+        });
+        if let Some(warning) = slideshow_warning(folder.as_deref(), &slides) {
+            ui.label(RichText::new(warning).small().color(palette::WARN));
+        }
+
+        let now = probs_core::clock::now_ms();
+        let state = live.slideshow(source.id);
+        let pos = state.at(now, *interval_ms, *fade_ms);
+        let current = slide_index(pos.current, slides.len());
+        if pos.next_change_ms != u64::MAX {
+            let wait = pos.next_change_ms.saturating_sub(now).clamp(16, 60_000);
+            ui.ctx().request_repaint_after(Duration::from_millis(wait));
+        }
+        if let Some(i) = current {
+            let name = slides[i]
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.label(tf(
+                "slideshow-slide",
+                &[("n", &(i + 1)), ("count", &slides.len()), ("name", &name)],
+            ));
+            if let Some(warning) = self.media_status.get(&slides[i]).and_then(status_warning) {
+                ui.label(RichText::new(warning).small().color(palette::WARN));
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!slides.is_empty(), |ui| {
+                if ui.button(t("slideshow-previous")).clicked() {
+                    self.run(Command::SlideshowPrevious { source: id.clone() });
+                }
+                let (label, command) = if state.playing {
+                    (
+                        t("slideshow-pause"),
+                        Command::SlideshowPause { source: id.clone() },
+                    )
+                } else {
+                    (
+                        t("slideshow-play"),
+                        Command::SlideshowPlay { source: id.clone() },
+                    )
+                };
+                if ui.button(label).clicked() {
+                    self.run(command);
+                }
+                if ui.button(t("slideshow-next")).clicked() {
+                    self.run(Command::SlideshowNext { source: id.clone() });
+                }
+            });
+        });
+        let mut interval = f64::from(*interval_ms) / 1000.0;
+        let mut fade = f64::from(*fade_ms) / 1000.0;
+        let mut changed = false;
+        egui::Grid::new(("slideshow-timing", source.id))
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label(RichText::new(t("slideshow-interval")).color(palette::TEXT_DIM));
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut interval)
+                            .range(0.5..=3600.0)
+                            .speed(0.1)
+                            .suffix(format!(" {}", t("seconds-unit"))),
+                    )
+                    .changed();
+                ui.end_row();
+                ui.label(RichText::new(t("slideshow-fade")).color(palette::TEXT_DIM));
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut fade)
+                            .range(0.0..=10.0)
+                            .speed(0.05)
+                            .suffix(format!(" {}", t("seconds-unit"))),
+                    )
+                    .on_hover_text(t("slideshow-fade-hint"))
+                    .changed();
+                ui.end_row();
+            });
+        if changed {
+            self.run(Command::SourceUpdate {
+                source: id.clone(),
+                name: None,
+                kind: Some(SourceKind::Slideshow {
+                    folder: folder.clone(),
+                    files: files.clone(),
+                    interval_ms: (interval * 1000.0).round() as u32,
+                    fade_ms: (fade * 1000.0).round() as u32,
+                }),
+            });
+        }
+        if !slides.is_empty() {
+            egui::CollapsingHeader::new(tf("slideshow-slides", &[("count", &slides.len())]))
+                .id_salt(("slides", source.id))
+                .show(ui, |ui| {
+                    for (i, path) in slides.iter().enumerate() {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if ui
+                            .selectable_label(current == Some(i), format!("{}. {name}", i + 1))
+                            .clicked()
+                        {
+                            self.run(Command::SlideshowGoTo {
+                                source: id.clone(),
+                                slide: i,
+                            });
+                        }
+                    }
+                });
+        }
+        ui.add_space(6.0);
     }
 
     /// The canvas editor in place of the columns: a header, the scene's
@@ -1369,6 +1560,22 @@ impl Workspace {
                         }
                     }
                     ui.separator();
+                    if ui.button(t("kind-slideshow-folder")).clicked() {
+                        ui.close();
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            let name = folder.file_name().map_or_else(
+                                || t("kind-slideshow").to_owned(),
+                                |n| n.to_string_lossy().into_owned(),
+                            );
+                            self.create_source(&name, new_slideshow(Some(folder), Vec::new()));
+                        }
+                    }
+                    if ui.button(t("kind-slideshow-images")).clicked() {
+                        ui.close();
+                        if let Some(files) = pick_images() {
+                            self.create_source(t("kind-slideshow"), new_slideshow(None, files));
+                        }
+                    }
                     for (label, video) in [(t("kind-image"), false), (t("kind-video"), true)] {
                         if ui.button(format!("{label}…")).clicked() {
                             ui.close();
@@ -1418,6 +1625,16 @@ impl Workspace {
                                                 .get(path)
                                                 .filter(|s| **s != MediaStatus::Loading)
                                                 .and_then(status_warning),
+                                            SourceKind::Slideshow { folder, files, .. } => {
+                                                slideshow_warning(
+                                                    folder.as_deref(),
+                                                    probs_render::slide_files(
+                                                        folder.as_deref(),
+                                                        files,
+                                                        &self.slide_folders,
+                                                    ),
+                                                )
+                                            }
                                             _ => None,
                                         };
                                         match warning {
@@ -1967,6 +2184,35 @@ fn outputs_editor(
             }
         }
     });
+}
+
+/// A slideshow that changes slides every 5 s with a 1 s dissolve.
+fn new_slideshow(folder: Option<PathBuf>, files: Vec<PathBuf>) -> SourceKind {
+    SourceKind::Slideshow {
+        folder,
+        files,
+        interval_ms: 5000,
+        fade_ms: 1000,
+    }
+}
+
+fn pick_images() -> Option<Vec<PathBuf>> {
+    rfd::FileDialog::new()
+        .add_filter(t("kind-image"), &probs_media::slides::IMAGE_EXTENSIONS)
+        .pick_files()
+        .filter(|files| !files.is_empty())
+}
+
+/// What to tell the operator about a slideshow, if anything: its folder is
+/// missing, or it has no images.
+fn slideshow_warning(folder: Option<&std::path::Path>, slides: &[PathBuf]) -> Option<String> {
+    if !slides.is_empty() {
+        return None;
+    }
+    Some(match folder {
+        Some(folder) if !folder.is_dir() => t("slideshow-folder-missing").to_owned(),
+        _ => t("slideshow-empty").to_owned(),
+    })
 }
 
 /// What to tell the operator about an image file, if anything.

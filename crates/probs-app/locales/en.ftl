@@ -255,3 +255,22 @@ edit-canvas-safe-areas = Safe areas
 edit-canvas-safe-areas-hint = Show the action-safe (93 %) and title-safe (90 %) areas and the centre.
 edit-canvas-help = Drag to move · handles resize (⇧ keeps proportions) · top handle rotates (⇧ 15° steps) · arrows nudge (⇧ 10 px) · Esc closes
 done = Done
+
+## Slideshows (M2-12)
+kind-slideshow = Slideshow
+kind-slideshow-folder = Slideshow from Folder…
+kind-slideshow-images = Slideshow from Images…
+slideshow-folder = Folder
+slideshow-images = Images
+slideshow-count = { $count } images
+slideshow-slide = Slide { $n } of { $count }: { $name }
+slideshow-previous = Previous
+slideshow-next = Next
+slideshow-play = Play
+slideshow-pause = Pause
+slideshow-interval = Each slide
+slideshow-fade = Dissolve
+slideshow-fade-hint = How long one slide takes to dissolve into the next (0 cuts).
+slideshow-slides = Slides ({ $count })
+slideshow-folder-missing = Folder not found
+slideshow-empty = No images yet

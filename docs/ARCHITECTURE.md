@@ -146,6 +146,7 @@ Live state is autosaved every few seconds for crash recovery.
   - `source.create`, `source.update`
   - `lyrics.show_slide`, `lyrics.next`, `lyrics.prev`, `lyrics.clear`
   - `bible.show`, `timer.start`, `timer.reset`, `message.show`, `output.engage`
+  - `slideshow.next`, `slideshow.previous`, `slideshow.go_to`, `slideshow.play`, `slideshow.pause`
   - `project.save`, `undo`, `redo`
 - **Engine actor** (its own thread):
   1. Receive `(Command, Origin)` from a crossbeam channel.
@@ -201,6 +202,11 @@ Audio RT thread: sources → per-screen bus → CoreAudio device / DeckLink & ND
 - **Video:** AVAssetReader with hardware decode; loop and in/out points; audio track → audio graph. One decoder per *source*, shared by every placement.
 - **As built (M2-05):** `probs_media::ImageLoader` (decoder behind the `ImageDecoder` trait; `probs_platform_macos::image::ImageIo` applies EXIF orientation and converts to sRGB, up to 8192 px). Before decoding a file changed in the last 5 s, it checks that the file ends where its format says (PNG IEND, JPEG EOI, GIF trailer, ISO-BMFF box sizes), because ImageIO draws truncated files without complaint. Watcher read events are ignored (inotify reports them). An atomic replace shows in about 75 ms.
 - **Slideshow:** an explicit list *or* a watched folder (new files appear automatically), with interval and transition. `next` and `prev` commands are available.
+- **As built (M2-12):**
+  - `SourceKind::Slideshow {folder?, files, interval_ms, fade_ms}`.
+  - The position is live state, anchored in time: `LiveState.slideshows[source] = {slide, since_ms, playing, from}`. The slide shown is computed from `clock::now_ms()` (`SlideshowLive::at`), so auto-advance needs no timer, and every screen showing the slideshow shows the same slide. Slide numbers wrap modulo the slides that exist, which only the media side knows.
+  - `probs_media::SlideFolders` lists each folder (images only, natural name order, hidden and `~` files skipped), watches it, and lists it again 150 ms after changes, plus every 3 s. A new file showed up in about 190 ms.
+  - The app's media follower decodes only the slides around the current one (previous, current, two ahead) and looks again every 500 ms. The renderer fits each slide inside the layer, dissolves the previous slide out (previous at full opacity, the new slide fading in on top: exact for opaque slides), keeps the last slide up while the next one loads, and tells the render thread when to wake (`Renderer::wake_ms`), so a still slideshow costs nothing between slides.
 - **Camera/capture:** AVCaptureSession. **DeckLink in:** SDK capture callbacks. **NDI in:** recv thread. **Screen capture:** ScreenCaptureKit `SCStream`, which needs the Screen Recording permission.
 
 ## 8. Outputs (`OutputSink` trait)

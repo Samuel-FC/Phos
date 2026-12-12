@@ -447,9 +447,19 @@ pub enum SourceKind {
         #[serde(default)]
         looping: bool,
     },
+    /// Images one after the other: every image of `folder` in name order
+    /// (files added or removed there join or leave the show by themselves),
+    /// or the `files` listed when there is no folder.
     Slideshow {
-        folder: PathBuf,
+        #[serde(default)]
+        folder: Option<PathBuf>,
+        #[serde(default)]
+        files: Vec<PathBuf>,
+        /// How long each slide stays.
         interval_ms: u32,
+        /// The dissolve into the next slide (0: cut).
+        #[serde(default = "default_slide_fade")]
+        fade_ms: u32,
     },
     Text,
     Timer {
@@ -473,6 +483,10 @@ pub enum SourceKind {
     ScreenCapture {
         display_uuid: String,
     },
+}
+
+fn default_slide_fade() -> u32 {
+    1000
 }
 
 impl SourceKind {

@@ -796,6 +796,23 @@ mod tests {
             w.edit_for_test(side.id, welcome, logo_item);
         }
         show(&mut workspace, &mut new_updates(), "canvas-editor");
+
+        // A slideshow of two images, selected: its inspector.
+        let command: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"source.create","name":"Announcements","kind":{"type":"slideshow",
+            "files":[logo, missing],"interval_ms":8000,"fade_ms":1000}}))
+        .unwrap();
+        let show_id = h
+            .execute(command, probs_core::Origin::Ui)
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(show_id);
+        }
+        show(&mut workspace, &mut new_updates(), "slideshow");
         drop(render);
 
         let mut about = ui::UiState {

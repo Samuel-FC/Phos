@@ -369,6 +369,7 @@ impl App {
                 .clone();
             if let Some(media) = &w.media {
                 workspace.media_status = media.statuses();
+                workspace.slide_folders = media.slide_folders();
             }
             workspace.displays = w
                 .outputs
