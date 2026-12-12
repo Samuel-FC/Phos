@@ -218,7 +218,7 @@ pub fn apply(
                 let slot = live.screens.entry(id).or_default();
                 match project.mode_of(s) {
                     Mode::Studio => slot.preview = Some(scene),
-                    Mode::Direct => slot.program = Some(scene),
+                    Mode::Direct => slot.go_live(Some(scene), project.transition_of(s)),
                 }
             }
             Reply::default()
@@ -235,17 +235,60 @@ pub fn apply(
                 let slot = live.screens.entry(id).or_default();
                 let next = scene.or(slot.preview);
                 if let Some(next) = next.filter(|n| !s.excludes(*n)) {
-                    slot.program = Some(next);
+                    slot.go_live(Some(next), project.transition_of(s));
                 }
             }
             Reply::default()
         }
         Command::TransitionAll => {
-            for slot in live.screens.values_mut() {
+            for (id, slot) in &mut live.screens {
+                let Some(screen) = project.screen(*id) else {
+                    continue;
+                };
                 if slot.preview.is_some() {
-                    slot.program = slot.preview;
+                    slot.go_live(slot.preview, project.transition_of(screen));
                 }
             }
+            Reply::default()
+        }
+        Command::ScreenPanic { screen, to } => {
+            let ids = match screen {
+                Some(r) => vec![resolve_screen(project, r)?],
+                None => project.screens.iter().map(|s| s.id).collect(),
+            };
+            for id in ids {
+                let slot = live.screens.entry(id).or_default();
+                slot.panic = Some(*to);
+                slot.transition = None;
+            }
+            Reply::default()
+        }
+        Command::ScreenRestore { screen } => {
+            let ids = match screen {
+                Some(r) => vec![resolve_screen(project, r)?],
+                None => project.screens.iter().map(|s| s.id).collect(),
+            };
+            for id in ids {
+                let Some(s) = project.screen(id) else {
+                    continue;
+                };
+                let spec = project.transition_of(s);
+                let slot = live.screens.entry(id).or_default();
+                if slot.panic.is_some() {
+                    let program = slot.program;
+                    slot.program = None;
+                    slot.go_live(program, spec);
+                }
+            }
+            Reply::default()
+        }
+        Command::ScreenSetLogo { screen, source } => {
+            let id = resolve_screen(project, screen)?;
+            let source = source
+                .as_ref()
+                .map(|r| resolve_source(project, r))
+                .transpose()?;
+            screen_mut(project, id)?.logo = source;
             Reply::default()
         }
         Command::ScreenClear { screen } => {
@@ -786,5 +829,49 @@ mod tests {
         assert!(f.live.screen(wall).program.is_some());
         f.ok(r#"{"type":"scene.delete","scene":"A"}"#);
         assert_eq!(f.live.screen(wall).program, None);
+    }
+
+    #[test]
+    fn takes_start_transitions_and_panic_cuts_to_black_until_restored() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"A"}"#);
+        f.ok(r#"{"type":"scene.create","name":"B"}"#);
+        f.ok(r##"{"type":"project.update","transition":{"kind":"dip","duration_ms":800,"color":"#102030"}}"##);
+        f.ok(r#"{"type":"scene.take","scene":"A"}"#);
+        f.ok(r#"{"type":"scene.take","scene":"B"}"#);
+        let wall = f.project.screens[0].id;
+        let [a, b] = [0, 1].map(|i| f.project.scenes[i].id);
+        let live = f.live.screen(wall);
+        assert_eq!(live.program, Some(b));
+        let transition = live.transition.expect("a transition runs");
+        assert_eq!(transition.from, Some(a));
+        assert_eq!(transition.spec.kind, crate::model::TransitionKind::Dip);
+        assert_eq!(transition.spec.color, Rgba::rgb(0x10, 0x20, 0x30));
+        assert_eq!(transition.progress(transition.started_ms + 400), 0.5);
+        assert_eq!(transition.progress(transition.started_ms + 5000), 1.0);
+
+        f.ok(r#"{"type":"screen.panic","to":"black"}"#);
+        let live = f.live.screen(wall);
+        assert_eq!(live.panic, Some(crate::live::Panic::Black));
+        assert_eq!(live.program, Some(b), "program is kept");
+        f.ok(r#"{"type":"screen.restore","screen":"Wall"}"#);
+        let live = f.live.screen(wall);
+        assert_eq!(live.panic, None);
+        assert_eq!(live.program, Some(b));
+        assert_eq!(
+            live.transition.map(|t| t.from),
+            Some(None),
+            "fades in from black"
+        );
+
+        f.ok(
+            r#"{"type":"source.create","name":"Logo","kind":{"type":"image","path":"/logo.png"}}"#,
+        );
+        f.ok(r#"{"type":"screen.set_logo","screen":"Wall","source":"Logo"}"#);
+        assert!(f.project.screens[0].logo.is_some());
+        f.ok(r#"{"type":"screen.panic","screen":"Wall","to":"logo"}"#);
+        f.ok(r#"{"type":"scene.take","scene":"A"}"#);
+        assert_eq!(f.live.screen(wall).panic, None, "a take ends the panic");
     }
 }

@@ -103,6 +103,13 @@ impl Project {
     }
 
     /// The mode a screen runs in: its override, else the project's.
+    /// The transition a screen uses: its own, else the project's.
+    pub fn transition_of(&self, screen: &Screen) -> TransitionSpec {
+        screen
+            .transition
+            .unwrap_or(self.settings.default_transition)
+    }
+
     pub fn mode_of(&self, screen: &Screen) -> Mode {
         match screen.mode {
             ModeOverride::Inherit => self.settings.mode,
@@ -201,12 +208,21 @@ pub enum TransitionKind {
     Cut,
     #[default]
     Fade,
+    /// Fade to a colour, then from it to the new scene.
+    Dip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TransitionSpec {
     pub kind: TransitionKind,
     pub duration_ms: u32,
+    /// The colour of a dip.
+    #[serde(default = "black")]
+    pub color: Rgba,
+}
+
+fn black() -> Rgba {
+    Rgba::BLACK
 }
 
 impl Default for TransitionSpec {
@@ -214,6 +230,7 @@ impl Default for TransitionSpec {
         Self {
             kind: TransitionKind::Fade,
             duration_ms: 500,
+            color: Rgba::BLACK,
         }
     }
 }
@@ -241,6 +258,9 @@ pub struct Screen {
     pub transition: Option<TransitionSpec>,
     /// This screen's instance of every scene.
     pub instances: BTreeMap<SceneId, SceneInstance>,
+    /// The image element "Clear to logo" shows on this screen.
+    #[serde(default)]
+    pub logo: Option<SourceId>,
 }
 
 impl Screen {
@@ -254,6 +274,7 @@ impl Screen {
             linked: true,
             transition: None,
             instances: BTreeMap::new(),
+            logo: None,
         }
     }
 

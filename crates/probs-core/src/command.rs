@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::ItemId;
+use crate::live::Panic;
 use crate::model::{
     BlendMode, FrameRate, Mode, ModeOverride, SourceKind, Transform, TransitionSpec,
 };
@@ -138,6 +139,28 @@ pub enum Command {
         #[serde(default)]
         screen: Option<Ref>,
     },
+    /// Panic button: cut a screen (or every screen) to black or its logo at
+    /// once. Program and preview are kept; taking a scene or
+    /// `screen.restore` ends it.
+    #[serde(rename = "screen.panic")]
+    ScreenPanic {
+        #[serde(default)]
+        screen: Option<Ref>,
+        to: Panic,
+    },
+    /// Ends a panic and fades back to the program.
+    #[serde(rename = "screen.restore")]
+    ScreenRestore {
+        #[serde(default)]
+        screen: Option<Ref>,
+    },
+    /// The image element "Clear to logo" shows on a screen (`null`: none).
+    #[serde(rename = "screen.set_logo")]
+    ScreenSetLogo {
+        screen: Ref,
+        #[serde(default)]
+        source: Option<Ref>,
+    },
 
     // ── Sources ────────────────────────────────────────────────────────
     #[serde(rename = "source.create")]
@@ -239,7 +262,9 @@ impl Command {
             Self::SceneCue { .. }
             | Self::SceneTake { .. }
             | Self::TransitionAll
-            | Self::ScreenClear { .. } => Effect::Live,
+            | Self::ScreenClear { .. }
+            | Self::ScreenPanic { .. }
+            | Self::ScreenRestore { .. } => Effect::Live,
             Self::Undo | Self::Redo => Effect::History,
             _ => Effect::Document,
         }

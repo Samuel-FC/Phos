@@ -86,6 +86,11 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-12 | Signing keys: who creates the certificate and the update key, and how do the passwords stay out of the chat? | **A setup task:** `cargo xtask setup-signing` generates both with random passwords, uploads the four GitHub secrets without printing them, commits only the public key, and leaves a backup folder that Samuel moves into the password manager (ADR-015). |
 | 2026-12-12 | Who merges the release PRs (`dev` → `test`, `test` → `main`) during M0? | **Claude**, once CI is green: the two rc releases and v0.1.0 for the M0 exit test. Samuel does the checks that need a person (clean user account, Open Anyway, permissions). |
 | 2026-12-12 | Does the M0-03 menu bar work? | **Yes.** Samuel checked the ProBS, Window and Help menus, both dialogs, the GitHub link and ⌘Q in the running app. |
+| 2026-12-12 | Who merges the release PRs during M1 and M2? | **Claude**, once CI is green (asked again per milestone). |
+| 2026-12-12 | A Direct screen in a linked group: switch on the click, or wait for Transition All? | **Switch on the click.** Studio screens in the group cue to Preview; Direct screens go live at once. |
+| 2026-12-12 | Several outputs per screen? | **Yes** (ADR-011): a screen can drive several displays, DeckLink ports and NDI senders, each engaged separately. |
+| 2026-12-12 | Frame rates of the real screens? | **Mixed / not sure yet.** New screens default to 50 fps; every screen sets its own. |
+| 2026-12-12 | The panic logo: one for the project or one per screen? | **One per screen** (e.g. a wide logo for the LED wall). Each screen picks an image element as its logo; "Clear to logo" shows it fitted and centred on black. |
 
 ## 3. Derived functional rules
 
@@ -116,12 +121,12 @@ This file records what the product owner (Samuel) asked for and every answer giv
 
 ## 4. Still to collect from Samuel
 
-- [ ] The real resolution and refresh rate of each screen: LED wall, side screens, stage, livestream. Is it 50 Hz or 59.94/60 Hz?
+- [ ] The real resolution and refresh rate of each screen: LED wall, side screens, stage, livestream. (2026-12-12: mixed / not sure yet; new screens default to 50 fps and each screen is set individually.)
 - [ ] The exact DeckLink model and connectors in use ("8K Duo" could be the DeckLink 8K Pro or the Duo 2). Is it in a Thunderbolt enclosure?
 - [ ] Which licensed Bible translations the church holds (NBV21? HSV? BGT?), and in what file format.
 - [ ] The ProPresenter version and library location, for the importer.
 - [ ] The current livestream chain (ATEM? a separate encoder PC?), to confirm the DeckLink/NDI output setup.
-- [ ] Whether direct-mode screens in a linked group take scenes live immediately (current assumption) or wait for Transition All.
-- [ ] Confirm **several outputs per screen** (ADR-011, introduced in the Settings mockup), e.g. two projectors showing the same image, or the livestream on DeckLink and NDI at once.
+- [x] Direct-mode screens in a linked group take scenes live immediately (decided 2026-12-12, see Later decisions).
+- [x] **Several outputs per screen** confirmed (2026-12-12, ADR-011).
 - [ ] Review the mockup canvas and give feedback (it goes in the `UI.md` feedback log).
 - [x] UI font: decided 2026-12-12, ship Inter and JetBrains Mono (see Later decisions in §2).
