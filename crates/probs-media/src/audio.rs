@@ -545,15 +545,22 @@ mod tests {
         }
     }
 
-    /// Pulls 10 ms like a device would, for `ms`, and returns where the last
-    /// buffer was (ms) and its right/left ratio.
+    /// Pulls sound like a device would for `ms` (as much as the time that
+    /// really passed, even when a slow machine oversleeps), and returns
+    /// where the last buffer was (ms) and its right/left ratio.
     fn listen(bus: &Bus, ms: u64) -> Option<(f32, f32)> {
-        let mut out = vec![0.0f32; 480 * CHANNELS];
+        let mut out = vec![0.0f32; SAMPLE_RATE as usize * CHANNELS];
         let mut last = None;
-        for _ in 0..ms / 10 {
+        let start = Instant::now();
+        let mut pulled = Instant::now();
+        while start.elapsed() < Duration::from_millis(ms) {
             std::thread::sleep(Duration::from_millis(10));
-            bus.fill(&mut out, CHANNELS);
-            last = (out[0] != 0.0).then(|| (out[0] * 10_000.0, out[1] / out[0]));
+            let frames = ((pulled.elapsed().as_micros() * 48 / 1000) as usize)
+                .clamp(1, SAMPLE_RATE as usize);
+            pulled = Instant::now();
+            let buffer = &mut out[..frames * CHANNELS];
+            bus.fill(buffer, CHANNELS);
+            last = (buffer[0] != 0.0).then(|| (buffer[0] * 10_000.0, buffer[1] / buffer[0]));
         }
         last
     }
@@ -591,7 +598,7 @@ mod tests {
 
         // Gain halves it.
         bus.set_gain(0.5);
-        let (at, _) = listen(&bus, 50).expect("sound");
+        let (at, _) = listen(&bus, 200).expect("sound");
         assert!((at * 2.0).abs_diff_f(head()) < 250.0, "half: {at}");
         bus.set_gain(1.0);
 
