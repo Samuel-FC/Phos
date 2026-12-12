@@ -428,11 +428,17 @@ impl Workspace {
     }
 
     /// Arrow keys, space and page keys step through the slides anywhere in
-    /// the workspace (not while typing or in the canvas editor).
+    /// the workspace: not while typing, in the canvas editor, or while a
+    /// widget has keyboard focus (from Tab), where they press it or move
+    /// focus. Esc clears the focus.
     pub(super) fn lyrics_keys(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         use egui::Key;
         let lyrics = &snap.live.lyrics;
-        if self.canvas_editor.is_some() || (lyrics.selected.is_none() && lyrics.shown.is_none()) {
+        let focused = ctx.memory(|m| m.focused().is_some());
+        if focused
+            || self.canvas_editor.is_some()
+            || (lyrics.selected.is_none() && lyrics.shown.is_none())
+        {
             return;
         }
         let (next, previous) = ctx.input(|i| {
@@ -961,5 +967,39 @@ mod tests {
         edited.title = " ".into();
         assert!(edited.song().is_err());
         assert_eq!(file_safe("A/B: C"), "A-B- C");
+    }
+
+    #[test]
+    fn importing_a_song_twice_adds_it_once() {
+        let library = Arc::new(Library::in_memory().unwrap());
+        let engine = probs_core::Engine::start(
+            probs_core::model::Project::default(),
+            None,
+            probs_core::EngineConfig {
+                library: Some(library.clone()),
+                ..probs_core::EngineConfig::default()
+            },
+        );
+        let dir = std::env::temp_dir().join(format!("probs-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Song.txt");
+        std::fs::write(&file, "[Verse 1]\nOne line\n\n[Chorus]\nAnother line").unwrap();
+        let broken = dir.join("Empty.txt");
+        std::fs::write(&broken, "").unwrap();
+        let h = engine.handle();
+        assert!(matches!(
+            import_one(&h, &library, &file),
+            ImportEvent::Added
+        ));
+        assert!(matches!(
+            import_one(&h, &library, &file),
+            ImportEvent::Skipped
+        ));
+        assert!(matches!(
+            import_one(&h, &library, &broken),
+            ImportEvent::Failed(..)
+        ));
+        assert_eq!(library.count().unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
