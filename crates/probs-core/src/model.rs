@@ -103,6 +103,13 @@ impl Project {
     }
 
     /// The mode a screen runs in: its override, else the project's.
+    /// The transition a screen uses: its own, else the project's.
+    pub fn transition_of(&self, screen: &Screen) -> TransitionSpec {
+        screen
+            .transition
+            .unwrap_or(self.settings.default_transition)
+    }
+
     pub fn mode_of(&self, screen: &Screen) -> Mode {
         match screen.mode {
             ModeOverride::Inherit => self.settings.mode,
@@ -201,12 +208,21 @@ pub enum TransitionKind {
     Cut,
     #[default]
     Fade,
+    /// Fade to a colour, then from it to the new scene.
+    Dip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TransitionSpec {
     pub kind: TransitionKind,
     pub duration_ms: u32,
+    /// The colour of a dip.
+    #[serde(default = "black")]
+    pub color: Rgba,
+}
+
+fn black() -> Rgba {
+    Rgba::BLACK
 }
 
 impl Default for TransitionSpec {
@@ -214,6 +230,7 @@ impl Default for TransitionSpec {
         Self {
             kind: TransitionKind::Fade,
             duration_ms: 500,
+            color: Rgba::BLACK,
         }
     }
 }
@@ -241,6 +258,33 @@ pub struct Screen {
     pub transition: Option<TransitionSpec>,
     /// This screen's instance of every scene.
     pub instances: BTreeMap<SceneId, SceneInstance>,
+    /// The image element "Clear to logo" shows on this screen.
+    #[serde(default)]
+    pub logo: Option<SourceId>,
+    /// The screen's audio bus: the sound of its videos and audio elements.
+    #[serde(default)]
+    pub audio: ScreenAudio,
+}
+
+/// A screen's audio bus (ARCHITECTURE §9): what its audio outputs play.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScreenAudio {
+    /// Gain in dB (0: as recorded).
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+impl ScreenAudio {
+    /// The linear gain to multiply samples by (0 when muted).
+    pub fn linear(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            10f32.powf(self.gain_db.clamp(-96.0, 24.0) / 20.0)
+        }
+    }
 }
 
 impl Screen {
@@ -254,6 +298,8 @@ impl Screen {
             linked: true,
             transition: None,
             instances: BTreeMap::new(),
+            logo: None,
+            audio: ScreenAudio::default(),
         }
     }
 
@@ -426,9 +472,26 @@ pub enum SourceKind {
         #[serde(default)]
         looping: bool,
     },
+    /// Sound only (background music, a jingle): plays on the screen's audio
+    /// outputs while its scene is on air there.
+    Audio {
+        path: PathBuf,
+        #[serde(default = "default_true")]
+        looping: bool,
+    },
+    /// Images one after the other: every image of `folder` in name order
+    /// (files added or removed there join or leave the show by themselves),
+    /// or the `files` listed when there is no folder.
     Slideshow {
-        folder: PathBuf,
+        #[serde(default)]
+        folder: Option<PathBuf>,
+        #[serde(default)]
+        files: Vec<PathBuf>,
+        /// How long each slide stays.
         interval_ms: u32,
+        /// The dissolve into the next slide (0: cut).
+        #[serde(default = "default_slide_fade")]
+        fade_ms: u32,
     },
     Text,
     Timer {
@@ -454,6 +517,14 @@ pub enum SourceKind {
     },
 }
 
+fn default_slide_fade() -> u32 {
+    1000
+}
+
+fn default_true() -> bool {
+    true
+}
+
 impl SourceKind {
     /// A short label for the element library.
     pub fn label(&self) -> &'static str {
@@ -461,6 +532,7 @@ impl SourceKind {
             Self::Color => "Colour",
             Self::Image { .. } => "Image",
             Self::Video { .. } => "Video",
+            Self::Audio { .. } => "Audio",
             Self::Slideshow { .. } => "Slideshow",
             Self::Text => "Text",
             Self::Timer { .. } => "Timer",

@@ -3,25 +3,26 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
-- **Phase:** M0 is done (v0.1.0 released 2026-12-12). **M1 (Core model & UI shell) is in progress** (session 4). Samuel allowed Claude to do all of M1, including merging the dev→test and test→main PRs.
-- **M1 status (session 4):** M1-01 to M1-12 are implemented on `dev`. `probs-core` has the model, commands, engine actor (snapshot, events, undo/redo, `.probs` files, autosave recovery) and property inheritance; `probs-api` serves `/api/v1/state`, `/command`, `/ws` on port 7070; the app shows the operator workspace (UI.md "Implemented (M1)"). **M1-13 i18n:** all UI text goes through `locales/en.ftl` (`i18n::t`/`tf`), except legal text kept verbatim (licence names, trademark notices) and the "ProBS" name.
+- **Phase:** **M2 (render engine and display outputs) is complete in code** (session 5); v0.3.0-rc.1 is out, rc.2 and v0.3.0 next. M1 is v0.2.0 (2026-12-12), M0 was v0.1.0. Samuel allowed merging M2 to test and main via PRs when needed; for M3 and later, ask again.
+- **M2 (session 5):** all cards done: M2-01 compositor, M2-02 zero-copy monitors, M2-03 per-screen scheduler and stats, M2-04 colour/image/text layers, M2-05 images with ImageIO and live reload, M2-07 display outputs (hot-plug untested: only one display here), M2-08/09 (from M1), M2-10 transitions, M2-14 panic with a logo per screen, M2-15 engage/disengage, M2-11 canvas editor, M2-12 slideshow, M2-06 video (first version: BGRA copy path), M2-13 media audio (AVFoundation decode, cpal output per sound output). Details: ARCHITECTURE §6–§9 "As built", UI.md "Implemented (M2 so far)", ADR-017.
+- **M1 (session 4):** all 13 cards are done and in Trello Done. `probs-core` has the model, commands, engine actor (snapshot, events, undo/redo, `.probs` files, autosave recovery) and property inheritance; `probs-api` serves `/api/v1/state`, `/command`, `/ws` on port 7070; the app shows the operator workspace (UI.md "Implemented (M1)"). **M1-13 i18n:** all UI text goes through `locales/en.ftl` (`i18n::t`/`tf`), except legal text kept verbatim (licence names, trademark notices) and the "ProBS" name.
 - **M0-16 exit test:** passed on Samuel's Mac. rc.1 was installed from the DMG, camera and screen recording were granted, and the in-app update to rc.2 (Install & Restart) relaunched with no Gatekeeper prompt and kept both permissions. **Not run yet:** the clean standard-account run (Open Anyway from a Safari download, and the administrator prompt when the user cannot write /Applications). Samuel decided to assume it works; run it when convenient (Next steps).
 - **Code:** `probs-core` (model, commands, engine, persistence), `probs-api` (axum), `probs-app` (operator workspace, app shell, fonts, logging and crash reports, update dialog, Settings, Licences, i18n), `probs-updater`, `probs-platform-macos` (permissions only), `xtask` (`bundle`, `dist`, `icon`, `release-version`, `release-notes`, `setup-signing`, `notices`). 83 tests, including an offscreen GPU render of the workspace and every dialog state. Rust 1.100.1 is pinned.
 - **CI/CD:** `ci.yml` (jobs Linux and macOS; macOS also signs its smoke-test bundle with a throwaway certificate), `pr-guard.yml` (PR guard), `release.yml` (Release rc/stable, Sync main into dev, which ran after v0.1.0). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
-- **Branches:** `main` = v0.1.0, `test` = v0.1.0-rc.2 content, `dev` has the sync merge. Work continues on `dev`.
+- **Branches:** `main` = v0.2.0, `test` = v0.3.0-rc.1, `dev` = test + video + audio. Work continues on `dev`.
 - **Repo:** public at `github.com/Samuel-FC/ProBS`.
-- **Trello:** https://trello.com/b/cGOZCpgv/probs. All 16 M0 cards are in Done; the 13 M1 cards are in To Do. IDs are in `TRACKING.md`.
+- **Trello:** https://trello.com/b/cGOZCpgv/probs. All M0, M1 and M2 cards are in Done. IDs are in `TRACKING.md`.
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
 
 ## Next steps (in order)
 1. **Samuel, signing backup:** put the two passwords from `~/Desktop/ProBS-signing-backup/passwords.txt` into the Passwords app, delete `passwords.txt`, and move the rest of the folder to iCloud Drive (the `.p12` and `.key` are encrypted with those passwords, so the files alone are useless). See the session 3 log.
 2. **Samuel, when convenient:** the clean standard-account run of M0-16 (Safari download of a DMG, Open Anyway, permissions, in-app update with the administrator prompt). Also check the Dock icon and Help → Reveal Logs in Finder.
-3. **M1, finish:** release v0.2.0 through test and main if that has not happened yet (check `gh release list`), then move the M1 cards to Done. Ask Samuel to click through the workspace (UI.md "Implemented (M1)") and record his feedback.
-4. **M2** (render engine and display outputs) after M1, per PLAN.md. The monitors then show real renders instead of the wireframe.
-5. Collect the open items in `REQUIREMENTS.md` §4 from Samuel when they are relevant: screen resolutions in M2, the DeckLink model in M7, Bible licences in M5, and the ProPresenter version in M4.
+3. **Samuel:** click through the v0.2.0 workspace (UI.md "Implemented (M1)": screens, scenes, layers, elements, inspector, File menu, ⌘Z) and give feedback; record it in UI.md's feedback log. The installed copy updates from rc.2 to 0.2.0 through the in-app updater (macOS may ask to allow incoming connections for the API on port 7070).
+4. **M2** is complete in code (all cards). Release v0.3.0-rc.2 (dev → test), then v0.3.0 (test → main) once CI is green. v0.3.0-rc.1 went out without video and audio.
+5. **Samuel:** test a display output with a second display (plug/unplug while engaged), live reload from the Dropbox folder (including an online-only file), and answer ADR-017's question (outputs back on air after a restart?).
+6. Collect the open items in `REQUIREMENTS.md` §4 from Samuel when they are relevant: screen resolutions in M2, the DeckLink model in M7, Bible licences in M5, and the ProPresenter version in M4.
 
 **Follow-ups noticed (not blocking):**
-- Inspector "source settings" for media paths (change an image or video file) are not editable yet; recreate the element for now.
 - The API binds 0.0.0.0:7070 without a token by default (ARCHITECTURE §11). The token and port belong in Settings (M8 API work) — macOS may ask to allow incoming connections on first launch.
 - macOS 27 deprecates `hdiutil attach/detach` (warnings only); `xtask dist` uses them. Switch to `diskutil image` once the runners are on macOS 27.
 - Quitting through SIGTERM (e.g. `pkill`) skips the "ProBS quit" log line; only the menu, ⌘Q and the Dock go through `exiting()`.
@@ -32,6 +33,19 @@ See `REQUIREMENTS.md` §4.
 
 ## Session log
 
+### Session 5 (2026-12-12): M2 render engine
+- Samuel's M2 answers (REQUIREMENTS §4/Later decisions): Direct screens in a linked group go live at once; several outputs per screen; frame rates mixed / not sure yet; **a logo per screen** for the panic button.
+- `5ecec25` compositor, text, transitions, panic (core: `live::Transition` with a shared monotonic `clock`, `TransitionKind::Dip` + colour, `Screen.logo`, `screen.panic` / `screen.restore` / `screen.set_logo`).
+- `ee79786` render thread + real monitors. Gotcha: egui-wgpu treats sampled textures as gamma-encoded, so the UI gets an `Rgba8Unorm` view of the `Rgba8UnormSrgb` canvases (`Compositor::gamma_view`).
+- `47a019a` transition picker, per-screen transition and logo in Screen settings, panic buttons.
+- `4f78176` images: `probs-media::ImageLoader` (watch the folder, debounce, retry, completeness check, online-only, missing), ImageIO decoder, GPU mipmaps, element/inspector warnings and "Change…" file. Gotcha: ImageIO decodes truncated files as "complete", hence `looks_complete`.
+- `4e2f58b` core outputs (per-Mac `outputs.json`, `output.*` commands, `live.engaged`); `900a649` output windows, hot-plug rescan, UI and Outputs menu. Smoke-tested in the real app with the built-in display (isolated `HOME`, API on 7071 because the installed ProBS holds 7070): the output covered the display above the menu bar, letterboxed, cursor hidden; disengage closed it.
+- `c4574e2` fix: inotify reports reads, which made the loader reload forever on Linux (CI caught it).
+- Canvas editor (M2-11): its own render target per (screen, scene); move/resize/rotate with rotation-aware anchors, snapping with guides, safe areas, nudging. Geometry has unit tests, and the widget is driven by simulated egui pointer events in tests (`drag_in_editor`); the UI snapshot has a `canvas-editor` state. Gotcha: a test that runs an egui `Context` without painting must `clear()` the `textures_delta`, or epaint's debug assert fires.
+- Slideshow (M2-12): the position is live state anchored in time (no timer thread), and folders are listed and watched by `probs_media::SlideFolders`. Only the slides near the current one are decoded, and the render thread wakes itself for slide changes. Smoke-tested in the dev app over the API: the dissolve was visible mid-way, a file added while running joined the show in natural order, and next/pause/go_to worked.
+- Audio (M2-13): `probs_media::audio` (`AudioPlayer` following the playhead into rtrb queues, `Bus` mixing in the device callback; tested with a fake reader and a simulated device), `probs_platform_macos::audio` (AVFoundation decode to 48 kHz stereo, tested with an ffmpeg tone; cpal device list and streams), core `SourceKind::Audio`, `Screen.audio` and `screen.set_audio`, `OutputTarget::AudioDevice`, and `video.*` renamed `media.*`. UI: New Element → Audio…, Screen settings → Audio (gain, mute) and Add Sound Output. Smoke test: a tone on the MacBook speakers (muted bus) opened the stream, and the CoreAudio callback and decoder ran at 0.7 % CPU.
+- Video (M2-06): `probs_media::video` (player following a playhead; tested with a fake reader), `probs_platform_macos::video::AvFoundation` (AVAssetReader → BGRA; tested with an ffmpeg clip, skipped without ffmpeg), core `LiveState.media` with auto-start when a video goes on air (provisional default, REQUIREMENTS §4), `media.play/pause/restart`, BGRA video textures, and inspector controls. Smoke test: a 1080p30 clip played in the dev app at 31 fps with 0 dropped frames (about 21 % CPU in a debug build).
+
 ### Session 4 (2026-12-12): M1 core, API and workspace
 - Samuel: leave the signing backup folder for now; do all of M1 and merge to test and main when needed (recorded in memory and Current status).
 - **Core** (`9ead4f2`): ids, props (Rgba, PropValue, PropertyBag, `effective`), model (Project, Screen with per-scene instances, SceneDef, SceneItem, Transform with `scaled`, Source/SourceKind, TimerDef, StageMessage), live state, `Command` (dotted tags, `Ref` = id or unique name), `apply` (all rules, 9 tests), engine (ArcSwap snapshot, crossbeam events, undo/redo with drag merging, FileOp, autosave recovery), persist (atomic save, schema version, migration hook).
@@ -39,6 +53,9 @@ See `REQUIREMENTS.md` §4.
 - **App** (`b1bf3a0`): `workspace.rs` (the whole operator UI), `i18n.rs` + `locales/en.ftl` (with a test that every `t("…")` key exists), File menu, shell owns Engine and ApiServer, recovery at launch, `workspace.json` prefs. egui_dock 0.23 and rfd 0.18 added. Offscreen render "workspace" uses a sample service. Smoke test: the dev app took a `scene.create` over the API and showed it.
 - CI on `2c587b7` failed only on stale licence notices (new core deps); regenerated in `b1bf3a0`. **Remember:** run `cargo xtask notices` after adding any dependency the app uses.
 - ADR-016 (file operations are not commands; quitting never asks, recovery restores).
+- **i18n finished** (`33de9a8`): M0 dialogs moved into `en.ftl` too.
+- **Released:** PR #5 dev→test → v0.2.0-rc.1 (zip SHA and minisign OK). PR #6 test→main → **v0.2.0** (Latest; zip SHA and minisign OK, trusted comment `version:0.2.0`); Sync main into dev succeeded.
+- Trello: every M1 card has a comment with what was built and is in Done.
 
 ### Session 3 (2026-12-12): M0-03 to M0-15
 **M0-03 fonts:** Inter 4.1 (Regular, SemiBold) and JetBrains Mono NL 2.304 as static TTFs with their OFL texts in `crates/probs-app/assets/fonts/` (provenance and SHA-256 of the release zips in its README). `fonts.rs` sets the families; egui's fonts stay as fallbacks. The NL cut avoids ligatures, because egui 0.38 shapes text.

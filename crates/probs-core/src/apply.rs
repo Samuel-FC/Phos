@@ -5,11 +5,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::clock;
 use crate::command::{Command, Ref};
 use crate::ids::{ItemId, SceneId, ScreenId, SourceId};
 use crate::live::LiveState;
 use crate::model::{
-    Mode, Project, SceneDef, SceneInstance, SceneItem, Screen, Size, Source, Transform,
+    Mode, Project, SceneDef, SceneInstance, SceneItem, Screen, Size, Source, SourceKind, Transform,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
@@ -61,6 +62,7 @@ pub fn apply(
     live: &mut LiveState,
     command: &Command,
 ) -> Result<Reply, CommandError> {
+    let media_before = crate::live::media_on_air(project, live);
     let reply = match command {
         Command::ProjectUpdate { mode, transition } => {
             if let Some(mode) = mode {
@@ -218,7 +220,7 @@ pub fn apply(
                 let slot = live.screens.entry(id).or_default();
                 match project.mode_of(s) {
                     Mode::Studio => slot.preview = Some(scene),
-                    Mode::Direct => slot.program = Some(scene),
+                    Mode::Direct => slot.go_live(Some(scene), project.transition_of(s)),
                 }
             }
             Reply::default()
@@ -235,17 +237,130 @@ pub fn apply(
                 let slot = live.screens.entry(id).or_default();
                 let next = scene.or(slot.preview);
                 if let Some(next) = next.filter(|n| !s.excludes(*n)) {
-                    slot.program = Some(next);
+                    slot.go_live(Some(next), project.transition_of(s));
                 }
             }
             Reply::default()
         }
         Command::TransitionAll => {
-            for slot in live.screens.values_mut() {
+            for (id, slot) in &mut live.screens {
+                let Some(screen) = project.screen(*id) else {
+                    continue;
+                };
                 if slot.preview.is_some() {
-                    slot.program = slot.preview;
+                    slot.go_live(slot.preview, project.transition_of(screen));
                 }
             }
+            Reply::default()
+        }
+        Command::ScreenPanic { screen, to } => {
+            let ids = match screen {
+                Some(r) => vec![resolve_screen(project, r)?],
+                None => project.screens.iter().map(|s| s.id).collect(),
+            };
+            for id in ids {
+                let slot = live.screens.entry(id).or_default();
+                slot.panic = Some(*to);
+                slot.transition = None;
+            }
+            Reply::default()
+        }
+        Command::ScreenRestore { screen } => {
+            let ids = match screen {
+                Some(r) => vec![resolve_screen(project, r)?],
+                None => project.screens.iter().map(|s| s.id).collect(),
+            };
+            for id in ids {
+                let Some(s) = project.screen(id) else {
+                    continue;
+                };
+                let spec = project.transition_of(s);
+                let slot = live.screens.entry(id).or_default();
+                if slot.panic.is_some() {
+                    let program = slot.program;
+                    slot.program = None;
+                    slot.go_live(program, spec);
+                }
+            }
+            Reply::default()
+        }
+        Command::SlideshowNext { source }
+        | Command::SlideshowPrevious { source }
+        | Command::SlideshowGoTo { source, .. }
+        | Command::SlideshowPlay { source }
+        | Command::SlideshowPause { source } => {
+            let id = resolve_source(project, source)?;
+            let Some(SourceKind::Slideshow { interval_ms, .. }) =
+                project.sources.get(&id).map(|s| &s.kind)
+            else {
+                return Err(CommandError::invalid(format!(
+                    "{} is not a slideshow",
+                    project.sources.get(&id).map_or("the element", |s| &s.name)
+                )));
+            };
+            let now = clock::now_ms();
+            let state = live.slideshow(id);
+            let shown = state.at(now, *interval_ms, 0).current;
+            let next = match command {
+                Command::SlideshowNext { .. } => state.jump(shown + 1, now, *interval_ms),
+                Command::SlideshowPrevious { .. } => state.jump(shown - 1, now, *interval_ms),
+                Command::SlideshowGoTo { slide, .. } => {
+                    state.jump(i64::try_from(*slide).unwrap_or(0), now, *interval_ms)
+                }
+                Command::SlideshowPlay { .. } => state.set_playing(true, now, *interval_ms),
+                _ => state.set_playing(false, now, *interval_ms),
+            };
+            live.slideshows.insert(id, next);
+            Reply::default()
+        }
+        Command::MediaPlay { source }
+        | Command::MediaPause { source }
+        | Command::MediaRestart { source } => {
+            let id = resolve_source(project, source)?;
+            if !matches!(
+                project.sources.get(&id).map(|s| &s.kind),
+                Some(SourceKind::Video { .. } | SourceKind::Audio { .. })
+            ) {
+                return Err(CommandError::invalid(format!(
+                    "{} is not a video or audio element",
+                    project.sources.get(&id).map_or("the element", |s| &s.name)
+                )));
+            }
+            let now = clock::now_ms();
+            let state = live.media(id);
+            let next = match command {
+                Command::MediaPlay { .. } => state.set_playing(true, now),
+                Command::MediaPause { .. } => state.set_playing(false, now),
+                _ => crate::live::MediaLive::started(now),
+            };
+            live.media.insert(id, next);
+            return Ok(Reply::default());
+        }
+        Command::ScreenSetAudio {
+            screen,
+            gain_db,
+            muted,
+        } => {
+            let id = resolve_screen(project, screen)?;
+            let audio = &mut screen_mut(project, id)?.audio;
+            if let Some(gain) = gain_db {
+                if !gain.is_finite() {
+                    return Err(CommandError::invalid("the gain must be a number"));
+                }
+                audio.gain_db = gain.clamp(-96.0, 24.0);
+            }
+            if let Some(muted) = muted {
+                audio.muted = *muted;
+            }
+            Reply::default()
+        }
+        Command::ScreenSetLogo { screen, source } => {
+            let id = resolve_screen(project, screen)?;
+            let source = source
+                .as_ref()
+                .map(|r| resolve_source(project, r))
+                .transpose()?;
+            screen_mut(project, id)?.logo = source;
             Reply::default()
         }
         Command::ScreenClear { screen } => {
@@ -410,12 +525,24 @@ pub fn apply(
             Reply::default()
         }
 
+        Command::OutputAdd { .. }
+        | Command::OutputRemove { .. }
+        | Command::OutputEngage { .. }
+        | Command::OutputDisengage { .. } => {
+            return Err(CommandError::invalid(
+                "output commands are applied by the engine",
+            ));
+        }
         Command::Undo | Command::Redo => {
             return Err(CommandError::invalid(
                 "undo and redo are handled by the engine",
             ));
         }
     };
+    let media_after = crate::live::media_on_air(project, live);
+    if media_after != media_before {
+        live.follow_media(&media_before, &media_after);
+    }
     Ok(reply)
 }
 
@@ -786,5 +913,147 @@ mod tests {
         assert!(f.live.screen(wall).program.is_some());
         f.ok(r#"{"type":"scene.delete","scene":"A"}"#);
         assert_eq!(f.live.screen(wall).program, None);
+    }
+
+    #[test]
+    fn slideshows_advance_by_time_and_jump_on_commands() {
+        use crate::live::{SlideshowLive, slide_index};
+        // Playing from slide 0 at t=0, 5 s per slide, 1 s dissolve.
+        let s = SlideshowLive::default();
+        let p = s.at(2_000, 5_000, 1_000);
+        assert_eq!((p.current, p.previous, p.fade), (0, None, 1.0));
+        assert_eq!(p.next_change_ms, 5_000);
+        // Half way through the dissolve into slide 1.
+        let p = s.at(5_500, 5_000, 1_000);
+        assert_eq!((p.current, p.previous, p.fade), (1, Some(0), 0.5));
+        assert_eq!(p.next_change_ms, 5_500, "animating");
+        let p = s.at(12_000, 5_000, 1_000);
+        assert_eq!((p.current, p.previous), (2, None));
+        // Slide numbers wrap around the slides there are, both ways.
+        assert_eq!(slide_index(7, 3), Some(1));
+        assert_eq!(slide_index(-1, 3), Some(2));
+        assert_eq!(slide_index(4, 0), None);
+        // A jump dissolves from what was shown and restarts the interval.
+        let j = s.jump(5, 12_000, 5_000);
+        let p = j.at(12_250, 5_000, 1_000);
+        assert_eq!((p.current, p.previous, p.fade), (5, Some(2), 0.25));
+        assert_eq!(j.at(17_000, 5_000, 1_000).current, 6);
+        // Paused: stays.
+        let paused = j.set_playing(false, 13_000, 5_000);
+        assert_eq!(paused.at(60_000, 5_000, 1_000).current, 5);
+        assert_eq!(paused.at(60_000, 5_000, 1_000).next_change_ms, u64::MAX);
+        // Never faster than the minimum.
+        assert_eq!(s.at(1_000, 10, 0).current, 2);
+
+        // The commands.
+        let mut f = Fixture::new();
+        let show = f
+            .ok(r#"{"type":"source.create","name":"Announcements","kind":{"type":"slideshow","folder":"/tmp/slides","interval_ms":60000}}"#)
+            .expect("created");
+        f.ok(r#"{"type":"slideshow.next","source":"Announcements"}"#);
+        let state = f.live.slideshows.values().next().copied().expect("state");
+        assert_eq!((state.slide, state.from, state.playing), (1, Some(0), true));
+        f.ok(r#"{"type":"slideshow.pause","source":"Announcements"}"#);
+        f.ok(r#"{"type":"slideshow.previous","source":"Announcements"}"#);
+        f.ok(r#"{"type":"slideshow.previous","source":"Announcements"}"#);
+        let state = f.live.slideshow(show.parse().expect("id"));
+        assert_eq!((state.slide, state.playing), (-1, false));
+        f.ok(r#"{"type":"slideshow.go_to","source":"Announcements","slide":4}"#);
+        f.ok(r#"{"type":"slideshow.play","source":"Announcements"}"#);
+        let state = f.live.slideshow(show.parse().expect("id"));
+        assert_eq!((state.slide, state.playing, state.from), (4, true, None));
+        // Only slideshows.
+        f.ok(r#"{"type":"source.create","name":"Red","kind":{"type":"color"}}"#);
+        assert!(
+            f.run(
+                serde_json::from_str(r#"{"type":"slideshow.next","source":"Red"}"#).expect("json")
+            )
+            .is_err()
+        );
+        // Deleting the source forgets its position.
+        f.ok(r#"{"type":"source.delete","source":"Announcements"}"#);
+        f.live.retain_valid(&f.project);
+        assert!(f.live.slideshows.is_empty());
+    }
+
+    #[test]
+    fn videos_start_when_they_go_on_air_and_obey_play_pause_restart() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Intro"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Talk"}"#);
+        let clip: SourceId = f
+            .ok(r#"{"type":"source.create","name":"Clip","kind":{"type":"video","path":"/clip.mp4","looping":false}}"#)
+            .expect("created")
+            .parse()
+            .expect("id");
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Intro","source":"Clip"}"#);
+        assert!(f.live.media.is_empty(), "not on air: stands on frame 1");
+        f.ok(r#"{"type":"scene.take","scene":"Intro","screen":"Wall"}"#);
+        let state = f.live.media(clip);
+        assert!(state.playing && state.position_ms == 0, "{state:?}");
+        f.ok(r#"{"type":"media.pause","source":"Clip"}"#);
+        assert!(!f.live.media(clip).playing);
+        f.ok(r#"{"type":"media.play","source":"Clip"}"#);
+        assert!(f.live.media(clip).playing);
+        f.ok(r#"{"type":"media.restart","source":"Clip"}"#);
+        assert_eq!(f.live.media(clip).position_ms, 0);
+        // Taking another scene: off air once the fade is over (cut here).
+        f.ok(r#"{"type":"project.update","transition":{"kind":"cut","duration_ms":0}}"#);
+        f.ok(r#"{"type":"scene.take","scene":"Talk","screen":"Wall"}"#);
+        assert!(!f.live.media.contains_key(&clip), "{:?}", f.live.media);
+        // Paused arithmetic.
+        let v = crate::live::MediaLive::started(1_000).set_playing(false, 4_000);
+        assert_eq!((v.media_ms(9_000), v.playing), (3_000, false));
+        let red = f.ok(r#"{"type":"source.create","name":"Red","kind":{"type":"color"}}"#);
+        assert!(red.is_some());
+        assert!(
+            f.run(serde_json::from_str(r#"{"type":"media.play","source":"Red"}"#).expect("json"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn takes_start_transitions_and_panic_cuts_to_black_until_restored() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"A"}"#);
+        f.ok(r#"{"type":"scene.create","name":"B"}"#);
+        f.ok(r##"{"type":"project.update","transition":{"kind":"dip","duration_ms":800,"color":"#102030"}}"##);
+        f.ok(r#"{"type":"scene.take","scene":"A"}"#);
+        f.ok(r#"{"type":"scene.take","scene":"B"}"#);
+        let wall = f.project.screens[0].id;
+        let [a, b] = [0, 1].map(|i| f.project.scenes[i].id);
+        let live = f.live.screen(wall);
+        assert_eq!(live.program, Some(b));
+        let transition = live.transition.expect("a transition runs");
+        assert_eq!(transition.from, Some(a));
+        assert_eq!(transition.spec.kind, crate::model::TransitionKind::Dip);
+        assert_eq!(transition.spec.color, Rgba::rgb(0x10, 0x20, 0x30));
+        assert_eq!(transition.progress(transition.started_ms + 400), 0.5);
+        assert_eq!(transition.progress(transition.started_ms + 5000), 1.0);
+
+        f.ok(r#"{"type":"screen.panic","to":"black"}"#);
+        let live = f.live.screen(wall);
+        assert_eq!(live.panic, Some(crate::live::Panic::Black));
+        assert_eq!(live.program, Some(b), "program is kept");
+        f.ok(r#"{"type":"screen.restore","screen":"Wall"}"#);
+        let live = f.live.screen(wall);
+        assert_eq!(live.panic, None);
+        assert_eq!(live.program, Some(b));
+        assert_eq!(
+            live.transition.map(|t| t.from),
+            Some(None),
+            "fades in from black"
+        );
+
+        f.ok(
+            r#"{"type":"source.create","name":"Logo","kind":{"type":"image","path":"/logo.png"}}"#,
+        );
+        f.ok(r#"{"type":"screen.set_logo","screen":"Wall","source":"Logo"}"#);
+        assert!(f.project.screens[0].logo.is_some());
+        f.ok(r#"{"type":"screen.panic","screen":"Wall","to":"logo"}"#);
+        f.ok(r#"{"type":"scene.take","scene":"A"}"#);
+        assert_eq!(f.live.screen(wall).panic, None, "a take ends the panic");
     }
 }

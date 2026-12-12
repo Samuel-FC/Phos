@@ -36,12 +36,12 @@ jobs:
       - name: Clippy (platform-independent crates)
         run: >
           cargo clippy --locked --all-targets
-          -p probs-core -p probs-lyrics -p probs-bible -p probs-api -p probs-updater -p xtask
+          -p probs-core -p probs-lyrics -p probs-bible -p probs-api -p probs-media -p probs-updater -p xtask
           -- -D warnings
       - name: Test (platform-independent crates)
         run: >
           cargo test --locked
-          -p probs-core -p probs-lyrics -p probs-bible -p probs-api -p probs-updater -p xtask
+          -p probs-core -p probs-lyrics -p probs-bible -p probs-api -p probs-media -p probs-updater -p xtask
       # About ProBS > Licences must list every crate the app ships (M0-14).
       # Pinned: the version that generated the committed file.
       - uses: taiki-e/install-action@v2

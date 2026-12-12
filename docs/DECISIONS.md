@@ -164,3 +164,11 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - Quitting never asks. Unsaved changes go to the recovery file (also written every 5 s while edited), and the next launch restores them with a notice. New and Open do ask (Save, Don't Save, Cancel), because they replace the project on purpose.
   - Undo history keeps whole `Project` copies (200 deep). Repeated edits of the same thing within one second (drags) merge into one step.
 - **Consequences:** Simple and safe for v1 project sizes; if projects grow large, undo can move to diffs without changing the commands.
+
+## ADR-017: Display outputs are windows above the menu bar, and every launch starts with outputs off
+- **Date:** 2026-12-12 · **Status:** Accepted (the launch behaviour is provisional until Samuel confirms it)
+- **Context:** M2-07/M2-15. macOS native fullscreen moves a window to its own Space with an animation, and with "Displays have separate Spaces" every display has a menu bar. An output that comes back by itself after a crash or restart could surprise the operator (or cover the control window on a one-display Mac).
+- **Decision:**
+  - An output is a borderless window covering its display at `NSStatusWindowLevel`, joining all Spaces, outside the window cycle, with the cursor hidden. Focus goes back to the control window.
+  - The bindings are per Mac (`outputs.json`, ADR-009/011); being engaged is live state, so **every launch starts with all outputs off**. Engage All Outputs (⌘1) puts them back on air in one step; Disengage All Outputs (⌘.) is also the escape when an output covers the controls.
+- **Consequences:** No Space switching or animations, and the operator decides when outputs go live. If the church prefers outputs to come back automatically after a restart, `live.engaged` can be persisted next to the bindings.

@@ -4,7 +4,8 @@
 //! We use our own shell instead of eframe so that output windows and frame
 //! pacing stay under our control (ADR-001).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -15,16 +16,20 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Theme, Window, WindowId};
 
 use probs_api::{ApiConfig, ApiServer};
+use probs_core::ids::{SceneId, ScreenId};
 use probs_core::model::Project;
 use probs_core::persist::{self, Recovery};
-use probs_core::{Engine, EngineConfig, FileOp};
+use probs_core::{Engine, EngineConfig, EngineHandle, FileOp};
+use probs_render::thread::{RenderMessage, RenderThread};
 
-use crate::gpu::{Acquired, EguiFrame, EguiPainter, Gpu, WindowSurface};
+use crate::gpu::{Acquired, Canvas, EditorCanvas, EguiFrame, EguiPainter, Gpu, WindowSurface};
 use crate::i18n::{t, tf};
+use crate::media::Media;
 use crate::menu::{AppMenu, MenuAction};
+use crate::outputs::OutputWindows;
 use crate::settings::Settings;
 use crate::update::UpdateController;
-use crate::workspace::{FileAction, Workspace, WorkspacePrefs};
+use crate::workspace::{DisplayChoice, FileAction, Workspace, WorkspacePrefs};
 use crate::{theme, ui};
 
 /// Events sent into the event loop from other places (menu, egui, later the engine).
@@ -73,6 +78,16 @@ struct App {
 /// The main control window and everything needed to draw it.
 struct ControlWindow {
     window: Arc<Window>,
+    /// Keeps the project's images decoded and current.
+    media: Option<Media>,
+    /// Draws every screen's canvases; stopped before the engine.
+    render: Option<RenderThread>,
+    /// The windows of engaged display outputs.
+    outputs: OutputWindows,
+    canvases: HashMap<ScreenId, Canvas>,
+    editor: Option<EditorCanvas>,
+    /// The scene the render thread was last asked to draw for the editor.
+    editor_sent: Option<(ScreenId, SceneId)>,
     gpu: Gpu,
     surface: WindowSurface,
     painter: EguiPainter,
@@ -89,6 +104,8 @@ impl App {
             .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
         let config = EngineConfig {
             recovery_dir: Some(probs_core::engine::recovery_dir(&support)),
+            // Which displays show which screens is stored per Mac (ADR-009).
+            outputs_file: Some(support.join("outputs.json")),
         };
         let (engine, notice) = start_engine(&prefs, config);
         let handle = engine.handle();
@@ -109,7 +126,15 @@ impl App {
                 }
             });
 
-        let config = ApiConfig::default();
+        // PROBS_API_BIND (e.g. 127.0.0.1:7071) runs a second copy beside an
+        // installed one, for development. The port moves to Settings in M8.
+        let mut config = ApiConfig::default();
+        if let Some(bind) = std::env::var("PROBS_API_BIND")
+            .ok()
+            .and_then(|b| b.parse().ok())
+        {
+            config.bind = bind;
+        }
         let api = match ApiServer::start(handle.clone(), config.clone()) {
             Ok(api) => Some(api),
             Err(e) => {
@@ -164,6 +189,22 @@ impl App {
             MenuAction::Open => self.file_action(FileAction::Open),
             MenuAction::Save => self.file_action(FileAction::Save),
             MenuAction::SaveAs => self.file_action(FileAction::SaveAs),
+            MenuAction::EngageOutputs | MenuAction::DisengageOutputs => {
+                if let Some(workspace) = &self.ui.workspace {
+                    let command = if action == MenuAction::EngageOutputs {
+                        probs_core::Command::OutputEngage {
+                            screen: None,
+                            output: None,
+                        }
+                    } else {
+                        probs_core::Command::OutputDisengage {
+                            screen: None,
+                            output: None,
+                        }
+                    };
+                    workspace.engine().send(command, probs_core::Origin::Ui);
+                }
+            }
             MenuAction::About => self.ui.about_open = true,
             MenuAction::Settings => self.ui.settings_open = true,
             MenuAction::CheckForUpdates => self.updates.check_from_menu(),
@@ -301,6 +342,57 @@ impl App {
             }
         }
 
+        if let (Some(render), Some(workspace)) = (&w.render, &mut self.ui.workspace) {
+            let monitors = render
+                .monitors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            w.painter.sync_canvases(&w.gpu, &monitors, &mut w.canvases);
+            workspace.canvases = w
+                .canvases
+                .iter()
+                .map(|(id, c)| (*id, [c.program, c.preview]))
+                .collect();
+            let editor = render
+                .editor
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            w.painter
+                .sync_editor(&w.gpu, editor.as_ref(), &mut w.editor);
+            workspace.editor_canvas = w.editor.map(|e| (e.screen, e.scene, e.texture));
+            workspace.render_stats = render
+                .stats
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(media) = &w.media {
+                workspace.media_status = media.statuses();
+                workspace.slide_folders = media.slide_folders();
+                workspace.video_status = media.play_statuses();
+                workspace.audio_devices = media.audio_devices();
+            }
+            workspace.displays = w
+                .outputs
+                .displays()
+                .iter()
+                .map(|d| DisplayChoice {
+                    uuid: d.uuid.clone(),
+                    name: d.name.clone(),
+                    size: d.size,
+                    hosts_control: d.hosts_control,
+                })
+                .collect();
+        }
+        if let Some(workspace) = &self.ui.workspace {
+            let snap = workspace.engine().snapshot();
+            let simulated =
+                cfg!(debug_assertions) && std::env::var_os("PROBS_SIMULATE_ENGAGED").is_some();
+            self.ui.outputs_engaged =
+                simulated || snap.outputs.any_engaged(&snap.project, &snap.live);
+        }
+
         let raw_input = w.egui_state.take_egui_input(&w.window);
         let ui_state = &mut self.ui;
         let updates = &mut self.updates;
@@ -310,6 +402,13 @@ impl App {
             .run_ui(raw_input, |root| ui::show(root, ui_state, info, updates));
         w.egui_state
             .handle_platform_output(&w.window, output.platform_output);
+        if let (Some(render), Some(workspace)) = (&w.render, &self.ui.workspace) {
+            let wanted = workspace.editor_target();
+            if wanted != w.editor_sent {
+                w.editor_sent = wanted;
+                let _ = render.sender().send(RenderMessage::Editor(wanted));
+            }
+        }
 
         let primitives = w
             .egui_ctx
@@ -354,7 +453,8 @@ impl ApplicationHandler<UserEvent> for App {
         if self.window.is_some() {
             return;
         }
-        match ControlWindow::open(event_loop, self.proxy.clone()) {
+        let engine = self.engine.as_ref().map(Engine::handle);
+        match ControlWindow::open(event_loop, self.proxy.clone(), engine) {
             Ok(window) => {
                 self.updates.attach(&window.egui_ctx);
                 self.window = Some(window);
@@ -374,7 +474,23 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Output windows: only resizes matter; focus goes back to the
+        // control window so shortcuts keep working.
+        if let Some(w) = &self.window
+            && let Some(output) = w.outputs.owns(id)
+        {
+            match event {
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    if let Some(render) = &w.render {
+                        w.outputs.resized(output, render);
+                    }
+                }
+                WindowEvent::Focused(true) => w.window.focus_window(),
+                _ => {}
+            }
+            return;
+        }
         if event == WindowEvent::RedrawRequested {
             // Not passed to egui: egui-winit answers it with "repaint", which
             // would request the next frame from every frame, forever.
@@ -410,6 +526,13 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(workspace) = &self.ui.workspace {
             workspace.prefs.save();
         }
+        if let Some(w) = &mut self.window {
+            w.media = None;
+            // The render thread lets go of the output surfaces before their
+            // windows close (on this thread).
+            w.render = None;
+            w.outputs.close_all();
+        }
         // Stop the API, then the engine, which writes unsaved changes to the
         // recovery file so the next launch can restore them.
         self.api = None;
@@ -420,14 +543,26 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        match self.next_repaint {
+        // Output windows follow the engaged outputs and connected displays.
+        let mut next_scan = None;
+        if let (Some(w), Some(workspace)) = (&mut self.window, &self.ui.workspace)
+            && let Some(render) = &w.render
+        {
+            let snap = workspace.engine().snapshot();
+            w.outputs.sync(event_loop, &snap, &w.gpu, render, &w.window);
+            next_scan = Some(w.outputs.next_scan());
+        }
+        let wake = match self.next_repaint {
             Some(at) if at <= Instant::now() => {
                 self.next_repaint = None;
                 if let Some(w) = &self.window {
                     w.window.request_redraw();
                 }
-                event_loop.set_control_flow(ControlFlow::Wait);
+                None
             }
+            other => other,
+        };
+        match wake.into_iter().chain(next_scan).min() {
             Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
@@ -435,7 +570,11 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 impl ControlWindow {
-    fn open(event_loop: &ActiveEventLoop, proxy: EventLoopProxy<UserEvent>) -> Result<Self> {
+    fn open(
+        event_loop: &ActiveEventLoop,
+        proxy: EventLoopProxy<UserEvent>,
+        engine: Option<EngineHandle>,
+    ) -> Result<Self> {
         let attributes = Window::default_attributes()
             .with_title("ProBS")
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
@@ -449,6 +588,23 @@ impl ControlWindow {
 
         let (gpu, surface) = Gpu::for_window(Arc::clone(&window))?;
         let painter = EguiPainter::new(&gpu, surface.format());
+
+        // New frames of the canvases repaint the monitors.
+        let render = engine.clone().map(|engine| {
+            let repaint = proxy.clone();
+            RenderThread::start(
+                gpu.device.clone(),
+                gpu.queue.clone(),
+                engine,
+                Box::new(move || {
+                    let _ = repaint.send_event(UserEvent::Repaint(Duration::ZERO));
+                }),
+            )
+        });
+        let media = engine
+            .as_ref()
+            .zip(render.as_ref())
+            .map(|(engine, render)| Media::start(engine, render.sender(), proxy.clone()));
 
         let egui_ctx = egui::Context::default();
         theme::apply(&egui_ctx);
@@ -475,6 +631,12 @@ impl ControlWindow {
         window.request_redraw();
         Ok(Self {
             window,
+            media,
+            render,
+            outputs: OutputWindows::default(),
+            canvases: HashMap::new(),
+            editor: None,
+            editor_sent: None,
             gpu,
             surface,
             painter,

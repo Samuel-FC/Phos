@@ -22,6 +22,8 @@ pub(crate) enum MenuAction {
     Open,
     Save,
     SaveAs,
+    EngageOutputs,
+    DisengageOutputs,
     About,
     Settings,
     CheckForUpdates,
@@ -31,11 +33,13 @@ pub(crate) enum MenuAction {
 }
 
 impl MenuAction {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::New,
         Self::Open,
         Self::Save,
         Self::SaveAs,
+        Self::EngageOutputs,
+        Self::DisengageOutputs,
         Self::About,
         Self::Settings,
         Self::CheckForUpdates,
@@ -51,6 +55,8 @@ impl MenuAction {
             Self::Open => "probs.open",
             Self::Save => "probs.save",
             Self::SaveAs => "probs.save-as",
+            Self::EngageOutputs => "probs.engage-outputs",
+            Self::DisengageOutputs => "probs.disengage-outputs",
             Self::About => "probs.about",
             Self::Settings => "probs.settings",
             Self::CheckForUpdates => "probs.check-for-updates",
@@ -134,6 +140,16 @@ impl AppMenu {
             ],
         )?;
 
+        // Also the way back when an output covers the control window.
+        let outputs_menu = Submenu::with_items(
+            "Outputs",
+            true,
+            &[
+                &MenuAction::EngageOutputs.item("Engage All Outputs", cmd(Code::Digit1)),
+                &MenuAction::DisengageOutputs.item("Disengage All Outputs", cmd(Code::Period)),
+            ],
+        )?;
+
         let window_menu = Submenu::with_items(
             "Window",
             true,
@@ -156,7 +172,13 @@ impl AppMenu {
             ],
         )?;
 
-        let menu = Menu::with_items(&[&app_menu, &file_menu, &window_menu, &help_menu])?;
+        let menu = Menu::with_items(&[
+            &app_menu,
+            &file_menu,
+            &outputs_menu,
+            &window_menu,
+            &help_menu,
+        ])?;
 
         #[cfg(target_os = "macos")]
         {

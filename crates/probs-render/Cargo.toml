@@ -9,6 +9,15 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+cosmic-text.workspace = true
+crossbeam-channel.workspace = true
+probs-core.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+serde_json.workspace = true
+pollster.workspace = true
 
 [lints]
 workspace = true

@@ -146,6 +146,7 @@ Live state is autosaved every few seconds for crash recovery.
   - `source.create`, `source.update`
   - `lyrics.show_slide`, `lyrics.next`, `lyrics.prev`, `lyrics.clear`
   - `bible.show`, `timer.start`, `timer.reset`, `message.show`, `output.engage`
+  - `slideshow.next`, `slideshow.previous`, `slideshow.go_to`, `slideshow.play`, `slideshow.pause`
   - `project.save`, `undo`, `redo`
 - **Engine actor** (its own thread):
   1. Receive `(Command, Origin)` from a crossbeam channel.
@@ -180,8 +181,21 @@ Audio RT thread: sources → per-screen bus → CoreAudio device / DeckLink & ND
   - NDI runs on a timer clocked at the canvas rate.
   - Preview canvases render only when visible, throttled to the UI rate.
 - **Video import (macOS):** AVAssetReader produces a CVPixelBuffer (NV12 or P010). CVMetalTextureCache turns it into an MTLTexture, which is wrapped as a wgpu texture through the hal interop. A YUV→RGB shader applies the BT.709 or BT.2020 matrix and range.
+  - **As built (M2-06), first version:**
+    - AVAssetReader asks VideoToolbox for **BGRA** pixel buffers, so the hardware decoder applies the colour matrix and range. Each frame is copied once into a `Vec`, then `write_texture` uploads it into a `Bgra8UnormSrgb` texture per video source.
+    - At 1080p30 a debug build used about 21 % CPU, with no dropped frames.
+    - The zero-copy IOSurface/CVMetalTextureCache path above is the optimisation for 4K60 when it is needed. It does not change the API (`probs_media::VideoOpener`/`VideoReader`).
+  - One `VideoPlayer` thread per video source (shared by every placement) follows a playhead computed from `LiveState.media` and `clock::now_ms()`. It decodes just ahead and reopens the file for restarts, loops and jumps. Frames go to the render thread as `RenderMessage::VideoFrame`.
+  - Videos play while their scene is on a program, in a preview or fading out. Each one gets a player then; preview-only videos stand on their first frame.
 - **Readback (DeckLink/NDI):** a compute shader converts RGBA → UYVY (8-bit) or v210 (10-bit) on the GPU. The result goes through a ring of 3 mapped staging buffers to the sink thread, so the CPU never blocks the GPU.
 - **Colour:** work in linear light with sRGB textures. Outputs are Rec.709/sRGB. HDR is out of scope for v1.
+- **As built (M2):**
+  - `probs-render::Compositor` draws layers (rotated quads with crop, opacity, Normal/Add/Multiply/Screen) onto `Rgba8UnormSrgb` canvases; textures hold straight alpha and the shader outputs premultiplied. Images get alpha-weighted mipmaps.
+  - `Renderer` turns a scene into layers and a screen's program into pixels, including fade (exact additive crossfade), dip to colour, and the panic states. Text is shaped and rasterised by cosmic-text with system fonts (loaded on their own thread) and cached as textures.
+  - `thread::RenderThread` owns the renderer. Each screen has a deadline at its fps and is drawn only when it is due *and* something it shows changed (snapshot revision, a running transition, new images or fonts). The UI gets an `Rgba8Unorm` view of each canvas (egui treats samples as gamma-encoded) through `register_native_texture`. Output surfaces are presented right after their screen is drawn, letterboxed.
+  - The canvas editor gets its own canvas: `RenderMessage::Editor(Some((screen, scene)))` makes the render thread draw that scene (no transition, no panic) into an extra target whenever the snapshot changes, shared as `RenderThread::editor`. The editor widget (`probs-app/src/canvas_editor.rs`) only returns actions; every move is an `item.update` command, and the engine merges a drag into one undo step.
+  - Transitions are timed with `probs_core::clock::now_ms`, shared by the engine (start time) and the render thread.
+  - Output windows are created on the main thread (`probs-app/src/outputs.rs`); their surfaces are handed to the render thread, and a window is dropped only after the render thread let go of its surface.
 
 ## 7. Media sources
 
@@ -192,7 +206,13 @@ Audio RT thread: sources → per-screen bus → CoreAudio device / DeckLink & ND
   - Try to decode, retrying with backoff while the file is incomplete. Keep the last good texture meanwhile.
   - Swap the texture atomically on the next frame.
 - **Video:** AVAssetReader with hardware decode; loop and in/out points; audio track → audio graph. One decoder per *source*, shared by every placement.
+- **As built (M2-05):** `probs_media::ImageLoader` (decoder behind the `ImageDecoder` trait; `probs_platform_macos::image::ImageIo` applies EXIF orientation and converts to sRGB, up to 8192 px). Before decoding a file changed in the last 5 s, it checks that the file ends where its format says (PNG IEND, JPEG EOI, GIF trailer, ISO-BMFF box sizes), because ImageIO draws truncated files without complaint. Watcher read events are ignored (inotify reports them). An atomic replace shows in about 75 ms.
 - **Slideshow:** an explicit list *or* a watched folder (new files appear automatically), with interval and transition. `next` and `prev` commands are available.
+- **As built (M2-12):**
+  - `SourceKind::Slideshow {folder?, files, interval_ms, fade_ms}`.
+  - The position is live state, anchored in time: `LiveState.slideshows[source] = {slide, since_ms, playing, from}`. The slide shown is computed from `clock::now_ms()` (`SlideshowLive::at`), so auto-advance needs no timer, and every screen showing the slideshow shows the same slide. Slide numbers wrap modulo the slides that exist, which only the media side knows.
+  - `probs_media::SlideFolders` lists each folder (images only, natural name order, hidden and `~` files skipped), watches it, and lists it again 150 ms after changes, plus every 3 s. A new file showed up in about 190 ms.
+  - The app's media follower decodes only the slides around the current one (previous, current, two ahead) and looks again every 500 ms. The renderer fits each slide inside the layer, dissolves the previous slide out (previous at full opacity, the new slide fading in on top: exact for opaque slides), keeps the last slide up while the next one loads, and tells the render thread when to wake (`Renderer::wake_ms`), so a still slideshow costs nothing between slides.
 - **Camera/capture:** AVCaptureSession. **DeckLink in:** SDK capture callbacks. **NDI in:** recv thread. **Screen capture:** ScreenCaptureKit `SCStream`, which needs the Screen Recording permission.
 
 ## 8. Outputs (`OutputSink` trait)
@@ -204,6 +224,7 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 - **Display:** a borderless fullscreen winit window on the matching `NSScreen` (stable identity: `CGDisplayCreateUUIDFromDisplayID`).
   - Hot-plug is handled: when a display disappears, the screen falls back to placeholder and shows a warning. When it returns, the screen reattaches.
   - The cursor is hidden, and the output window is excluded from Mission Control.
+- **As built (M2-07, M2-15):** bindings (`probs_core::outputs`) live in `outputs.json` in Application Support, per Mac; `live.engaged` says which are on air, and every launch starts with all outputs off. Commands `output.add/remove/engage/disengage`. The window is borderless at `NSStatusWindowLevel` (above the menu bar), joins all Spaces, ignores the window cycle, and hides the cursor; focus returns to the control window. Displays are rescanned every 2 s (hot-plug) and named by `NSScreen.localizedName`. The updater's live guard follows `Outputs::any_engaged`.
 - **DeckLink:** enumerate devices and sub-devices (each connector of a Duo or Quad is its own device). Each port has its mode (1080p50, 2160p50, …), scheduled playback, 8 or 16 channels of embedded audio, and keying later.
 - **NDI:** `NDIlib_send` per screen, named "ProBS – <screen>". Video is UYVY or BGRA, with audio. Clocked by the canvas.
 - **Placeholder:** renders only for the monitors in the UI.
@@ -213,6 +234,14 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 - **Sources:** video audio tracks and the BackgroundAudio element (a playlist of files decoded with symphonia).
 - Each screen has a **bus** with gain and mute. A bus feeds a CoreAudio output device (chosen per screen) and/or the screen's DeckLink or NDI embedding.
 - The graph is built so mic and line inputs, filters and a mixer UI can be added later without a rewrite: node and edge graph, RT-safe, no allocations on the audio thread.
+- **As built (M2-13):**
+  - **Decoding:** AVFoundation (`AVAssetReader`) decodes the first audio track to 48 kHz stereo float, in place of symphonia. It handles AAC, video soundtracks and everything else macOS plays, and it sits behind `probs_media::audio::AudioOpener` so a Windows port can bring its own decoder.
+  - **Elements:** `SourceKind::Audio {path, looping}` is a single file. A playlist (the planned BackgroundAudio) comes later.
+  - **Timing:** each video or audio element on air gets one `AudioPlayer`. It follows the same playhead as the picture (`LiveState.media`) and queues about 150 ms ahead. It restarts at the playhead after a jump, a restart or drift beyond 120 ms, and goes silent at once on pause.
+  - **Queues:** samples go into one lock-free rtrb queue per bus.
+  - **Buses and output:** a sound output is an `OutputTarget::AudioDevice {uid}` (CoreAudio UID) bound to a screen like a display, and it plays only while engaged. Each one has a `Bus` that its cpal stream callback mixes from. That callback only `try_lock`s the voice list, reads the queues and adds, so it never waits or allocates.
+  - **Gain and sample rate:** the screen's gain and mute (`screen.set_audio`) set the bus gain. Streams ask for 48 kHz, so CoreAudio switches the device to 48 kHz if it can.
+  - **Scope:** only program audio plays; preview is silent. No mixer UI yet.
 
 ## 10. Lyrics and Bible
 

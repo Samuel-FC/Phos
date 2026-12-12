@@ -11,22 +11,32 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
+use probs_core::ids::OutputId;
 use probs_core::ids::{ItemId, SceneId, ScreenId, SourceId};
+use probs_core::live::{LiveState, Panic, slide_index};
 use probs_core::model::{
-    FrameRate, Mode, ModeOverride, Project, SceneItem, Screen, SourceKind, Transform,
+    FrameRate, Mode, ModeOverride, Project, SceneItem, Screen, Source, SourceKind, Transform,
+    TransitionKind, TransitionSpec,
 };
+use probs_core::outputs::{OutputBinding, OutputTarget};
 use probs_core::props::{PropValue, Rgba, effective};
 use probs_core::{Command, EngineHandle, Origin, Reply, Snapshot};
+use probs_media::MediaStatus;
+use probs_render::thread::ScreenStats;
 use serde::{Deserialize, Serialize};
 
+use crate::canvas_editor::{CanvasEditor, EditorAction};
 use crate::fonts;
 use crate::i18n::{t, tf};
+use crate::media::PlayStatus;
 use crate::theme::palette;
+use probs_platform_macos::audio::AudioDevice;
 
 const MIN_COLUMN: f32 = 240.0;
 const MAX_COLUMN: f32 = 640.0;
@@ -130,6 +140,16 @@ pub(crate) enum FileAction {
     SaveAs,
 }
 
+/// A connected display, as the output pickers list it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DisplayChoice {
+    pub(crate) uuid: String,
+    pub(crate) name: String,
+    pub(crate) size: [u32; 2],
+    /// This window is on it: an output there covers the controls.
+    pub(crate) hosts_control: bool,
+}
+
 pub(crate) struct Workspace {
     engine: EngineHandle,
     pub(crate) prefs: WorkspacePrefs,
@@ -145,6 +165,24 @@ pub(crate) struct Workspace {
     pub(crate) dialog: Option<String>,
     /// A file action the toolbar asked for, picked up by the shell.
     pub(crate) file_request: Option<FileAction>,
+    /// Each screen's program and preview canvases, drawn by the render thread.
+    pub(crate) canvases: HashMap<ScreenId, [egui::TextureId; 2]>,
+    pub(crate) render_stats: HashMap<ScreenId, ScreenStats>,
+    /// Image files that are missing, online-only, unreadable or loading.
+    pub(crate) media_status: HashMap<PathBuf, MediaStatus>,
+    /// Connected displays, for the output pickers.
+    pub(crate) displays: Vec<DisplayChoice>,
+    /// The canvas editor, when open (it replaces the columns).
+    canvas_editor: Option<CanvasEditor>,
+    /// The editor's canvas as the render thread draws it: screen, scene,
+    /// texture.
+    pub(crate) editor_canvas: Option<(ScreenId, SceneId, egui::TextureId)>,
+    /// The images of each slideshow folder, in show order.
+    pub(crate) slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
+    /// The length of each played video, or why it does not play.
+    pub(crate) video_status: HashMap<SourceId, PlayStatus>,
+    /// The sound output devices connected now.
+    pub(crate) audio_devices: Vec<AudioDevice>,
 }
 
 impl Workspace {
@@ -160,7 +198,46 @@ impl Workspace {
             notice: None,
             dialog: None,
             file_request: None,
+            canvases: HashMap::new(),
+            render_stats: HashMap::new(),
+            media_status: HashMap::new(),
+            displays: Vec::new(),
+            canvas_editor: None,
+            editor_canvas: None,
+            slide_folders: HashMap::new(),
+            video_status: HashMap::new(),
+            audio_devices: Vec::new(),
         }
+    }
+
+    /// The scene the canvas editor shows, for the render thread.
+    pub(crate) fn editor_target(&self) -> Option<(ScreenId, SceneId)> {
+        self.canvas_editor.as_ref().map(|e| (e.screen, e.scene))
+    }
+
+    fn open_editor(&mut self, screen: ScreenId, scene: SceneId) {
+        self.editing.insert(screen, scene);
+        self.canvas_editor = Some(CanvasEditor::new(screen, scene));
+    }
+
+    /// Selects an element and closes the canvas editor, for the UI snapshot
+    /// test.
+    #[cfg(test)]
+    pub(crate) fn select_source_for_test(&mut self, source: SourceId) {
+        self.canvas_editor = None;
+        self.selected_item = None;
+        self.selected_source = Some(source);
+    }
+
+    /// Opens the canvas editor with safe areas and a selected layer, for the
+    /// UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn edit_for_test(&mut self, screen: ScreenId, scene: SceneId, item: ItemId) {
+        self.open_editor(screen, scene);
+        if let Some(editor) = &mut self.canvas_editor {
+            editor.safe_areas = true;
+        }
+        self.selected_item = Some(item);
     }
 
     pub(crate) fn engine(&self) -> &EngineHandle {
@@ -218,7 +295,13 @@ impl Workspace {
                     .fill(palette::BG_APP)
                     .inner_margin(egui::Margin::same(8)),
             )
-            .show(ui, |ui| self.columns(ui, &snap));
+            .show(ui, |ui| {
+                if self.canvas_editor.is_some() {
+                    self.editor_panel(ui, &snap);
+                } else {
+                    self.columns(ui, &snap);
+                }
+            });
         self.dialogs(ui.ctx(), &snap);
     }
 
@@ -277,6 +360,63 @@ impl Workspace {
                     }
                     if ui.button(t("clear-all")).clicked() {
                         self.run(Command::ScreenClear { screen: None });
+                    }
+                    ui.add_space(8.0);
+                    let spec = snap.project.settings.default_transition;
+                    let picker = tf(
+                        "transition-picker",
+                        &[("summary", &transition_summary(&spec))],
+                    );
+                    ui.menu_button(picker, |ui| {
+                        ui.label(RichText::new(t("transition-default")).strong());
+                        let mut edited = spec;
+                        if transition_editor(ui, &mut edited) {
+                            self.run(Command::ProjectUpdate {
+                                mode: None,
+                                transition: Some(edited),
+                            });
+                        }
+                    })
+                    .response
+                    .on_hover_text(t("transition-default-hint"));
+                    ui.add_space(8.0);
+                    let panicked = snap.live.screens.values().any(|s| s.panic.is_some());
+                    if ui
+                        .button(t("panic-black"))
+                        .on_hover_text(t("panic-black-hint"))
+                        .clicked()
+                    {
+                        self.run(Command::ScreenPanic {
+                            screen: None,
+                            to: Panic::Black,
+                        });
+                    }
+                    if ui
+                        .button(t("panic-logo"))
+                        .on_hover_text(t("panic-logo-hint"))
+                        .clicked()
+                    {
+                        self.run(Command::ScreenPanic {
+                            screen: None,
+                            to: Panic::Logo,
+                        });
+                    }
+                    ui.add_space(8.0);
+                    self.outputs_button(ui, snap);
+                    if panicked {
+                        let restore = egui::Button::new(
+                            RichText::new(t("panic-restore"))
+                                .color(Color32::BLACK)
+                                .strong(),
+                        )
+                        .fill(palette::WARN);
+                        if ui
+                            .add(restore)
+                            .on_hover_text(t("panic-restore-hint"))
+                            .clicked()
+                        {
+                            self.run(Command::ScreenRestore { screen: None });
+                        }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
@@ -382,6 +522,7 @@ impl Workspace {
                                 if ui.small_button(t("screen-settings")).clicked() {
                                     self.screen_settings = Some(screen.id);
                                 }
+                                self.engage_chip(ui, snap, screen.id);
                                 let link = if screen.linked {
                                     t("linked")
                                 } else {
@@ -412,7 +553,7 @@ impl Workspace {
                         ui.label(
                             RichText::new(format!(
                                 "{} · {}×{} · {} fps · {}",
-                                t("placeholder"),
+                                self.output_summary(snap, screen.id),
                                 screen.canvas.width,
                                 screen.canvas.height,
                                 screen.fps.label(),
@@ -426,7 +567,70 @@ impl Workspace {
                         );
                         ui.add_space(6.0);
 
-                        monitor(ui, project, screen, live.program, palette::LIVE, t("live"));
+                        let canvas = self.canvases.get(&screen.id).copied();
+                        if let Some(stats) = self.render_stats.get(&screen.id) {
+                            ui.label(
+                                egui::RichText::new(render_stats(stats))
+                                    .small()
+                                    .color(palette::TEXT_DIM),
+                            );
+                        }
+                        let status = live.panic.map(|p| match p {
+                            Panic::Black => t("panic-status-black"),
+                            Panic::Logo => t("panic-status-logo"),
+                        });
+                        let program = monitor(
+                            ui,
+                            project,
+                            screen,
+                            live.program,
+                            canvas.map(|c| c[0]),
+                            palette::LIVE,
+                            t("live"),
+                            status,
+                        );
+                        if program.double_clicked()
+                            && let Some(scene) = live.program
+                        {
+                            self.open_editor(screen.id, scene);
+                        }
+                        ui.horizontal(|ui| {
+                            let target = Some(Ref::from(screen.id));
+                            if live.panic.is_some() {
+                                if ui.small_button(t("panic-restore")).clicked() {
+                                    self.run(Command::ScreenRestore { screen: target });
+                                }
+                            } else {
+                                if ui.small_button(t("panic-black")).clicked() {
+                                    self.run(Command::ScreenPanic {
+                                        screen: target.clone(),
+                                        to: Panic::Black,
+                                    });
+                                }
+                                let logo = ui
+                                    .add_enabled(
+                                        screen.logo.is_some(),
+                                        egui::Button::new(t("panic-logo")).small(),
+                                    )
+                                    .on_disabled_hover_text(t("logo-missing-hint"));
+                                if logo.clicked() {
+                                    self.run(Command::ScreenPanic {
+                                        screen: target,
+                                        to: Panic::Logo,
+                                    });
+                                }
+                            }
+                            if let Some(spec) = screen.transition {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(transition_summary(&spec))
+                                            .small()
+                                            .color(palette::TEXT_DIM),
+                                    )
+                                    .on_hover_text(t("transition-own-hint"));
+                                });
+                            }
+                        });
                         if mode == Mode::Studio {
                             ui.add_space(4.0);
                             let take = egui::Button::new(t("transition"))
@@ -438,14 +642,21 @@ impl Workspace {
                                 });
                             }
                             ui.add_space(4.0);
-                            monitor(
+                            let preview = monitor(
                                 ui,
                                 project,
                                 screen,
                                 live.preview,
+                                canvas.map(|c| c[1]),
                                 palette::PREVIEW,
                                 t("preview"),
+                                None,
                             );
+                            if preview.double_clicked()
+                                && let Some(scene) = live.preview
+                            {
+                                self.open_editor(screen.id, scene);
+                            }
                         }
                         ui.add_space(8.0);
 
@@ -515,6 +726,9 @@ impl Workspace {
                         });
                     }
                     response.context_menu(|ui| {
+                        if ui.button(t("edit-canvas")).clicked() {
+                            self.open_editor(screen.id, scene.id);
+                        }
                         if ui.button(t("rename")).clicked() {
                             self.rename = Some(Rename {
                                 target: RenameTarget::Scene(scene.id),
@@ -716,7 +930,7 @@ impl Workspace {
         egui::ScrollArea::vertical().show(ui, |ui| {
             let project = &snap.project;
             if let Some((_, _, item)) = self.selected_item.and_then(|id| project.item(id)) {
-                self.item_inspector(ui, project, item);
+                self.item_inspector(ui, project, &snap.live, item);
             } else if let Some(source) =
                 self.selected_source.and_then(|id| project.sources.get(&id))
             {
@@ -727,6 +941,9 @@ impl Workspace {
                         .color(palette::TEXT_DIM),
                 );
                 ui.add_space(8.0);
+                self.media_file(ui, source);
+                self.video_controls(ui, &snap.live, source);
+                self.slideshow(ui, &snap.live, source);
                 self.source_defaults(ui, source.id, &source.props);
             } else {
                 ui.label(RichText::new(t("inspector-empty")).color(palette::TEXT_DIM));
@@ -734,7 +951,13 @@ impl Workspace {
         });
     }
 
-    fn item_inspector(&mut self, ui: &mut egui::Ui, project: &Project, item: &SceneItem) {
+    fn item_inspector(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        live: &LiveState,
+        item: &SceneItem,
+    ) {
         let Some(source) = project.sources.get(&item.source) else {
             return;
         };
@@ -843,7 +1066,523 @@ impl Workspace {
         }
         ui.add_space(10.0);
         section(ui, t("global-defaults"));
+        self.media_file(ui, source);
+        self.video_controls(ui, live, source);
+        self.slideshow(ui, live, source);
         self.source_defaults(ui, source.id, &source.props);
+    }
+
+    /// A video's position and length, Loop, and Play/Pause and Restart.
+    fn video_controls(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
+        let (path, looping, audio) = match &source.kind {
+            SourceKind::Video { path, looping } => (path, looping, false),
+            SourceKind::Audio { path, looping } => (path, looping, true),
+            _ => return,
+        };
+        let id = Ref::from(source.id);
+        let state = live.media(source.id);
+        let status = self.video_status.get(&source.id);
+        if let Some(PlayStatus::Failed(why)) = status {
+            ui.label(
+                RichText::new(tf("video-failed", &[("reason", why)]))
+                    .small()
+                    .color(palette::WARN),
+            );
+        }
+        let now = probs_core::clock::now_ms();
+        if let Some(PlayStatus::Ready { duration_ms }) = status {
+            let at = probs_media::video::file_time(
+                probs_media::Playhead {
+                    media_ms: state.media_ms(now),
+                    looping: *looping,
+                    playing: state.playing,
+                },
+                *duration_ms,
+            );
+            ui.label(format!("{} / {}", clock_time(at), clock_time(*duration_ms)));
+            if state.playing {
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            }
+        }
+        ui.horizontal(|ui| {
+            let (label, command) = if state.playing {
+                (t("video-pause"), Command::MediaPause { source: id.clone() })
+            } else {
+                (t("video-play"), Command::MediaPlay { source: id.clone() })
+            };
+            if ui.button(label).clicked() {
+                self.run(command);
+            }
+            if ui.button(t("video-restart")).clicked() {
+                self.run(Command::MediaRestart { source: id.clone() });
+            }
+            let mut looped = *looping;
+            if ui.checkbox(&mut looped, t("video-loop")).changed() {
+                self.run(Command::SourceUpdate {
+                    source: id.clone(),
+                    name: None,
+                    kind: Some(if audio {
+                        SourceKind::Audio {
+                            path: path.clone(),
+                            looping: looped,
+                        }
+                    } else {
+                        SourceKind::Video {
+                            path: path.clone(),
+                            looping: looped,
+                        }
+                    }),
+                });
+            }
+        });
+        ui.label(
+            RichText::new(t(if audio {
+                "audio-element-hint"
+            } else {
+                "video-hint"
+            }))
+            .small()
+            .color(palette::TEXT_DIM),
+        );
+        ui.add_space(6.0);
+    }
+
+    /// A slideshow's slides, where it is, and its controls: previous, play or
+    /// pause, next, the time per slide and the dissolve; a click on a slide
+    /// shows it.
+    fn slideshow(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
+        let SourceKind::Slideshow {
+            folder,
+            files,
+            interval_ms,
+            fade_ms,
+        } = &source.kind
+        else {
+            return;
+        };
+        let slides =
+            probs_render::slide_files(folder.as_deref(), files, &self.slide_folders).to_vec();
+        let id = Ref::from(source.id);
+        ui.horizontal(|ui| {
+            let (label, shown) = match folder {
+                Some(folder) => (
+                    t("slideshow-folder"),
+                    folder.file_name().map_or_else(
+                        || folder.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    ),
+                ),
+                None => (
+                    t("slideshow-images"),
+                    tf("slideshow-count", &[("count", &files.len())]),
+                ),
+            };
+            ui.label(RichText::new(label).color(palette::TEXT_DIM));
+            let response = ui.label(shown);
+            if let Some(folder) = folder {
+                response.on_hover_text(folder.display().to_string());
+            }
+            if ui.small_button(t("change-file")).clicked() {
+                let picked = if folder.is_some() {
+                    rfd::FileDialog::new()
+                        .pick_folder()
+                        .map(|f| (Some(f), Vec::new()))
+                } else {
+                    pick_images().map(|files| (None, files))
+                };
+                if let Some((folder, files)) = picked {
+                    self.run(Command::SourceUpdate {
+                        source: id.clone(),
+                        name: None,
+                        kind: Some(SourceKind::Slideshow {
+                            folder,
+                            files,
+                            interval_ms: *interval_ms,
+                            fade_ms: *fade_ms,
+                        }),
+                    });
+                }
+            }
+        });
+        if let Some(warning) = slideshow_warning(folder.as_deref(), &slides) {
+            ui.label(RichText::new(warning).small().color(palette::WARN));
+        }
+
+        let now = probs_core::clock::now_ms();
+        let state = live.slideshow(source.id);
+        let pos = state.at(now, *interval_ms, *fade_ms);
+        let current = slide_index(pos.current, slides.len());
+        if pos.next_change_ms != u64::MAX {
+            let wait = pos.next_change_ms.saturating_sub(now).clamp(16, 60_000);
+            ui.ctx().request_repaint_after(Duration::from_millis(wait));
+        }
+        if let Some(i) = current {
+            let name = slides[i]
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.label(tf(
+                "slideshow-slide",
+                &[("n", &(i + 1)), ("count", &slides.len()), ("name", &name)],
+            ));
+            if let Some(warning) = self.media_status.get(&slides[i]).and_then(status_warning) {
+                ui.label(RichText::new(warning).small().color(palette::WARN));
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!slides.is_empty(), |ui| {
+                if ui.button(t("slideshow-previous")).clicked() {
+                    self.run(Command::SlideshowPrevious { source: id.clone() });
+                }
+                let (label, command) = if state.playing {
+                    (
+                        t("slideshow-pause"),
+                        Command::SlideshowPause { source: id.clone() },
+                    )
+                } else {
+                    (
+                        t("slideshow-play"),
+                        Command::SlideshowPlay { source: id.clone() },
+                    )
+                };
+                if ui.button(label).clicked() {
+                    self.run(command);
+                }
+                if ui.button(t("slideshow-next")).clicked() {
+                    self.run(Command::SlideshowNext { source: id.clone() });
+                }
+            });
+        });
+        let mut interval = f64::from(*interval_ms) / 1000.0;
+        let mut fade = f64::from(*fade_ms) / 1000.0;
+        let mut changed = false;
+        egui::Grid::new(("slideshow-timing", source.id))
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label(RichText::new(t("slideshow-interval")).color(palette::TEXT_DIM));
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut interval)
+                            .range(0.5..=3600.0)
+                            .speed(0.1)
+                            .suffix(format!(" {}", t("seconds-unit"))),
+                    )
+                    .changed();
+                ui.end_row();
+                ui.label(RichText::new(t("slideshow-fade")).color(palette::TEXT_DIM));
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut fade)
+                            .range(0.0..=10.0)
+                            .speed(0.05)
+                            .suffix(format!(" {}", t("seconds-unit"))),
+                    )
+                    .on_hover_text(t("slideshow-fade-hint"))
+                    .changed();
+                ui.end_row();
+            });
+        if changed {
+            self.run(Command::SourceUpdate {
+                source: id.clone(),
+                name: None,
+                kind: Some(SourceKind::Slideshow {
+                    folder: folder.clone(),
+                    files: files.clone(),
+                    interval_ms: (interval * 1000.0).round() as u32,
+                    fade_ms: (fade * 1000.0).round() as u32,
+                }),
+            });
+        }
+        if !slides.is_empty() {
+            egui::CollapsingHeader::new(tf("slideshow-slides", &[("count", &slides.len())]))
+                .id_salt(("slides", source.id))
+                .show(ui, |ui| {
+                    for (i, path) in slides.iter().enumerate() {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if ui
+                            .selectable_label(current == Some(i), format!("{}. {name}", i + 1))
+                            .clicked()
+                        {
+                            self.run(Command::SlideshowGoTo {
+                                source: id.clone(),
+                                slide: i,
+                            });
+                        }
+                    }
+                });
+        }
+        ui.add_space(6.0);
+    }
+
+    /// The canvas editor in place of the columns: a header, the scene's
+    /// layers on the left, and the canvas with handles.
+    fn editor_panel(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let project = &snap.project;
+        let Some(editor) = &self.canvas_editor else {
+            return;
+        };
+        let (screen_id, scene_id) = (editor.screen, editor.scene);
+        let (Some(screen), Some(scene)) = (project.screen(screen_id), project.scene(scene_id))
+        else {
+            self.canvas_editor = None;
+            return;
+        };
+        let live = snap.live.screen(screen_id);
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("edit-canvas-title")).font(fonts::semibold(15.0)));
+            ui.label(
+                RichText::new(format!(
+                    "{} · {} · {}×{}",
+                    screen.name, scene.name, screen.canvas.width, screen.canvas.height
+                ))
+                .color(palette::TEXT_DIM),
+            );
+            if live.program == Some(scene_id) {
+                ui.label(
+                    RichText::new(t("edit-canvas-on-air"))
+                        .small()
+                        .color(Color32::WHITE)
+                        .background_color(palette::LIVE),
+                )
+                .on_hover_text(t("edit-canvas-on-air-hint"));
+            } else if live.preview == Some(scene_id) {
+                ui.label(
+                    RichText::new(t("edit-canvas-in-preview"))
+                        .small()
+                        .color(Color32::BLACK)
+                        .background_color(palette::PREVIEW),
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button(t("done")).clicked() {
+                    close = true;
+                }
+                if let Some(editor) = &mut self.canvas_editor {
+                    ui.checkbox(&mut editor.snapping, t("edit-canvas-snap"))
+                        .on_hover_text(t("edit-canvas-snap-hint"));
+                    ui.checkbox(&mut editor.safe_areas, t("edit-canvas-safe-areas"))
+                        .on_hover_text(t("edit-canvas-safe-areas-hint"));
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        let items = screen
+            .instances
+            .get(&scene_id)
+            .map(|i| i.items.as_slice())
+            .unwrap_or_default();
+        let selected = self
+            .selected_item
+            .filter(|id| items.iter().any(|i| i.id == *id));
+        let mut area = ui.available_rect_before_wrap();
+        let footer = egui::Rect::from_min_max(egui::pos2(area.min.x, area.max.y - 18.0), area.max);
+        area.max.y = footer.min.y - 4.0;
+        let layers = egui::Rect::from_min_size(area.min, vec2(200.0, area.height()));
+        area.min.x = layers.max.x + 8.0;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(layers), |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.layer_stack(ui, snap, screen, scene_id));
+        });
+        let texture = self
+            .editor_canvas
+            .filter(|(s, sc, _)| *s == screen_id && *sc == scene_id)
+            .map(|(_, _, texture)| texture);
+        let canvas = [screen.canvas.width, screen.canvas.height];
+        let actions = match &mut self.canvas_editor {
+            Some(editor) => editor.show(ui, area, canvas, items, texture, selected),
+            None => Vec::new(),
+        };
+        for action in actions {
+            match action {
+                EditorAction::Select(item) => {
+                    self.selected_item = item;
+                    self.selected_source = None;
+                }
+                EditorAction::Update(item, transform) => {
+                    self.run(Command::ItemUpdate {
+                        item,
+                        name: None,
+                        transform: Some(transform),
+                        opacity: None,
+                        visible: None,
+                        locked: None,
+                        blend: None,
+                    });
+                }
+            }
+        }
+        let hint = match selected.and_then(|id| items.iter().find(|i| i.id == id)) {
+            Some(item) => {
+                let t = item.transform;
+                format!(
+                    "X {:.0} · Y {:.0} · {:.0} × {:.0} · {:.1}°   —   {}",
+                    t.x,
+                    t.y,
+                    t.width,
+                    t.height,
+                    t.rotation,
+                    crate::i18n::t("edit-canvas-help")
+                )
+            }
+            None => t("edit-canvas-help").to_owned(),
+        };
+        ui.painter().text(
+            footer.left_center(),
+            egui::Align2::LEFT_CENTER,
+            hint,
+            egui::FontId::proportional(11.0),
+            palette::TEXT_DIM,
+        );
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let dragging = self
+            .canvas_editor
+            .as_ref()
+            .is_some_and(CanvasEditor::dragging);
+        if close || (escape && !dragging && !ui.ctx().egui_wants_keyboard_input()) {
+            self.canvas_editor = None;
+        }
+    }
+
+    /// "Placeholder", or the names of the screen's outputs.
+    fn output_summary(&self, snap: &Snapshot, screen: ScreenId) -> String {
+        let names: Vec<&str> = snap.outputs.of(screen).map(|b| b.target.name()).collect();
+        if names.is_empty() {
+            t("placeholder").to_owned()
+        } else {
+            names.join(", ")
+        }
+    }
+
+    /// On air / Off for a screen with outputs; a click toggles them all.
+    fn engage_chip(&mut self, ui: &mut egui::Ui, snap: &Snapshot, screen: ScreenId) {
+        let ids: Vec<OutputId> = snap.outputs.of(screen).map(|b| b.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let live = ids.iter().any(|id| snap.live.engaged.contains(id));
+        let missing = snap
+            .outputs
+            .of(screen)
+            .any(|b| snap.live.engaged.contains(&b.id) && !self.display_connected(&b.target));
+        let (text, fg, bg) = if missing {
+            (t("output-not-connected"), Color32::BLACK, palette::WARN)
+        } else if live {
+            (t("output-on-air"), Color32::WHITE, palette::LIVE)
+        } else {
+            (t("output-off"), palette::TEXT_DIM, palette::BG_RAISED)
+        };
+        let chip = egui::Button::new(RichText::new(text).small().color(fg))
+            .small()
+            .fill(bg);
+        let hint = if missing {
+            t("output-missing-hint")
+        } else if live {
+            t("output-disengage-hint")
+        } else {
+            t("output-engage-hint")
+        };
+        if ui.add(chip).on_hover_text(hint).clicked() {
+            let screen = Some(Ref::from(screen));
+            self.run(if live {
+                Command::OutputDisengage {
+                    screen,
+                    output: None,
+                }
+            } else {
+                Command::OutputEngage {
+                    screen,
+                    output: None,
+                }
+            });
+        }
+    }
+
+    /// Engage all / disengage all outputs (shown when any exist).
+    fn outputs_button(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let any = snap
+            .outputs
+            .bindings
+            .iter()
+            .any(|b| snap.project.screen(b.screen).is_some());
+        if !any {
+            return;
+        }
+        if snap.outputs.any_engaged(&snap.project, &snap.live) {
+            let button = egui::Button::new(
+                RichText::new(t("outputs-live"))
+                    .color(Color32::WHITE)
+                    .strong(),
+            )
+            .fill(palette::LIVE);
+            if ui
+                .add(button)
+                .on_hover_text(t("outputs-live-hint"))
+                .clicked()
+            {
+                self.run(Command::OutputDisengage {
+                    screen: None,
+                    output: None,
+                });
+            }
+        } else if ui
+            .button(t("outputs-engage"))
+            .on_hover_text(t("outputs-engage-hint"))
+            .clicked()
+        {
+            self.run(Command::OutputEngage {
+                screen: None,
+                output: None,
+            });
+        }
+    }
+
+    fn display_connected(&self, target: &OutputTarget) -> bool {
+        match target {
+            OutputTarget::Display { uuid, .. } => self.displays.iter().any(|d| d.uuid == *uuid),
+            OutputTarget::AudioDevice { uid, .. } => {
+                self.audio_devices.iter().any(|d| d.uid == *uid)
+            }
+        }
+    }
+
+    /// The file of an image or video element: its name, its status, and a
+    /// button to pick another file.
+    fn media_file(&mut self, ui: &mut egui::Ui, source: &Source) {
+        let Some((path, kind)) = FileKind::of(&source.kind) else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("file")).color(palette::TEXT_DIM));
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            ui.label(name).on_hover_text(path.display().to_string());
+            if ui.small_button(t("change-file")).clicked()
+                && let Some(new) = pick_media(kind)
+            {
+                let looping = matches!(
+                    source.kind,
+                    SourceKind::Video { looping: true, .. }
+                        | SourceKind::Audio { looping: true, .. }
+                );
+                self.run(Command::SourceUpdate {
+                    source: Ref::from(source.id),
+                    name: None,
+                    kind: Some(kind.source(new, looping)),
+                });
+            }
+        });
+        if let Some(warning) = self.media_status.get(path).and_then(status_warning) {
+            ui.label(RichText::new(warning).small().color(palette::WARN));
+        }
+        ui.add_space(6.0);
     }
 
     fn source_defaults(
@@ -905,23 +1644,32 @@ impl Workspace {
                         }
                     }
                     ui.separator();
-                    for (label, video) in [(t("kind-image"), false), (t("kind-video"), true)] {
+                    if ui.button(t("kind-slideshow-folder")).clicked() {
+                        ui.close();
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            let name = folder.file_name().map_or_else(
+                                || t("kind-slideshow").to_owned(),
+                                |n| n.to_string_lossy().into_owned(),
+                            );
+                            self.create_source(&name, new_slideshow(Some(folder), Vec::new()));
+                        }
+                    }
+                    if ui.button(t("kind-slideshow-images")).clicked() {
+                        ui.close();
+                        if let Some(files) = pick_images() {
+                            self.create_source(t("kind-slideshow"), new_slideshow(None, files));
+                        }
+                    }
+                    for kind in [FileKind::Image, FileKind::Video, FileKind::Audio] {
+                        let label = kind.label();
                         if ui.button(format!("{label}…")).clicked() {
                             ui.close();
-                            if let Some(path) = pick_media(video) {
+                            if let Some(path) = pick_media(kind) {
                                 let name = path.file_stem().map_or_else(
                                     || label.to_owned(),
                                     |n| n.to_string_lossy().into_owned(),
                                 );
-                                let kind = if video {
-                                    SourceKind::Video {
-                                        path,
-                                        looping: true,
-                                    }
-                                } else {
-                                    SourceKind::Image { path }
-                                };
-                                self.create_source(&name, kind);
+                                self.create_source(&name, kind.source(path, true));
                             }
                         }
                     }
@@ -948,11 +1696,42 @@ impl Workspace {
                                 .show(ui, |ui| {
                                     ui.vertical(|ui| {
                                         ui.label(&source.name);
-                                        ui.label(
-                                            RichText::new(source.kind.label())
-                                                .small()
-                                                .color(palette::TEXT_DIM),
-                                        );
+                                        let warning = match &source.kind {
+                                            SourceKind::Image { path } => self
+                                                .media_status
+                                                .get(path)
+                                                .filter(|s| **s != MediaStatus::Loading)
+                                                .and_then(status_warning),
+                                            SourceKind::Video { .. } | SourceKind::Audio { .. } => {
+                                                match self.video_status.get(&source.id) {
+                                                    Some(PlayStatus::Failed(why)) => {
+                                                        Some(tf("video-failed", &[("reason", why)]))
+                                                    }
+                                                    _ => None,
+                                                }
+                                            }
+                                            SourceKind::Slideshow { folder, files, .. } => {
+                                                slideshow_warning(
+                                                    folder.as_deref(),
+                                                    probs_render::slide_files(
+                                                        folder.as_deref(),
+                                                        files,
+                                                        &self.slide_folders,
+                                                    ),
+                                                )
+                                            }
+                                            _ => None,
+                                        };
+                                        match warning {
+                                            Some(warning) => ui.label(
+                                                RichText::new(warning).small().color(palette::WARN),
+                                            ),
+                                            None => ui.label(
+                                                RichText::new(source.kind.label())
+                                                    .small()
+                                                    .color(palette::TEXT_DIM),
+                                            ),
+                                        };
                                     });
                                 });
                         })
@@ -1071,6 +1850,18 @@ impl Workspace {
     fn screen_settings_ui(&mut self, ui: &mut egui::Ui, screen: &Screen) {
         let mut update = screen_update(screen.id, |_| {});
         let mut changed = false;
+        let mut reset_transition = false;
+        let mut logo: Option<Option<SourceId>> = None;
+        let mut output_commands = Vec::new();
+        let snap = self.engine.snapshot();
+        let project_transition = snap.project.settings.default_transition;
+        let images: Vec<(SourceId, String)> = snap
+            .project
+            .sources
+            .values()
+            .filter(|s| matches!(s.kind, SourceKind::Image { .. }))
+            .map(|s| (s.id, s.name.clone()))
+            .collect();
         egui::Grid::new("screen-settings-grid")
             .num_columns(2)
             .show(ui, |ui| {
@@ -1136,16 +1927,117 @@ impl Workspace {
                 }
                 ui.end_row();
 
+                ui.label(t("transition"));
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let own = screen.transition.is_some();
+                        if ui.selectable_label(!own, t("transition-inherit")).clicked() && own {
+                            reset_transition = true;
+                        }
+                        if ui.selectable_label(own, t("transition-custom")).clicked()
+                            && !own
+                            && let Command::ScreenUpdate { transition, .. } = &mut update
+                        {
+                            *transition = Some(project_transition);
+                            changed = true;
+                        }
+                    });
+                    if let Some(mut spec) = screen.transition
+                        && transition_editor(ui, &mut spec)
+                        && let Command::ScreenUpdate { transition, .. } = &mut update
+                    {
+                        *transition = Some(spec);
+                        changed = true;
+                    }
+                });
+                ui.end_row();
+
+                ui.label(t("logo"));
+                let name_of = |id: Option<SourceId>| {
+                    id.and_then(|id| images.iter().find(|(i, _)| *i == id))
+                        .map_or_else(|| t("logo-none").to_owned(), |(_, n)| n.clone())
+                };
+                let mut picked = screen.logo;
+                egui::ComboBox::from_id_salt("logo")
+                    .selected_text(name_of(picked))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut picked, None, t("logo-none"));
+                        for (id, name) in &images {
+                            ui.selectable_value(&mut picked, Some(*id), name);
+                        }
+                    })
+                    .response
+                    .on_hover_text(t("logo-hint"));
+                if picked != screen.logo {
+                    logo = Some(picked);
+                }
+                ui.end_row();
+
+                ui.label(t("audio"));
+                ui.horizontal(|ui| {
+                    let mut gain = screen.audio.gain_db;
+                    let slider = ui.add_enabled(
+                        !screen.audio.muted,
+                        egui::Slider::new(&mut gain, -60.0..=12.0)
+                            .suffix(" dB")
+                            .fixed_decimals(1),
+                    );
+                    if slider.changed() {
+                        output_commands.push(Command::ScreenSetAudio {
+                            screen: Ref::from(screen.id),
+                            gain_db: Some(gain),
+                            muted: None,
+                        });
+                    }
+                    if slider.double_clicked() {
+                        output_commands.push(Command::ScreenSetAudio {
+                            screen: Ref::from(screen.id),
+                            gain_db: Some(0.0),
+                            muted: None,
+                        });
+                    }
+                    let mut muted = screen.audio.muted;
+                    if ui.checkbox(&mut muted, t("audio-mute")).changed() {
+                        output_commands.push(Command::ScreenSetAudio {
+                            screen: Ref::from(screen.id),
+                            gain_db: None,
+                            muted: Some(muted),
+                        });
+                    }
+                })
+                .response
+                .on_hover_text(t("audio-hint"));
+                ui.end_row();
+
                 ui.label(t("output"));
-                ui.label(
-                    RichText::new(t("output-placeholder-hint"))
-                        .small()
-                        .color(palette::TEXT_DIM),
-                );
+                ui.vertical(|ui| {
+                    outputs_editor(
+                        ui,
+                        &snap,
+                        screen.id,
+                        &self.displays,
+                        &self.audio_devices,
+                        &mut output_commands,
+                    )
+                });
                 ui.end_row();
             });
         if changed {
             self.run(update);
+        }
+        if reset_transition {
+            self.run(Command::ScreenResetTransition {
+                screen: Ref::from(screen.id),
+            });
+        }
+        for command in output_commands {
+            self.run(command);
+        }
+        if let Some(logo) = logo {
+            self.run(Command::ScreenSetLogo {
+                screen: Ref::from(screen.id),
+                source: logo.map(Ref::from),
+            });
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -1260,15 +2152,49 @@ fn simple_kinds() -> [(&'static str, SourceKind); 7] {
     ]
 }
 
-fn pick_media(video: bool) -> Option<PathBuf> {
-    let (name, extensions): (&str, &[&str]) = if video {
-        (t("kind-video"), &["mp4", "mov", "m4v"])
-    } else {
-        (
-            t("kind-image"),
-            &["png", "jpg", "jpeg", "heic", "tif", "tiff", "gif", "webp"],
-        )
+/// The kinds of element made from one file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileKind {
+    Image,
+    Video,
+    Audio,
+}
+
+impl FileKind {
+    fn of(kind: &SourceKind) -> Option<(&PathBuf, Self)> {
+        match kind {
+            SourceKind::Image { path } => Some((path, Self::Image)),
+            SourceKind::Video { path, .. } => Some((path, Self::Video)),
+            SourceKind::Audio { path, .. } => Some((path, Self::Audio)),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Image => t("kind-image"),
+            Self::Video => t("kind-video"),
+            Self::Audio => t("kind-audio"),
+        }
+    }
+
+    /// The element for `path`, keeping `looping` from the one it replaces.
+    fn source(self, path: PathBuf, looping: bool) -> SourceKind {
+        match self {
+            Self::Image => SourceKind::Image { path },
+            Self::Video => SourceKind::Video { path, looping },
+            Self::Audio => SourceKind::Audio { path, looping },
+        }
+    }
+}
+
+fn pick_media(kind: FileKind) -> Option<PathBuf> {
+    let extensions: &[&str] = match kind {
+        FileKind::Video => &["mp4", "mov", "m4v"],
+        FileKind::Audio => &["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf"],
+        FileKind::Image => &["png", "jpg", "jpeg", "heic", "tif", "tiff", "gif", "webp"],
     };
+    let name = kind.label();
     rfd::FileDialog::new()
         .add_filter(name, extensions)
         .pick_file()
@@ -1338,6 +2264,231 @@ fn override_dot(ui: &mut egui::Ui, overridden: bool) {
     });
 }
 
+/// A screen's outputs in Screen settings: each with its state, engage and
+/// remove, plus a picker to add a connected display.
+fn outputs_editor(
+    ui: &mut egui::Ui,
+    snap: &Snapshot,
+    screen: ScreenId,
+    displays: &[DisplayChoice],
+    audio_devices: &[AudioDevice],
+    commands: &mut Vec<Command>,
+) {
+    let bindings: Vec<&OutputBinding> = snap.outputs.of(screen).collect();
+    if bindings.is_empty() {
+        ui.label(
+            RichText::new(t("output-none-hint"))
+                .small()
+                .color(palette::TEXT_DIM),
+        );
+    }
+    for binding in &bindings {
+        let (name, connected) = match &binding.target {
+            OutputTarget::Display { uuid, name } => {
+                (name, displays.iter().any(|d| d.uuid == *uuid))
+            }
+            OutputTarget::AudioDevice { uid, name } => {
+                (name, audio_devices.iter().any(|d| d.uid == *uid))
+            }
+        };
+        let engaged = snap.live.engaged.contains(&binding.id);
+        ui.horizontal(|ui| {
+            ui.label(name);
+            let (state, colour) = match (connected, engaged) {
+                (false, _) => (t("output-not-connected"), palette::WARN),
+                (true, true) => (t("output-on-air"), palette::LIVE_TEXT),
+                (true, false) => (t("output-off"), palette::TEXT_DIM),
+            };
+            ui.label(RichText::new(state).small().color(colour));
+            let toggle = if engaged {
+                t("output-disengage")
+            } else {
+                t("output-engage")
+            };
+            if ui.small_button(toggle).clicked() {
+                let output = Some(binding.id);
+                commands.push(if engaged {
+                    Command::OutputDisengage {
+                        screen: None,
+                        output,
+                    }
+                } else {
+                    Command::OutputEngage {
+                        screen: None,
+                        output,
+                    }
+                });
+            }
+            if ui.small_button(t("remove")).clicked() {
+                commands.push(Command::OutputRemove { output: binding.id });
+            }
+        });
+    }
+    let unused: Vec<&DisplayChoice> = displays
+        .iter()
+        .filter(|d| {
+            !bindings
+                .iter()
+                .any(|b| matches!(&b.target, OutputTarget::Display { uuid, .. } if *uuid == d.uuid))
+        })
+        .collect();
+    ui.menu_button(t("output-add-display"), |ui| {
+        if unused.is_empty() {
+            ui.label(RichText::new(t("output-no-displays")).color(palette::TEXT_DIM));
+        }
+        for display in unused {
+            let mut label = format!("{} · {}×{}", display.name, display.size[0], display.size[1]);
+            if display.hosts_control {
+                label = tf("output-display-control", &[("display", &label)]);
+            }
+            if ui.button(label).clicked() {
+                commands.push(Command::OutputAdd {
+                    screen: Ref::from(screen),
+                    target: OutputTarget::Display {
+                        uuid: display.uuid.clone(),
+                        name: display.name.clone(),
+                    },
+                });
+                ui.close();
+            }
+        }
+    });
+    let unused: Vec<&AudioDevice> = audio_devices
+        .iter()
+        .filter(|d| {
+            !bindings.iter().any(
+                |b| matches!(&b.target, OutputTarget::AudioDevice { uid, .. } if *uid == d.uid),
+            )
+        })
+        .collect();
+    ui.menu_button(t("output-add-sound"), |ui| {
+        if unused.is_empty() {
+            ui.label(RichText::new(t("output-no-sound")).color(palette::TEXT_DIM));
+        }
+        for device in unused {
+            if ui.button(&device.name).clicked() {
+                commands.push(Command::OutputAdd {
+                    screen: Ref::from(screen),
+                    target: OutputTarget::AudioDevice {
+                        uid: device.uid.clone(),
+                        name: device.name.clone(),
+                    },
+                });
+                ui.close();
+            }
+        }
+    });
+}
+
+/// "1:05" or "1:02:03".
+fn clock_time(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// A slideshow that changes slides every 5 s with a 1 s dissolve.
+fn new_slideshow(folder: Option<PathBuf>, files: Vec<PathBuf>) -> SourceKind {
+    SourceKind::Slideshow {
+        folder,
+        files,
+        interval_ms: 5000,
+        fade_ms: 1000,
+    }
+}
+
+fn pick_images() -> Option<Vec<PathBuf>> {
+    rfd::FileDialog::new()
+        .add_filter(t("kind-image"), &probs_media::slides::IMAGE_EXTENSIONS)
+        .pick_files()
+        .filter(|files| !files.is_empty())
+}
+
+/// What to tell the operator about a slideshow, if anything: its folder is
+/// missing, or it has no images.
+fn slideshow_warning(folder: Option<&std::path::Path>, slides: &[PathBuf]) -> Option<String> {
+    if !slides.is_empty() {
+        return None;
+    }
+    Some(match folder {
+        Some(folder) if !folder.is_dir() => t("slideshow-folder-missing").to_owned(),
+        _ => t("slideshow-empty").to_owned(),
+    })
+}
+
+/// What to tell the operator about an image file, if anything.
+fn status_warning(status: &MediaStatus) -> Option<String> {
+    match status {
+        MediaStatus::Ready => None,
+        MediaStatus::Loading => Some(t("media-loading").to_owned()),
+        MediaStatus::Missing => Some(t("media-missing").to_owned()),
+        MediaStatus::OnlineOnly => Some(t("media-online-only").to_owned()),
+        MediaStatus::Unreadable(why) => Some(tf("media-unreadable", &[("reason", why)])),
+    }
+}
+
+/// "Fade · 0.5 s", "Dip · 1 s" or "Cut".
+fn transition_summary(spec: &TransitionSpec) -> String {
+    let kind = match spec.kind {
+        TransitionKind::Cut => return t("transition-cut").to_owned(),
+        TransitionKind::Fade => t("transition-fade"),
+        TransitionKind::Dip => t("transition-dip"),
+    };
+    let seconds = format!("{}", f64::from(spec.duration_ms) / 1000.0);
+    tf(
+        "transition-summary",
+        &[
+            ("kind", &kind),
+            ("seconds", &seconds),
+            ("unit", &t("seconds-unit")),
+        ],
+    )
+}
+
+/// Kind, duration and dip colour of a transition; returns whether it changed.
+fn transition_editor(ui: &mut egui::Ui, spec: &mut TransitionSpec) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for (kind, label) in [
+            (TransitionKind::Cut, t("transition-cut")),
+            (TransitionKind::Fade, t("transition-fade")),
+            (TransitionKind::Dip, t("transition-dip-to")),
+        ] {
+            changed |= ui.selectable_value(&mut spec.kind, kind, label).changed();
+        }
+    });
+    if spec.kind != TransitionKind::Cut {
+        ui.horizontal(|ui| {
+            ui.label(t("transition-duration"));
+            let mut seconds = spec.duration_ms as f32 / 1000.0;
+            let drag = egui::DragValue::new(&mut seconds)
+                .range(0.05..=10.0)
+                .speed(0.02)
+                .max_decimals(2)
+                .suffix(format!(" {}", t("seconds-unit")));
+            if ui.add(drag).changed() {
+                spec.duration_ms = (seconds * 1000.0).round() as u32;
+                changed = true;
+            }
+        });
+    }
+    if spec.kind == TransitionKind::Dip {
+        ui.horizontal(|ui| {
+            ui.label(t("colour"));
+            let mut color = to_color32(spec.color);
+            if ui.color_edit_button_srgba(&mut color).changed() {
+                let [r, g, b, _] = color.to_srgba_unmultiplied();
+                spec.color = Rgba { r, g, b, a: 255 };
+                changed = true;
+            }
+        });
+    }
+    changed
+}
+
 fn to_color32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
@@ -1393,22 +2544,58 @@ fn text_field(ui: &mut egui::Ui, id: egui::Id, current: &str) -> Option<String> 
 }
 
 /// A monitor: the canvas in proportion, with a wireframe of the scene.
+/// "50 fps · CPU 0.4 ms · GPU 1.1 ms · 0 dropped", or idle.
+fn render_stats(stats: &ScreenStats) -> String {
+    if stats.fps < 0.5 {
+        return tf("render-idle", &[("target", &stats.target_fps)]);
+    }
+    tf(
+        "render-stats",
+        &[
+            ("fps", &format!("{:.0}", stats.fps)),
+            ("cpu", &format!("{:.1}", stats.frame_ms)),
+            ("gpu", &format!("{:.1}", stats.gpu_ms)),
+            ("dropped", &stats.dropped),
+        ],
+    )
+}
+
+/// A program or preview monitor: the rendered canvas when the render thread
+/// runs, else a wireframe of the scene.
+#[allow(clippy::too_many_arguments)]
 fn monitor(
     ui: &mut egui::Ui,
     project: &Project,
     screen: &Screen,
     scene: Option<SceneId>,
+    canvas: Option<egui::TextureId>,
     border: Color32,
     label: &str,
-) {
+    status: Option<&str>,
+) -> egui::Response {
     let width = ui.available_width();
     let aspect = screen.canvas.height as f32 / screen.canvas.width.max(1) as f32;
     let height = (width * aspect).clamp(40.0, 260.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, Color32::BLACK);
     let scale = rect.width() / screen.canvas.width.max(1) as f32;
-    if let Some(instance) = scene.and_then(|s| screen.instances.get(&s)) {
+    if let Some(texture) = canvas {
+        // Keep the canvas aspect inside the monitor (it may be clamped).
+        let fit = (rect.width() / screen.canvas.width.max(1) as f32)
+            .min(rect.height() / screen.canvas.height.max(1) as f32);
+        let size = vec2(
+            screen.canvas.width as f32 * fit,
+            screen.canvas.height as f32 * fit,
+        );
+        let image = egui::Rect::from_center_size(rect.center(), size);
+        painter.image(
+            texture,
+            image,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else if let Some(instance) = scene.and_then(|s| screen.instances.get(&s)) {
         for item in instance.items.iter().filter(|i| i.visible) {
             let Some(source) = project.sources.get(&item.source) else {
                 continue;
@@ -1462,9 +2649,12 @@ fn monitor(
         }
     }
     painter.rect_stroke(rect, 4.0, Stroke::new(2.0, border), StrokeKind::Inside);
-    let name = scene
-        .and_then(|s| project.scene(s))
-        .map_or_else(|| t("nothing").to_owned(), |s| s.name.clone());
+    let name = match status {
+        Some(status) => status.to_owned(),
+        None => scene
+            .and_then(|s| project.scene(s))
+            .map_or_else(|| t("nothing").to_owned(), |s| s.name.clone()),
+    };
     let chip = egui::Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(0.0, 0.0));
     let galley = painter.layout_no_wrap(
         format!("{label} · {name}"),
@@ -1474,4 +2664,9 @@ fn monitor(
     let bg = egui::Rect::from_min_size(chip.min, galley.size() + vec2(8.0, 4.0));
     painter.rect_filled(bg, 3.0, border.gamma_multiply(0.85));
     painter.galley(bg.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+    if scene.is_some() {
+        response.on_hover_text(t("edit-canvas-hint"))
+    } else {
+        response
+    }
 }

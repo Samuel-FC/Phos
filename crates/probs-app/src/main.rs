@@ -6,16 +6,20 @@
 //!
 //! Design: `docs/ARCHITECTURE.md` §6.
 
+mod canvas_editor;
 mod fonts;
 mod gpu;
 mod i18n;
 mod licences;
 mod logging;
+mod media;
 mod menu;
+mod outputs;
 #[cfg(target_os = "macos")]
 mod permissions_ui;
 mod settings;
 mod shell;
+mod sound;
 mod theme;
 mod ui;
 mod update;

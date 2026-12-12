@@ -9,10 +9,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::ItemId;
+use crate::ids::{ItemId, OutputId};
+use crate::live::Panic;
 use crate::model::{
     BlendMode, FrameRate, Mode, ModeOverride, SourceKind, Transform, TransitionSpec,
 };
+use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
 
 /// An id or a unique name.
@@ -138,6 +140,83 @@ pub enum Command {
         #[serde(default)]
         screen: Option<Ref>,
     },
+    /// Panic button: cut a screen (or every screen) to black or its logo at
+    /// once. Program and preview are kept; taking a scene or
+    /// `screen.restore` ends it.
+    #[serde(rename = "screen.panic")]
+    ScreenPanic {
+        #[serde(default)]
+        screen: Option<Ref>,
+        to: Panic,
+    },
+    /// Ends a panic and fades back to the program.
+    #[serde(rename = "screen.restore")]
+    ScreenRestore {
+        #[serde(default)]
+        screen: Option<Ref>,
+    },
+    /// Shows the next slide of a slideshow (on every screen it is placed).
+    #[serde(rename = "slideshow.next")]
+    SlideshowNext { source: Ref },
+    #[serde(rename = "slideshow.previous")]
+    SlideshowPrevious { source: Ref },
+    /// Shows slide `slide` (counted from 0, in the slideshow's order).
+    #[serde(rename = "slideshow.go_to")]
+    SlideshowGoTo { source: Ref, slide: usize },
+    /// Moves on by itself every interval (the default).
+    #[serde(rename = "slideshow.play")]
+    SlideshowPlay { source: Ref },
+    /// Stays on the slide shown until next, previous, go to or play.
+    #[serde(rename = "slideshow.pause")]
+    SlideshowPause { source: Ref },
+    /// Plays a video on from where it is (videos start by themselves when
+    /// they go on air).
+    #[serde(rename = "media.play")]
+    MediaPlay { source: Ref },
+    #[serde(rename = "media.pause")]
+    MediaPause { source: Ref },
+    /// Plays a video from the beginning.
+    #[serde(rename = "media.restart")]
+    MediaRestart { source: Ref },
+    /// Sends a screen to a display (or later a DeckLink port or NDI) on this
+    /// Mac. Replies with the new output's id. Outputs start disengaged.
+    #[serde(rename = "output.add")]
+    OutputAdd { screen: Ref, target: OutputTarget },
+    #[serde(rename = "output.remove")]
+    OutputRemove { output: OutputId },
+    /// Puts outputs on air: one `output`, every output of a `screen`, or
+    /// every output when neither is given.
+    #[serde(rename = "output.engage")]
+    OutputEngage {
+        #[serde(default)]
+        screen: Option<Ref>,
+        #[serde(default)]
+        output: Option<OutputId>,
+    },
+    /// Takes outputs off air (same targets as `output.engage`).
+    #[serde(rename = "output.disengage")]
+    OutputDisengage {
+        #[serde(default)]
+        screen: Option<Ref>,
+        #[serde(default)]
+        output: Option<OutputId>,
+    },
+    /// A screen's audio: gain in dB and mute (only the fields given).
+    #[serde(rename = "screen.set_audio")]
+    ScreenSetAudio {
+        screen: Ref,
+        #[serde(default)]
+        gain_db: Option<f32>,
+        #[serde(default)]
+        muted: Option<bool>,
+    },
+    /// The image element "Clear to logo" shows on a screen (`null`: none).
+    #[serde(rename = "screen.set_logo")]
+    ScreenSetLogo {
+        screen: Ref,
+        #[serde(default)]
+        source: Option<Ref>,
+    },
 
     // ── Sources ────────────────────────────────────────────────────────
     #[serde(rename = "source.create")]
@@ -231,6 +310,8 @@ pub enum Effect {
     Live,
     /// Undo and redo themselves.
     History,
+    /// This Mac's outputs (`output.*`): saved per Mac, never undone.
+    Outputs,
 }
 
 impl Command {
@@ -239,8 +320,22 @@ impl Command {
             Self::SceneCue { .. }
             | Self::SceneTake { .. }
             | Self::TransitionAll
-            | Self::ScreenClear { .. } => Effect::Live,
+            | Self::ScreenClear { .. }
+            | Self::ScreenPanic { .. }
+            | Self::ScreenRestore { .. }
+            | Self::SlideshowNext { .. }
+            | Self::SlideshowPrevious { .. }
+            | Self::SlideshowGoTo { .. }
+            | Self::SlideshowPlay { .. }
+            | Self::SlideshowPause { .. }
+            | Self::MediaPlay { .. }
+            | Self::MediaPause { .. }
+            | Self::MediaRestart { .. } => Effect::Live,
             Self::Undo | Self::Redo => Effect::History,
+            Self::OutputAdd { .. }
+            | Self::OutputRemove { .. }
+            | Self::OutputEngage { .. }
+            | Self::OutputDisengage { .. } => Effect::Outputs,
             _ => Effect::Document,
         }
     }
