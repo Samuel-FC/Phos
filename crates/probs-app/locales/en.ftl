@@ -241,3 +241,17 @@ outputs-engage = Engage Outputs
 outputs-engage-hint = Put every output on air.
 outputs-live = OUTPUTS LIVE
 outputs-live-hint = Outputs are on air. Click to take them all off air.
+
+## Canvas editor (M2-11)
+edit-canvas = Edit Canvas…
+edit-canvas-hint = Double-click to edit this scene's layout.
+edit-canvas-title = Edit Canvas
+edit-canvas-on-air = ON AIR
+edit-canvas-on-air-hint = This scene is live on this screen: every change shows on the outputs at once.
+edit-canvas-in-preview = In preview
+edit-canvas-snap = Snap
+edit-canvas-snap-hint = Snap to the canvas edges and centre and to the other layers. Hold ⌘ while dragging to place freely.
+edit-canvas-safe-areas = Safe areas
+edit-canvas-safe-areas-hint = Show the action-safe (93 %) and title-safe (90 %) areas and the centre.
+edit-canvas-help = Drag to move · handles resize (⇧ keeps proportions) · top handle rotates (⇧ 15° steps) · arrows nudge (⇧ 10 px) · Esc closes
+done = Done

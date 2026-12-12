@@ -16,13 +16,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Theme, Window, WindowId};
 
 use probs_api::{ApiConfig, ApiServer};
-use probs_core::ids::ScreenId;
+use probs_core::ids::{SceneId, ScreenId};
 use probs_core::model::Project;
 use probs_core::persist::{self, Recovery};
 use probs_core::{Engine, EngineConfig, EngineHandle, FileOp};
-use probs_render::thread::RenderThread;
+use probs_render::thread::{RenderMessage, RenderThread};
 
-use crate::gpu::{Acquired, Canvas, EguiFrame, EguiPainter, Gpu, WindowSurface};
+use crate::gpu::{Acquired, Canvas, EditorCanvas, EguiFrame, EguiPainter, Gpu, WindowSurface};
 use crate::i18n::{t, tf};
 use crate::media::Media;
 use crate::menu::{AppMenu, MenuAction};
@@ -85,6 +85,9 @@ struct ControlWindow {
     /// The windows of engaged display outputs.
     outputs: OutputWindows,
     canvases: HashMap<ScreenId, Canvas>,
+    editor: Option<EditorCanvas>,
+    /// The scene the render thread was last asked to draw for the editor.
+    editor_sent: Option<(ScreenId, SceneId)>,
     gpu: Gpu,
     surface: WindowSurface,
     painter: EguiPainter,
@@ -351,6 +354,14 @@ impl App {
                 .iter()
                 .map(|(id, c)| (*id, [c.program, c.preview]))
                 .collect();
+            let editor = render
+                .editor
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            w.painter
+                .sync_editor(&w.gpu, editor.as_ref(), &mut w.editor);
+            workspace.editor_canvas = w.editor.map(|e| (e.screen, e.scene, e.texture));
             workspace.render_stats = render
                 .stats
                 .lock()
@@ -388,6 +399,13 @@ impl App {
             .run_ui(raw_input, |root| ui::show(root, ui_state, info, updates));
         w.egui_state
             .handle_platform_output(&w.window, output.platform_output);
+        if let (Some(render), Some(workspace)) = (&w.render, &self.ui.workspace) {
+            let wanted = workspace.editor_target();
+            if wanted != w.editor_sent {
+                w.editor_sent = wanted;
+                let _ = render.sender().send(RenderMessage::Editor(wanted));
+            }
+        }
 
         let primitives = w
             .egui_ctx
@@ -614,6 +632,8 @@ impl ControlWindow {
             render,
             outputs: OutputWindows::default(),
             canvases: HashMap::new(),
+            editor: None,
+            editor_sent: None,
             gpu,
             surface,
             painter,

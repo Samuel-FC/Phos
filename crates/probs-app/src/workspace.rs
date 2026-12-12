@@ -30,6 +30,7 @@ use probs_media::MediaStatus;
 use probs_render::thread::ScreenStats;
 use serde::{Deserialize, Serialize};
 
+use crate::canvas_editor::{CanvasEditor, EditorAction};
 use crate::fonts;
 use crate::i18n::{t, tf};
 use crate::theme::palette;
@@ -168,6 +169,11 @@ pub(crate) struct Workspace {
     pub(crate) media_status: HashMap<PathBuf, MediaStatus>,
     /// Connected displays, for the output pickers.
     pub(crate) displays: Vec<DisplayChoice>,
+    /// The canvas editor, when open (it replaces the columns).
+    canvas_editor: Option<CanvasEditor>,
+    /// The editor's canvas as the render thread draws it: screen, scene,
+    /// texture.
+    pub(crate) editor_canvas: Option<(ScreenId, SceneId, egui::TextureId)>,
 }
 
 impl Workspace {
@@ -187,7 +193,30 @@ impl Workspace {
             render_stats: HashMap::new(),
             media_status: HashMap::new(),
             displays: Vec::new(),
+            canvas_editor: None,
+            editor_canvas: None,
         }
+    }
+
+    /// The scene the canvas editor shows, for the render thread.
+    pub(crate) fn editor_target(&self) -> Option<(ScreenId, SceneId)> {
+        self.canvas_editor.as_ref().map(|e| (e.screen, e.scene))
+    }
+
+    fn open_editor(&mut self, screen: ScreenId, scene: SceneId) {
+        self.editing.insert(screen, scene);
+        self.canvas_editor = Some(CanvasEditor::new(screen, scene));
+    }
+
+    /// Opens the canvas editor with safe areas and a selected layer, for the
+    /// UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn edit_for_test(&mut self, screen: ScreenId, scene: SceneId, item: ItemId) {
+        self.open_editor(screen, scene);
+        if let Some(editor) = &mut self.canvas_editor {
+            editor.safe_areas = true;
+        }
+        self.selected_item = Some(item);
     }
 
     pub(crate) fn engine(&self) -> &EngineHandle {
@@ -245,7 +274,13 @@ impl Workspace {
                     .fill(palette::BG_APP)
                     .inner_margin(egui::Margin::same(8)),
             )
-            .show(ui, |ui| self.columns(ui, &snap));
+            .show(ui, |ui| {
+                if self.canvas_editor.is_some() {
+                    self.editor_panel(ui, &snap);
+                } else {
+                    self.columns(ui, &snap);
+                }
+            });
         self.dialogs(ui.ctx(), &snap);
     }
 
@@ -523,7 +558,7 @@ impl Workspace {
                             Panic::Black => t("panic-status-black"),
                             Panic::Logo => t("panic-status-logo"),
                         });
-                        monitor(
+                        let program = monitor(
                             ui,
                             project,
                             screen,
@@ -533,6 +568,11 @@ impl Workspace {
                             t("live"),
                             status,
                         );
+                        if program.double_clicked()
+                            && let Some(scene) = live.program
+                        {
+                            self.open_editor(screen.id, scene);
+                        }
                         ui.horizontal(|ui| {
                             let target = Some(Ref::from(screen.id));
                             if live.panic.is_some() {
@@ -581,7 +621,7 @@ impl Workspace {
                                 });
                             }
                             ui.add_space(4.0);
-                            monitor(
+                            let preview = monitor(
                                 ui,
                                 project,
                                 screen,
@@ -591,6 +631,11 @@ impl Workspace {
                                 t("preview"),
                                 None,
                             );
+                            if preview.double_clicked()
+                                && let Some(scene) = live.preview
+                            {
+                                self.open_editor(screen.id, scene);
+                            }
                         }
                         ui.add_space(8.0);
 
@@ -660,6 +705,9 @@ impl Workspace {
                         });
                     }
                     response.context_menu(|ui| {
+                        if ui.button(t("edit-canvas")).clicked() {
+                            self.open_editor(screen.id, scene.id);
+                        }
                         if ui.button(t("rename")).clicked() {
                             self.rename = Some(Rename {
                                 target: RenameTarget::Scene(scene.id),
@@ -991,6 +1039,138 @@ impl Workspace {
         section(ui, t("global-defaults"));
         self.media_file(ui, source);
         self.source_defaults(ui, source.id, &source.props);
+    }
+
+    /// The canvas editor in place of the columns: a header, the scene's
+    /// layers on the left, and the canvas with handles.
+    fn editor_panel(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let project = &snap.project;
+        let Some(editor) = &self.canvas_editor else {
+            return;
+        };
+        let (screen_id, scene_id) = (editor.screen, editor.scene);
+        let (Some(screen), Some(scene)) = (project.screen(screen_id), project.scene(scene_id))
+        else {
+            self.canvas_editor = None;
+            return;
+        };
+        let live = snap.live.screen(screen_id);
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("edit-canvas-title")).font(fonts::semibold(15.0)));
+            ui.label(
+                RichText::new(format!(
+                    "{} · {} · {}×{}",
+                    screen.name, scene.name, screen.canvas.width, screen.canvas.height
+                ))
+                .color(palette::TEXT_DIM),
+            );
+            if live.program == Some(scene_id) {
+                ui.label(
+                    RichText::new(t("edit-canvas-on-air"))
+                        .small()
+                        .color(Color32::WHITE)
+                        .background_color(palette::LIVE),
+                )
+                .on_hover_text(t("edit-canvas-on-air-hint"));
+            } else if live.preview == Some(scene_id) {
+                ui.label(
+                    RichText::new(t("edit-canvas-in-preview"))
+                        .small()
+                        .color(Color32::BLACK)
+                        .background_color(palette::PREVIEW),
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button(t("done")).clicked() {
+                    close = true;
+                }
+                if let Some(editor) = &mut self.canvas_editor {
+                    ui.checkbox(&mut editor.snapping, t("edit-canvas-snap"))
+                        .on_hover_text(t("edit-canvas-snap-hint"));
+                    ui.checkbox(&mut editor.safe_areas, t("edit-canvas-safe-areas"))
+                        .on_hover_text(t("edit-canvas-safe-areas-hint"));
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        let items = screen
+            .instances
+            .get(&scene_id)
+            .map(|i| i.items.as_slice())
+            .unwrap_or_default();
+        let selected = self
+            .selected_item
+            .filter(|id| items.iter().any(|i| i.id == *id));
+        let mut area = ui.available_rect_before_wrap();
+        let footer = egui::Rect::from_min_max(egui::pos2(area.min.x, area.max.y - 18.0), area.max);
+        area.max.y = footer.min.y - 4.0;
+        let layers = egui::Rect::from_min_size(area.min, vec2(200.0, area.height()));
+        area.min.x = layers.max.x + 8.0;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(layers), |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.layer_stack(ui, snap, screen, scene_id));
+        });
+        let texture = self
+            .editor_canvas
+            .filter(|(s, sc, _)| *s == screen_id && *sc == scene_id)
+            .map(|(_, _, texture)| texture);
+        let canvas = [screen.canvas.width, screen.canvas.height];
+        let actions = match &mut self.canvas_editor {
+            Some(editor) => editor.show(ui, area, canvas, items, texture, selected),
+            None => Vec::new(),
+        };
+        for action in actions {
+            match action {
+                EditorAction::Select(item) => {
+                    self.selected_item = item;
+                    self.selected_source = None;
+                }
+                EditorAction::Update(item, transform) => {
+                    self.run(Command::ItemUpdate {
+                        item,
+                        name: None,
+                        transform: Some(transform),
+                        opacity: None,
+                        visible: None,
+                        locked: None,
+                        blend: None,
+                    });
+                }
+            }
+        }
+        let hint = match selected.and_then(|id| items.iter().find(|i| i.id == id)) {
+            Some(item) => {
+                let t = item.transform;
+                format!(
+                    "X {:.0} · Y {:.0} · {:.0} × {:.0} · {:.1}°   —   {}",
+                    t.x,
+                    t.y,
+                    t.width,
+                    t.height,
+                    t.rotation,
+                    crate::i18n::t("edit-canvas-help")
+                )
+            }
+            None => t("edit-canvas-help").to_owned(),
+        };
+        ui.painter().text(
+            footer.left_center(),
+            egui::Align2::LEFT_CENTER,
+            hint,
+            egui::FontId::proportional(11.0),
+            palette::TEXT_DIM,
+        );
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let dragging = self
+            .canvas_editor
+            .as_ref()
+            .is_some_and(CanvasEditor::dragging);
+        if close || (escape && !dragging && !ui.ctx().egui_wants_keyboard_input()) {
+            self.canvas_editor = None;
+        }
     }
 
     /// "Placeholder", or the names of the screen's outputs.
@@ -1942,11 +2122,11 @@ fn monitor(
     border: Color32,
     label: &str,
     status: Option<&str>,
-) {
+) -> egui::Response {
     let width = ui.available_width();
     let aspect = screen.canvas.height as f32 / screen.canvas.width.max(1) as f32;
     let height = (width * aspect).clamp(40.0, 260.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, Color32::BLACK);
     let scale = rect.width() / screen.canvas.width.max(1) as f32;
@@ -2034,4 +2214,9 @@ fn monitor(
     let bg = egui::Rect::from_min_size(chip.min, galley.size() + vec2(8.0, 4.0));
     painter.rect_filled(bg, 3.0, border.gamma_multiply(0.85));
     painter.galley(bg.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+    if scene.is_some() {
+        response.on_hover_text(t("edit-canvas-hint"))
+    } else {
+        response
+    }
 }

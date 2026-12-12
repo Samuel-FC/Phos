@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use probs_core::ids::ScreenId;
-use probs_render::thread::MonitorViews;
+use probs_core::ids::{SceneId, ScreenId};
+use probs_render::thread::{EditorView, MonitorViews};
 
 use anyhow::{Context as _, Result, anyhow};
 use winit::dpi::PhysicalSize;
@@ -187,6 +187,15 @@ pub(crate) struct Canvas {
     pub(crate) preview: egui::TextureId,
 }
 
+/// The canvas editor's texture, as egui sees it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EditorCanvas {
+    generation: u64,
+    pub(crate) screen: ScreenId,
+    pub(crate) scene: SceneId,
+    pub(crate) texture: egui::TextureId,
+}
+
 pub(crate) struct EguiPainter {
     renderer: egui_wgpu::Renderer,
 }
@@ -261,6 +270,45 @@ impl EguiPainter {
                     };
                     canvases.insert(*id, canvas);
                 }
+            }
+        }
+    }
+
+    /// Keeps the canvas editor's egui texture in step with the render thread.
+    pub(crate) fn sync_editor(
+        &mut self,
+        gpu: &Gpu,
+        view: Option<&EditorView>,
+        canvas: &mut Option<EditorCanvas>,
+    ) {
+        let filter = wgpu::FilterMode::Linear;
+        match (view, canvas.as_mut()) {
+            (None, None) => {}
+            (None, Some(old)) => {
+                self.renderer.free_texture(&old.texture);
+                *canvas = None;
+            }
+            (Some(view), Some(old)) if old.generation == view.generation => {}
+            (Some(view), Some(old)) => {
+                self.renderer.update_egui_texture_from_wgpu_texture(
+                    &gpu.device,
+                    &view.view,
+                    filter,
+                    old.texture,
+                );
+                old.generation = view.generation;
+                old.screen = view.screen;
+                old.scene = view.scene;
+            }
+            (Some(view), None) => {
+                *canvas = Some(EditorCanvas {
+                    generation: view.generation,
+                    screen: view.screen,
+                    scene: view.scene,
+                    texture: self
+                        .renderer
+                        .register_native_texture(&gpu.device, &view.view, filter),
+                });
             }
         }
     }
@@ -704,6 +752,50 @@ mod tests {
             ..ui::UiState::default()
         };
         show(&mut workspace, &mut new_updates(), "workspace");
+
+        // The canvas editor on the Side screen's Welcome scene, logo selected.
+        let snap = h.snapshot();
+        let side = snap
+            .project
+            .screens
+            .iter()
+            .find(|s| s.name == "Side screen")
+            .unwrap();
+        let welcome = snap
+            .project
+            .scenes
+            .iter()
+            .find(|s| s.name == "Welcome")
+            .unwrap()
+            .id;
+        let logo_item = side.instances[&welcome]
+            .items
+            .iter()
+            .find(|i| snap.project.sources[&i.source].name == "Logo")
+            .unwrap()
+            .id;
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::Editor(Some((
+                side.id, welcome,
+            ))))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while render.editor.lock().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let view = render.editor.lock().unwrap().clone();
+        assert!(view.is_some(), "the editor canvas is drawn");
+        let mut editor = None;
+        painter
+            .borrow_mut()
+            .sync_editor(&gpu, view.as_ref(), &mut editor);
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.editor_canvas = editor.map(|e| (e.screen, e.scene, e.texture));
+            w.edit_for_test(side.id, welcome, logo_item);
+        }
+        show(&mut workspace, &mut new_updates(), "canvas-editor");
         drop(render);
 
         let mut about = ui::UiState {

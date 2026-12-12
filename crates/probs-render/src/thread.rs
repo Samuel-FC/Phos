@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use probs_core::clock;
-use probs_core::ids::{OutputId, ScreenId};
+use probs_core::ids::{OutputId, SceneId, ScreenId};
 use probs_core::model::Mode;
 use probs_core::{EngineHandle, Snapshot};
 
@@ -49,7 +49,20 @@ pub struct ScreenStats {
     pub dropped: u64,
 }
 
+/// The canvas editor's texture: one scene of one screen, drawn whatever is
+/// live (no transitions, no panic).
+#[derive(Clone)]
+pub struct EditorView {
+    pub screen: ScreenId,
+    pub scene: SceneId,
+    pub size: [u32; 2],
+    pub view: wgpu::TextureView,
+    /// Changes whenever the texture is recreated.
+    pub generation: u64,
+}
+
 pub type Monitors = Arc<Mutex<HashMap<ScreenId, MonitorViews>>>;
+pub type Editor = Arc<Mutex<Option<EditorView>>>;
 pub type Stats = Arc<Mutex<HashMap<ScreenId, ScreenStats>>>;
 
 /// Messages to the render thread.
@@ -80,6 +93,17 @@ pub enum RenderMessage {
         height: u32,
     },
     DetachOutput(OutputId),
+    /// Draw this scene of this screen for the canvas editor, or stop.
+    Editor(Option<(ScreenId, SceneId)>),
+}
+
+/// The scene the canvas editor shows.
+struct EditorState {
+    screen: ScreenId,
+    scene: SceneId,
+    /// The texture and its size, once the screen is known.
+    target: Option<(TexId, [u32; 2])>,
+    drawn: Option<(u64, u64)>,
 }
 
 /// An output surface the render thread presents to.
@@ -97,6 +121,7 @@ pub struct RenderThread {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     pub monitors: Monitors,
+    pub editor: Editor,
     pub stats: Stats,
     fonts_ready: Arc<AtomicBool>,
     lost: Arc<Mutex<Vec<OutputId>>>,
@@ -115,6 +140,7 @@ impl RenderThread {
         let (tx, rx) = crossbeam_channel::unbounded();
         let stop = Arc::new(AtomicBool::new(false));
         let monitors: Monitors = Arc::default();
+        let editor: Editor = Arc::default();
         let stats: Stats = Arc::default();
         let fonts_ready = Arc::new(AtomicBool::new(false));
         let lost: Arc<Mutex<Vec<OutputId>>> = Arc::default();
@@ -131,6 +157,8 @@ impl RenderThread {
             fonts_ready: Arc::clone(&fonts_ready),
             outputs: HashMap::new(),
             lost: Arc::clone(&lost),
+            editor: None,
+            editor_view: Arc::clone(&editor),
         };
         let thread_stop = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
@@ -142,6 +170,7 @@ impl RenderThread {
             stop,
             thread,
             monitors,
+            editor,
             stats,
             fonts_ready,
             lost,
@@ -201,6 +230,8 @@ struct Loop {
     fonts_ready: Arc<AtomicBool>,
     outputs: HashMap<OutputId, OutputSurface>,
     lost: Arc<Mutex<Vec<OutputId>>>,
+    editor: Option<EditorState>,
+    editor_view: Editor,
 }
 
 impl Loop {
@@ -212,7 +243,8 @@ impl Loop {
             }
             let snap = self.engine.snapshot();
             self.sync_screens(&snap);
-            let drew = self.render_due(&snap);
+            let mut drew = self.render_due(&snap);
+            drew |= self.render_editor(&snap);
             if drew && self.last_notify.elapsed() >= Duration::from_millis(15) {
                 self.last_notify = Instant::now();
                 (self.on_frame)();
@@ -282,6 +314,24 @@ impl Loop {
             }
             RenderMessage::DetachOutput(output) => {
                 self.outputs.remove(&output);
+            }
+            RenderMessage::Editor(wanted) => {
+                let current = self.editor.as_ref().map(|e| (e.screen, e.scene));
+                if current != wanted {
+                    if let Some((old, _)) = self.editor.take().and_then(|e| e.target) {
+                        self.renderer.compositor.remove(old);
+                    }
+                    *self
+                        .editor_view
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                    self.editor = wanted.map(|(screen, scene)| EditorState {
+                        screen,
+                        scene,
+                        target: None,
+                        drawn: None,
+                    });
+                }
             }
         }
         self.generation += 1;
@@ -455,6 +505,60 @@ impl Loop {
         drop(shared);
         self.present_outputs(&drawn);
         drew
+    }
+
+    /// Draws the canvas editor's scene when it changed. Its texture follows
+    /// the screen's canvas size.
+    fn render_editor(&mut self, snap: &Snapshot) -> bool {
+        let Some(editor) = self.editor.as_mut() else {
+            return false;
+        };
+        let Some(screen) = snap.project.screen(editor.screen) else {
+            return false;
+        };
+        let size = [screen.canvas.width.max(1), screen.canvas.height.max(1)];
+        let target = match editor.target {
+            Some((target, current)) if current == size => target,
+            old => {
+                if let Some((old, _)) = old {
+                    self.renderer.compositor.remove(old);
+                }
+                let target = self.renderer.compositor.render_target(size[0], size[1]);
+                editor.target = Some((target, size));
+                editor.drawn = None;
+                let view = self
+                    .renderer
+                    .compositor
+                    .gamma_view(target)
+                    .map(|view| EditorView {
+                        screen: editor.screen,
+                        scene: editor.scene,
+                        size,
+                        view,
+                        generation: target.raw(),
+                    });
+                *self
+                    .editor_view
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = view;
+                target
+            }
+        };
+        let key = (snap.revision, self.generation);
+        if editor.drawn == Some(key) {
+            return false;
+        }
+        editor.drawn = Some(key);
+        let scene = editor.scene;
+        let mut encoder = self.renderer.compositor.device().create_command_encoder(
+            &wgpu::CommandEncoderDescriptor {
+                label: Some("probs editor"),
+            },
+        );
+        self.renderer
+            .render_scene(&mut encoder, target, &snap.project, screen, Some(scene));
+        self.renderer.compositor.queue().submit([encoder.finish()]);
+        true
     }
 
     /// Shows the program of every screen drawn this round on its outputs,
