@@ -552,6 +552,17 @@ mod tests {
         dir
     }
 
+    /// The status once a late file event has been dealt with (it may set
+    /// Loading for a moment).
+    fn settled(loader: &ImageLoader, path: &Path) -> Option<MediaStatus> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while loader.statuses().get(path) != Some(&MediaStatus::Ready) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        loader.statuses().get(path).cloned()
+    }
+
     #[test]
     fn loads_and_reloads_on_atomic_replace_and_partial_writes() {
         let dir = temp_dir("reload");
@@ -563,7 +574,8 @@ mod tests {
             next_image(&rx, &path, Duration::from_secs(5)),
             Some([255, 0, 0, 255])
         );
-        assert_eq!(loader.statuses().get(&path), Some(&MediaStatus::Ready));
+        // A late event of the first write may read the file once more.
+        assert_eq!(settled(&loader, &path), Some(MediaStatus::Ready));
 
         // Replaced the way Dropbox does it: written elsewhere, renamed over.
         std::thread::sleep(Duration::from_millis(200));
@@ -588,12 +600,7 @@ mod tests {
             Some([0, 255, 0, 255])
         );
         // A late event of the second write may read the file once more.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while loader.statuses().get(&path) != Some(&MediaStatus::Ready) && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(loader.statuses().get(&path), Some(&MediaStatus::Ready));
+        assert_eq!(settled(&loader, &path), Some(MediaStatus::Ready));
 
         // No longer wanted: freed.
         loader.set_wanted([]);
