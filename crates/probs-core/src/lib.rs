@@ -17,6 +17,7 @@ pub mod engine;
 pub mod ids;
 pub mod live;
 pub mod model;
+pub mod outputs;
 pub mod persist;
 pub mod props;
 

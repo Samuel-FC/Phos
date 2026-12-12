@@ -98,6 +98,8 @@ impl App {
             .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
         let config = EngineConfig {
             recovery_dir: Some(probs_core::engine::recovery_dir(&support)),
+            // Which displays show which screens is stored per Mac (ADR-009).
+            outputs_file: Some(support.join("outputs.json")),
         };
         let (engine, notice) = start_engine(&prefs, config);
         let handle = engine.handle();

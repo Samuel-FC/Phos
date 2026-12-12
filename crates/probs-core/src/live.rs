@@ -2,18 +2,21 @@
 //! because it is not part of the document: taking a scene is not undoable and
 //! does not make the project "edited".
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::clock;
-use crate::ids::{SceneId, ScreenId};
+use crate::ids::{OutputId, SceneId, ScreenId};
 use crate::model::{Project, TransitionKind, TransitionSpec};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LiveState {
     pub screens: BTreeMap<ScreenId, ScreenLive>,
+    /// The outputs showing their screen right now (see [`crate::outputs`]).
+    #[serde(default)]
+    pub engaged: BTreeSet<OutputId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

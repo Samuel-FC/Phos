@@ -453,6 +453,14 @@ pub fn apply(
             Reply::default()
         }
 
+        Command::OutputAdd { .. }
+        | Command::OutputRemove { .. }
+        | Command::OutputEngage { .. }
+        | Command::OutputDisengage { .. } => {
+            return Err(CommandError::invalid(
+                "output commands are applied by the engine",
+            ));
+        }
         Command::Undo | Command::Redo => {
             return Err(CommandError::invalid(
                 "undo and redo are handled by the engine",

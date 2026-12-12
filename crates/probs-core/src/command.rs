@@ -9,11 +9,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::ItemId;
+use crate::ids::{ItemId, OutputId};
 use crate::live::Panic;
 use crate::model::{
     BlendMode, FrameRate, Mode, ModeOverride, SourceKind, Transform, TransitionSpec,
 };
+use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
 
 /// An id or a unique name.
@@ -154,6 +155,29 @@ pub enum Command {
         #[serde(default)]
         screen: Option<Ref>,
     },
+    /// Sends a screen to a display (or later a DeckLink port or NDI) on this
+    /// Mac. Replies with the new output's id. Outputs start disengaged.
+    #[serde(rename = "output.add")]
+    OutputAdd { screen: Ref, target: OutputTarget },
+    #[serde(rename = "output.remove")]
+    OutputRemove { output: OutputId },
+    /// Puts outputs on air: one `output`, every output of a `screen`, or
+    /// every output when neither is given.
+    #[serde(rename = "output.engage")]
+    OutputEngage {
+        #[serde(default)]
+        screen: Option<Ref>,
+        #[serde(default)]
+        output: Option<OutputId>,
+    },
+    /// Takes outputs off air (same targets as `output.engage`).
+    #[serde(rename = "output.disengage")]
+    OutputDisengage {
+        #[serde(default)]
+        screen: Option<Ref>,
+        #[serde(default)]
+        output: Option<OutputId>,
+    },
     /// The image element "Clear to logo" shows on a screen (`null`: none).
     #[serde(rename = "screen.set_logo")]
     ScreenSetLogo {
@@ -254,6 +278,8 @@ pub enum Effect {
     Live,
     /// Undo and redo themselves.
     History,
+    /// This Mac's outputs (`output.*`): saved per Mac, never undone.
+    Outputs,
 }
 
 impl Command {
@@ -266,6 +292,10 @@ impl Command {
             | Self::ScreenPanic { .. }
             | Self::ScreenRestore { .. } => Effect::Live,
             Self::Undo | Self::Redo => Effect::History,
+            Self::OutputAdd { .. }
+            | Self::OutputRemove { .. }
+            | Self::OutputEngage { .. }
+            | Self::OutputDisengage { .. } => Effect::Outputs,
             _ => Effect::Document,
         }
     }

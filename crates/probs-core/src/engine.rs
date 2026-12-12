@@ -17,6 +17,7 @@ use crate::apply::{CommandError, Reply, apply};
 use crate::command::{Command, Effect, Origin};
 use crate::live::LiveState;
 use crate::model::Project;
+use crate::outputs::{Outputs, apply_output};
 use crate::persist::{self, Recovery};
 
 /// How many document edits can be undone.
@@ -33,6 +34,8 @@ pub struct Snapshot {
     pub revision: u64,
     pub project: Project,
     pub live: LiveState,
+    /// This Mac's outputs (not part of the project).
+    pub outputs: Outputs,
     /// Where the project is saved, if anywhere.
     pub path: Option<PathBuf>,
     /// Unsaved changes.
@@ -75,6 +78,8 @@ pub enum FileOp {
 pub struct EngineConfig {
     /// Where unsaved changes are autosaved. `None`: no autosave (tests).
     pub recovery_dir: Option<PathBuf>,
+    /// This Mac's outputs (`outputs.json`). `None`: not saved (tests).
+    pub outputs_file: Option<PathBuf>,
 }
 
 enum Message {
@@ -174,9 +179,15 @@ impl Engine {
         config: EngineConfig,
     ) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
+        let outputs = config
+            .outputs_file
+            .as_deref()
+            .map(Outputs::load)
+            .unwrap_or_default();
         let state = State {
             project,
             live: LiveState::default(),
+            outputs,
             path,
             revision: 0,
             edited,
@@ -217,6 +228,7 @@ impl Drop for Engine {
 struct State {
     project: Project,
     live: LiveState,
+    outputs: Outputs,
     path: Option<PathBuf>,
     revision: u64,
     edited: bool,
@@ -234,6 +246,7 @@ impl State {
             revision: self.revision,
             project: self.project.clone(),
             live: self.live.clone(),
+            outputs: self.outputs.clone(),
             path: self.path.clone(),
             edited: self.edited,
             can_undo: !self.undo.is_empty(),
@@ -258,6 +271,17 @@ impl State {
                 Ok(Reply::default())
             }
             Effect::Live => apply(&mut self.project, &mut self.live, command),
+            Effect::Outputs => {
+                let (reply, changed) =
+                    apply_output(&mut self.outputs, &self.project, &mut self.live, command)?;
+                if changed
+                    && let Some(path) = &self.config.outputs_file
+                    && let Err(e) = self.outputs.save(path)
+                {
+                    tracing_free_log(&format!("could not save the outputs: {e}"));
+                }
+                Ok(reply)
+            }
             Effect::Document => {
                 let mut project = self.project.clone();
                 let mut live = self.live.clone();
@@ -548,6 +572,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let config = EngineConfig {
             recovery_dir: Some(dir.join("Recovery")),
+            outputs_file: None,
         };
         let path = dir.join("Sunday.probs");
         {
