@@ -43,7 +43,6 @@ canvas = Canvas
 frame-rate = Frame rate
 mode = Mode
 output = Output
-output-placeholder-hint = No output yet: displays, DeckLink and NDI arrive in M2 and M7.
 move-left = Move Left
 move-right = Move Right
 delete-screen = Delete Screen
@@ -71,6 +70,7 @@ bring-forward = Bring Forward
 send-backward = Send Backward
 copy-layers-to = Copy Layers to Screen
 remove-layer = Remove Layer
+remove = Remove
 
 ## Inspector
 inspector = Inspector
@@ -223,3 +223,21 @@ media-loading = Loading…
 media-missing = File not found
 media-online-only = Online-only in Dropbox: make it available offline
 media-unreadable = Cannot read the file: { $reason }
+
+## Outputs (M2-07, M2-15)
+output-none-hint = No outputs: this screen is a placeholder (monitors only).
+output-add-display = Add display…
+output-no-displays = No other display is connected.
+output-display-control = { $display } (this window's display)
+output-on-air = On air
+output-off = Off
+output-not-connected = Not connected
+output-engage = Engage
+output-disengage = Disengage
+output-engage-hint = Put this screen's outputs on air.
+output-disengage-hint = Take this screen's outputs off air.
+output-missing-hint = A display of this screen is not connected: it shows again when it is plugged back in.
+outputs-engage = Engage Outputs
+outputs-engage-hint = Put every output on air.
+outputs-live = OUTPUTS LIVE
+outputs-live-hint = Outputs are on air. Click to take them all off air.

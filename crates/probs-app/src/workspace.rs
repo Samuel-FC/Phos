@@ -16,12 +16,14 @@ use std::time::{Duration, Instant};
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
+use probs_core::ids::OutputId;
 use probs_core::ids::{ItemId, SceneId, ScreenId, SourceId};
 use probs_core::live::Panic;
 use probs_core::model::{
     FrameRate, Mode, ModeOverride, Project, SceneItem, Screen, Source, SourceKind, Transform,
     TransitionKind, TransitionSpec,
 };
+use probs_core::outputs::{OutputBinding, OutputTarget};
 use probs_core::props::{PropValue, Rgba, effective};
 use probs_core::{Command, EngineHandle, Origin, Reply, Snapshot};
 use probs_media::MediaStatus;
@@ -134,6 +136,16 @@ pub(crate) enum FileAction {
     SaveAs,
 }
 
+/// A connected display, as the output pickers list it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DisplayChoice {
+    pub(crate) uuid: String,
+    pub(crate) name: String,
+    pub(crate) size: [u32; 2],
+    /// This window is on it: an output there covers the controls.
+    pub(crate) hosts_control: bool,
+}
+
 pub(crate) struct Workspace {
     engine: EngineHandle,
     pub(crate) prefs: WorkspacePrefs,
@@ -154,6 +166,8 @@ pub(crate) struct Workspace {
     pub(crate) render_stats: HashMap<ScreenId, ScreenStats>,
     /// Image files that are missing, online-only, unreadable or loading.
     pub(crate) media_status: HashMap<PathBuf, MediaStatus>,
+    /// Connected displays, for the output pickers.
+    pub(crate) displays: Vec<DisplayChoice>,
 }
 
 impl Workspace {
@@ -172,6 +186,7 @@ impl Workspace {
             canvases: HashMap::new(),
             render_stats: HashMap::new(),
             media_status: HashMap::new(),
+            displays: Vec::new(),
         }
     }
 
@@ -330,6 +345,8 @@ impl Workspace {
                             to: Panic::Logo,
                         });
                     }
+                    ui.add_space(8.0);
+                    self.outputs_button(ui, snap);
                     if panicked {
                         let restore = egui::Button::new(
                             RichText::new(t("panic-restore"))
@@ -449,6 +466,7 @@ impl Workspace {
                                 if ui.small_button(t("screen-settings")).clicked() {
                                     self.screen_settings = Some(screen.id);
                                 }
+                                self.engage_chip(ui, snap, screen.id);
                                 let link = if screen.linked {
                                     t("linked")
                                 } else {
@@ -479,7 +497,7 @@ impl Workspace {
                         ui.label(
                             RichText::new(format!(
                                 "{} · {}×{} · {} fps · {}",
-                                t("placeholder"),
+                                self.output_summary(snap, screen.id),
                                 screen.canvas.width,
                                 screen.canvas.height,
                                 screen.fps.label(),
@@ -975,6 +993,105 @@ impl Workspace {
         self.source_defaults(ui, source.id, &source.props);
     }
 
+    /// "Placeholder", or the names of the screen's outputs.
+    fn output_summary(&self, snap: &Snapshot, screen: ScreenId) -> String {
+        let names: Vec<&str> = snap.outputs.of(screen).map(|b| b.target.name()).collect();
+        if names.is_empty() {
+            t("placeholder").to_owned()
+        } else {
+            names.join(", ")
+        }
+    }
+
+    /// On air / Off for a screen with outputs; a click toggles them all.
+    fn engage_chip(&mut self, ui: &mut egui::Ui, snap: &Snapshot, screen: ScreenId) {
+        let ids: Vec<OutputId> = snap.outputs.of(screen).map(|b| b.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let live = ids.iter().any(|id| snap.live.engaged.contains(id));
+        let missing = snap
+            .outputs
+            .of(screen)
+            .any(|b| snap.live.engaged.contains(&b.id) && !self.display_connected(&b.target));
+        let (text, fg, bg) = if missing {
+            (t("output-not-connected"), Color32::BLACK, palette::WARN)
+        } else if live {
+            (t("output-on-air"), Color32::WHITE, palette::LIVE)
+        } else {
+            (t("output-off"), palette::TEXT_DIM, palette::BG_RAISED)
+        };
+        let chip = egui::Button::new(RichText::new(text).small().color(fg))
+            .small()
+            .fill(bg);
+        let hint = if missing {
+            t("output-missing-hint")
+        } else if live {
+            t("output-disengage-hint")
+        } else {
+            t("output-engage-hint")
+        };
+        if ui.add(chip).on_hover_text(hint).clicked() {
+            let screen = Some(Ref::from(screen));
+            self.run(if live {
+                Command::OutputDisengage {
+                    screen,
+                    output: None,
+                }
+            } else {
+                Command::OutputEngage {
+                    screen,
+                    output: None,
+                }
+            });
+        }
+    }
+
+    /// Engage all / disengage all outputs (shown when any exist).
+    fn outputs_button(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let any = snap
+            .outputs
+            .bindings
+            .iter()
+            .any(|b| snap.project.screen(b.screen).is_some());
+        if !any {
+            return;
+        }
+        if snap.outputs.any_engaged(&snap.project, &snap.live) {
+            let button = egui::Button::new(
+                RichText::new(t("outputs-live"))
+                    .color(Color32::WHITE)
+                    .strong(),
+            )
+            .fill(palette::LIVE);
+            if ui
+                .add(button)
+                .on_hover_text(t("outputs-live-hint"))
+                .clicked()
+            {
+                self.run(Command::OutputDisengage {
+                    screen: None,
+                    output: None,
+                });
+            }
+        } else if ui
+            .button(t("outputs-engage"))
+            .on_hover_text(t("outputs-engage-hint"))
+            .clicked()
+        {
+            self.run(Command::OutputEngage {
+                screen: None,
+                output: None,
+            });
+        }
+    }
+
+    fn display_connected(&self, target: &OutputTarget) -> bool {
+        match target {
+            OutputTarget::Display { uuid, .. } => self.displays.iter().any(|d| d.uuid == *uuid),
+        }
+    }
+
     /// The file of an image or video element: its name, its status, and a
     /// button to pick another file.
     fn media_file(&mut self, ui: &mut egui::Ui, source: &Source) {
@@ -1253,6 +1370,7 @@ impl Workspace {
         let mut changed = false;
         let mut reset_transition = false;
         let mut logo: Option<Option<SourceId>> = None;
+        let mut output_commands = Vec::new();
         let snap = self.engine.snapshot();
         let project_transition = snap.project.settings.default_transition;
         let images: Vec<(SourceId, String)> = snap
@@ -1374,11 +1492,9 @@ impl Workspace {
                 ui.end_row();
 
                 ui.label(t("output"));
-                ui.label(
-                    RichText::new(t("output-placeholder-hint"))
-                        .small()
-                        .color(palette::TEXT_DIM),
-                );
+                ui.vertical(|ui| {
+                    outputs_editor(ui, &snap, screen.id, &self.displays, &mut output_commands)
+                });
                 ui.end_row();
             });
         if changed {
@@ -1388,6 +1504,9 @@ impl Workspace {
             self.run(Command::ScreenResetTransition {
                 screen: Ref::from(screen.id),
             });
+        }
+        for command in output_commands {
+            self.run(command);
         }
         if let Some(logo) = logo {
             self.run(Command::ScreenSetLogo {
@@ -1583,6 +1702,90 @@ fn override_dot(ui: &mut egui::Ui, overridden: bool) {
         t("overridden")
     } else {
         t("inherited")
+    });
+}
+
+/// A screen's outputs in Screen settings: each with its state, engage and
+/// remove, plus a picker to add a connected display.
+fn outputs_editor(
+    ui: &mut egui::Ui,
+    snap: &Snapshot,
+    screen: ScreenId,
+    displays: &[DisplayChoice],
+    commands: &mut Vec<Command>,
+) {
+    let bindings: Vec<&OutputBinding> = snap.outputs.of(screen).collect();
+    if bindings.is_empty() {
+        ui.label(
+            RichText::new(t("output-none-hint"))
+                .small()
+                .color(palette::TEXT_DIM),
+        );
+    }
+    for binding in &bindings {
+        let OutputTarget::Display { uuid, name } = &binding.target;
+        let connected = displays.iter().any(|d| d.uuid == *uuid);
+        let engaged = snap.live.engaged.contains(&binding.id);
+        ui.horizontal(|ui| {
+            ui.label(name);
+            let (state, colour) = match (connected, engaged) {
+                (false, _) => (t("output-not-connected"), palette::WARN),
+                (true, true) => (t("output-on-air"), palette::LIVE_TEXT),
+                (true, false) => (t("output-off"), palette::TEXT_DIM),
+            };
+            ui.label(RichText::new(state).small().color(colour));
+            let toggle = if engaged {
+                t("output-disengage")
+            } else {
+                t("output-engage")
+            };
+            if ui.small_button(toggle).clicked() {
+                let output = Some(binding.id);
+                commands.push(if engaged {
+                    Command::OutputDisengage {
+                        screen: None,
+                        output,
+                    }
+                } else {
+                    Command::OutputEngage {
+                        screen: None,
+                        output,
+                    }
+                });
+            }
+            if ui.small_button(t("remove")).clicked() {
+                commands.push(Command::OutputRemove { output: binding.id });
+            }
+        });
+    }
+    let unused: Vec<&DisplayChoice> = displays
+        .iter()
+        .filter(|d| {
+            !bindings
+                .iter()
+                .any(|b| matches!(&b.target, OutputTarget::Display { uuid, .. } if *uuid == d.uuid))
+        })
+        .collect();
+    ui.menu_button(t("output-add-display"), |ui| {
+        if unused.is_empty() {
+            ui.label(RichText::new(t("output-no-displays")).color(palette::TEXT_DIM));
+        }
+        for display in unused {
+            let mut label = format!("{} · {}×{}", display.name, display.size[0], display.size[1]);
+            if display.hosts_control {
+                label = tf("output-display-control", &[("display", &label)]);
+            }
+            if ui.button(label).clicked() {
+                commands.push(Command::OutputAdd {
+                    screen: Ref::from(screen),
+                    target: OutputTarget::Display {
+                        uuid: display.uuid.clone(),
+                        name: display.name.clone(),
+                    },
+                });
+                ui.close();
+            }
+        }
     });
 }
 

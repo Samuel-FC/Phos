@@ -16,8 +16,8 @@ use winit::window::Window;
 
 /// The wgpu instance, adapter, device and queue.
 pub(crate) struct Gpu {
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
+    pub(crate) instance: wgpu::Instance,
+    pub(crate) adapter: wgpu::Adapter,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
 }
@@ -409,6 +409,8 @@ mod tests {
             r#"{"type":"scene.cue","scene":"Worship"}"#,
             r##"{"type":"screen.update","screen":"Side screen","transition":{"kind":"dip","duration_ms":1000,"color":"#ffffff"}}"##,
             r#"{"type":"screen.panic","screen":"Stage","to":"black"}"#,
+            r#"{"type":"output.add","screen":"LED wall","target":{"type":"display","uuid":"0000-TEST","name":"LED processor"}}"#,
+            r#"{"type":"output.engage","screen":"LED wall"}"#,
         ] {
             let command: Command = serde_json::from_str(json).unwrap();
             h.execute(command, Origin::Ui).unwrap();

@@ -26,9 +26,10 @@ use crate::gpu::{Acquired, Canvas, EguiFrame, EguiPainter, Gpu, WindowSurface};
 use crate::i18n::{t, tf};
 use crate::media::Media;
 use crate::menu::{AppMenu, MenuAction};
+use crate::outputs::OutputWindows;
 use crate::settings::Settings;
 use crate::update::UpdateController;
-use crate::workspace::{FileAction, Workspace, WorkspacePrefs};
+use crate::workspace::{DisplayChoice, FileAction, Workspace, WorkspacePrefs};
 use crate::{theme, ui};
 
 /// Events sent into the event loop from other places (menu, egui, later the engine).
@@ -81,6 +82,8 @@ struct ControlWindow {
     media: Option<Media>,
     /// Draws every screen's canvases; stopped before the engine.
     render: Option<RenderThread>,
+    /// The windows of engaged display outputs.
+    outputs: OutputWindows,
     canvases: HashMap<ScreenId, Canvas>,
     gpu: Gpu,
     surface: WindowSurface,
@@ -120,7 +123,15 @@ impl App {
                 }
             });
 
-        let config = ApiConfig::default();
+        // PROBS_API_BIND (e.g. 127.0.0.1:7071) runs a second copy beside an
+        // installed one, for development. The port moves to Settings in M8.
+        let mut config = ApiConfig::default();
+        if let Some(bind) = std::env::var("PROBS_API_BIND")
+            .ok()
+            .and_then(|b| b.parse().ok())
+        {
+            config.bind = bind;
+        }
         let api = match ApiServer::start(handle.clone(), config.clone()) {
             Ok(api) => Some(api),
             Err(e) => {
@@ -175,6 +186,22 @@ impl App {
             MenuAction::Open => self.file_action(FileAction::Open),
             MenuAction::Save => self.file_action(FileAction::Save),
             MenuAction::SaveAs => self.file_action(FileAction::SaveAs),
+            MenuAction::EngageOutputs | MenuAction::DisengageOutputs => {
+                if let Some(workspace) = &self.ui.workspace {
+                    let command = if action == MenuAction::EngageOutputs {
+                        probs_core::Command::OutputEngage {
+                            screen: None,
+                            output: None,
+                        }
+                    } else {
+                        probs_core::Command::OutputDisengage {
+                            screen: None,
+                            output: None,
+                        }
+                    };
+                    workspace.engine().send(command, probs_core::Origin::Ui);
+                }
+            }
             MenuAction::About => self.ui.about_open = true,
             MenuAction::Settings => self.ui.settings_open = true,
             MenuAction::CheckForUpdates => self.updates.check_from_menu(),
@@ -332,6 +359,24 @@ impl App {
             if let Some(media) = &w.media {
                 workspace.media_status = media.statuses();
             }
+            workspace.displays = w
+                .outputs
+                .displays()
+                .iter()
+                .map(|d| DisplayChoice {
+                    uuid: d.uuid.clone(),
+                    name: d.name.clone(),
+                    size: d.size,
+                    hosts_control: d.hosts_control,
+                })
+                .collect();
+        }
+        if let Some(workspace) = &self.ui.workspace {
+            let snap = workspace.engine().snapshot();
+            let simulated =
+                cfg!(debug_assertions) && std::env::var_os("PROBS_SIMULATE_ENGAGED").is_some();
+            self.ui.outputs_engaged =
+                simulated || snap.outputs.any_engaged(&snap.project, &snap.live);
         }
 
         let raw_input = w.egui_state.take_egui_input(&w.window);
@@ -408,7 +453,23 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Output windows: only resizes matter; focus goes back to the
+        // control window so shortcuts keep working.
+        if let Some(w) = &self.window
+            && let Some(output) = w.outputs.owns(id)
+        {
+            match event {
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    if let Some(render) = &w.render {
+                        w.outputs.resized(output, render);
+                    }
+                }
+                WindowEvent::Focused(true) => w.window.focus_window(),
+                _ => {}
+            }
+            return;
+        }
         if event == WindowEvent::RedrawRequested {
             // Not passed to egui: egui-winit answers it with "repaint", which
             // would request the next frame from every frame, forever.
@@ -446,7 +507,10 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if let Some(w) = &mut self.window {
             w.media = None;
+            // The render thread lets go of the output surfaces before their
+            // windows close (on this thread).
             w.render = None;
+            w.outputs.close_all();
         }
         // Stop the API, then the engine, which writes unsaved changes to the
         // recovery file so the next launch can restore them.
@@ -458,14 +522,26 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        match self.next_repaint {
+        // Output windows follow the engaged outputs and connected displays.
+        let mut next_scan = None;
+        if let (Some(w), Some(workspace)) = (&mut self.window, &self.ui.workspace)
+            && let Some(render) = &w.render
+        {
+            let snap = workspace.engine().snapshot();
+            w.outputs.sync(event_loop, &snap, &w.gpu, render, &w.window);
+            next_scan = Some(w.outputs.next_scan());
+        }
+        let wake = match self.next_repaint {
             Some(at) if at <= Instant::now() => {
                 self.next_repaint = None;
                 if let Some(w) = &self.window {
                     w.window.request_redraw();
                 }
-                event_loop.set_control_flow(ControlFlow::Wait);
+                None
             }
+            other => other,
+        };
+        match wake.into_iter().chain(next_scan).min() {
             Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
@@ -536,6 +612,7 @@ impl ControlWindow {
             window,
             media,
             render,
+            outputs: OutputWindows::default(),
             canvases: HashMap::new(),
             gpu,
             surface,

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use probs_core::clock;
-use probs_core::ids::ScreenId;
+use probs_core::ids::{OutputId, ScreenId};
 use probs_core::model::Mode;
 use probs_core::{EngineHandle, Snapshot};
 
@@ -65,6 +65,30 @@ pub enum RenderMessage {
     ImageGone(PathBuf),
     /// Something outside the snapshot changed: redraw everything.
     Invalidate,
+    /// Show a screen's program on a surface (an output window), configured
+    /// by the caller (who has the adapter). Use an sRGB format.
+    AttachOutput {
+        output: OutputId,
+        screen: ScreenId,
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+    },
+    /// The output's window changed size (in pixels).
+    ResizeOutput {
+        output: OutputId,
+        width: u32,
+        height: u32,
+    },
+    DetachOutput(OutputId),
+}
+
+/// An output surface the render thread presents to.
+struct OutputSurface {
+    screen: ScreenId,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    /// Present even if the screen did not change (just attached or resized).
+    fresh: bool,
 }
 
 /// A running render thread; dropping it stops the thread.
@@ -75,6 +99,7 @@ pub struct RenderThread {
     pub monitors: Monitors,
     pub stats: Stats,
     fonts_ready: Arc<AtomicBool>,
+    lost: Arc<Mutex<Vec<OutputId>>>,
 }
 
 impl RenderThread {
@@ -92,6 +117,7 @@ impl RenderThread {
         let monitors: Monitors = Arc::default();
         let stats: Stats = Arc::default();
         let fonts_ready = Arc::new(AtomicBool::new(false));
+        let lost: Arc<Mutex<Vec<OutputId>>> = Arc::default();
         let state = Loop {
             renderer: Renderer::new(&device, &queue),
             engine,
@@ -103,6 +129,8 @@ impl RenderThread {
             invalidated: true,
             generation: 0,
             fonts_ready: Arc::clone(&fonts_ready),
+            outputs: HashMap::new(),
+            lost: Arc::clone(&lost),
         };
         let thread_stop = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
@@ -116,7 +144,14 @@ impl RenderThread {
             monitors,
             stats,
             fonts_ready,
+            lost,
         }
+    }
+
+    /// Outputs whose surface was lost and dropped: the caller should detach
+    /// them and attach a new surface.
+    pub fn take_lost(&self) -> Vec<OutputId> {
+        std::mem::take(&mut *self.lost.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub fn sender(&self) -> Sender<RenderMessage> {
@@ -164,6 +199,8 @@ struct Loop {
     /// Bumped when images or fonts change, so screens redraw.
     generation: u64,
     fonts_ready: Arc<AtomicBool>,
+    outputs: HashMap<OutputId, OutputSurface>,
+    lost: Arc<Mutex<Vec<OutputId>>>,
 }
 
 impl Loop {
@@ -210,6 +247,42 @@ impl Loop {
             } => self.renderer.set_image(&path, width, height, &rgba),
             RenderMessage::ImageGone(path) => self.renderer.remove_image(&path),
             RenderMessage::Invalidate => self.invalidated = true,
+            RenderMessage::AttachOutput {
+                output,
+                screen,
+                surface,
+                config,
+            } => {
+                surface.configure(self.renderer.compositor.device(), &config);
+                self.outputs.insert(
+                    output,
+                    OutputSurface {
+                        screen,
+                        surface,
+                        config,
+                        fresh: true,
+                    },
+                );
+            }
+            RenderMessage::ResizeOutput {
+                output,
+                width,
+                height,
+            } => {
+                if let Some(o) = self.outputs.get_mut(&output)
+                    && width > 0
+                    && height > 0
+                {
+                    o.config.width = width;
+                    o.config.height = height;
+                    o.surface
+                        .configure(self.renderer.compositor.device(), &o.config);
+                    o.fresh = true;
+                }
+            }
+            RenderMessage::DetachOutput(output) => {
+                self.outputs.remove(&output);
+            }
         }
         self.generation += 1;
     }
@@ -290,6 +363,7 @@ impl Loop {
         let invalidated = std::mem::take(&mut self.invalidated);
         let mut drew = false;
         let mut stats = Vec::new();
+        let mut drawn = Vec::new();
         for screen in &snap.project.screens {
             let fps = screen.fps.as_f64();
             let period = Duration::from_secs_f64(1.0 / fps);
@@ -366,6 +440,7 @@ impl Loop {
                 .frames
                 .retain(|t| now.duration_since(*t) < Duration::from_secs(1));
             drew = true;
+            drawn.push(screen.id);
         }
         for (id, state) in &mut self.screens {
             state
@@ -377,6 +452,92 @@ impl Loop {
         let mut shared = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
         shared.clear();
         shared.extend(stats);
+        drop(shared);
+        self.present_outputs(&drawn);
         drew
+    }
+
+    /// Shows the program of every screen drawn this round on its outputs,
+    /// letterboxed to keep the canvas aspect.
+    fn present_outputs(&mut self, drawn: &[ScreenId]) {
+        let device = self.renderer.compositor.device().clone();
+        let queue = self.renderer.compositor.queue().clone();
+        let mut lost = Vec::new();
+        for (id, output) in &mut self.outputs {
+            if !output.fresh && !drawn.contains(&output.screen) {
+                continue;
+            }
+            let Some(screen) = self.screens.get(&output.screen) else {
+                continue;
+            };
+            let frame = match output.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+                wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                    output.surface.configure(&device, &output.config);
+                    frame
+                }
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    output.surface.configure(&device, &output.config);
+                    continue;
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    lost.push(*id);
+                    continue;
+                }
+                _ => continue,
+            };
+            output.fresh = false;
+            let view = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let size = [output.config.width, output.config.height];
+            let rect = fit(screen.size, size);
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("probs output"),
+            });
+            self.renderer.compositor.draw(
+                &mut encoder,
+                &view,
+                output.config.format,
+                size,
+                Some([0.0, 0.0, 0.0, 1.0]),
+                &[crate::Layer::texture(screen.program, rect)],
+            );
+            queue.submit([encoder.finish()]);
+            queue.present(frame);
+        }
+        if !lost.is_empty() {
+            for id in &lost {
+                self.outputs.remove(id);
+            }
+            self.lost
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(lost);
+        }
+    }
+}
+
+/// The largest rect with the canvas's aspect that fits in `target`, centred.
+fn fit(canvas: [u32; 2], target: [u32; 2]) -> [f32; 4] {
+    let (cw, ch) = (canvas[0].max(1) as f32, canvas[1].max(1) as f32);
+    let (tw, th) = (target[0] as f32, target[1] as f32);
+    let scale = (tw / cw).min(th / ch);
+    let (w, h) = (cw * scale, ch * scale);
+    [(tw - w) / 2.0, (th - h) / 2.0, w, h]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn canvases_are_letterboxed_on_outputs() {
+        assert_eq!(fit([1920, 1080], [1920, 1080]), [0.0, 0.0, 1920.0, 1080.0]);
+        assert_eq!(fit([1920, 1080], [3840, 2160]), [0.0, 0.0, 3840.0, 2160.0]);
+        // 16:9 on a 16:10 display: bars top and bottom.
+        assert_eq!(fit([1920, 1080], [1920, 1200]), [0.0, 60.0, 1920.0, 1080.0]);
+        // A wide LED wall on a 16:9 output: bars top and bottom.
+        assert_eq!(fit([3840, 1080], [1920, 1080]), [0.0, 270.0, 1920.0, 540.0]);
     }
 }

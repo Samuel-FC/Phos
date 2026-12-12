@@ -13,6 +13,7 @@ mod licences;
 mod logging;
 mod media;
 mod menu;
+mod outputs;
 #[cfg(target_os = "macos")]
 mod permissions_ui;
 mod settings;

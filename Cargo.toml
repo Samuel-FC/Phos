@@ -87,9 +87,13 @@ probs-platform-macos = { path = "crates/probs-platform-macos" }
 objc2 = "0.6.5"
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 block2 = "0.6.2"
+# Output windows (M2-07): window level and Spaces behaviour.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSView", "NSResponder", "NSGraphics", "NSAnimation", "NSScreen"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSString", "NSValue"] }
+raw-window-handle = "0.6.2"
 # ImageIO decoding (M2-05).
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFURL", "CFDictionary", "CFString", "CFNumber", "CFData", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFURL", "CFDictionary", "CFString", "CFNumber", "CFData", "CFCGTypes", "CFUUID"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGDirectDisplay"] }
 objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
 
 # xtask only: renders packaging/icon/AppIcon.svg (`cargo xtask icon`). No text
