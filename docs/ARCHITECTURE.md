@@ -257,12 +257,30 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 
 ## 10. Lyrics and Bible
 
-- **Song:** `{title, authors, ccli, copyright, sections:[{kind, label, slides:[{lines}]}], arrangements:[[section refs]]}`. Stored in SQLite with FTS5 over title and lyrics.
-- **Importers:**
-  - Plain text with `[Verse 1]`/`[Chorus]` tags (a blank line splits slides).
-  - OpenLyrics XML.
-  - ChordPro (chords stripped, sections kept).
-  - ProPresenter 7+ `.pro`: protobuf via community `.proto` definitions (check their licence). RTF is converted to plain text, groups map to sections, and arrangements are kept.
+### Songs as built (M4)
+
+- **Song** (`probs_core::songs`): `{id, title, authors, copyright, ccli, sections: [{label, color?, slides: [text]}], arrangements: [{name, sections: [label]}], arrangement?}`.
+  - Section labels are unique within a song and are what arrangements refer to. A slide is plain text with `\n` line breaks.
+  - `arrangement` is the one the song starts in; `None` means each section once, in order.
+  - `SectionKind::of(label)` recognises English and Dutch names (Verse/Couplet, Chorus/Refrein, Bridge/Brug, Pre-Chorus/Voorrefrein, Intro, Outro/Slot, Ending, Tag) for the slide-grid colours; a colour from ProPresenter wins.
+  - `order(arrangement)` is the list of `SlideRef{section, slide}` that the grid shows and `lyrics.next`/`previous` step through; repeats are included (REQUIREMENTS, M4 decisions).
+- **Library:** songs live per Mac in `~/Library/Application Support/ProBS/Songs.sqlite`, not in the project (`probs_lyrics::Library`, ADR-018).
+  - Table `songs(id, title, data JSON)` and an FTS5 table over title, authors and lyrics (`unicode61 remove_diacritics 2`, so "een" finds "één"). Search is prefix terms ranked by bm25 with the title weighted highest; an empty query lists all songs by title.
+  - The engine holds it as `Arc<dyn SongLibrary>` (a trait in `probs-core`; tests use `MemoryLibrary`). The UI reads it directly to search and to open the editor; changes go through commands.
+- **Commands:** `song.create`, `song.update`, `song.delete` change the library (`Effect::Library`, not undoable, bump `Snapshot.library_revision` so the song list searches again). `lyrics.select_song`, `lyrics.set_arrangement`, `lyrics.show_slide {song?, position}`, `lyrics.show_section {section}`, `lyrics.next`, `lyrics.previous`, `lyrics.clear` change `LiveState.lyrics`.
+- **Live lyrics** (`LyricsLive`): the selected song (an `Arc<Song>` and its arrangement) and the slide shown (song, arrangement, position, on air or cleared), plus the text before the last change and when it changed, for the crossfade.
+  - Selecting a song does not show anything. Next after selecting a different song shows its first slide; Next after Clear shows the slide after the cleared one.
+  - Lyrics survive File New and Open: they are live state, not project state.
+- **Rendering:** a `lyrics_current` element shows the slide on air; `lyrics_next` shows the slide after it, as the whole slide or only its first line (property `lines`: `slide` | `first_line`, per placement). Both crossfade with the `fade_ms` text style, like stage messages.
+- **Importers** (`probs_lyrics::import_file`; the format is picked from the content, not the extension):
+  - **ProPresenter 7 `.pro`:** protobuf read by a small hand-written wire reader (ADR-018), using only the fields below. Field numbers: Presentation `3` name, `10` selected arrangement uuid, `11` arrangements (`1` uuid, `2` name, `3` group uuids), `12` cue groups, `13` cues, `14` CCLI (`1` author, `3` title, `4` publisher, `5` year, `6` song number). CueGroup `1` group (`1` uuid, `2` name, `3` colour) and `2` cue uuids. Cue `1` uuid, `10` actions; the slide text is action `23` → `2` → `1` → elements `1` → element `1` (`2` name, `13` text → `5` RTF).
+    - The RTF (Cocoa RTF, cp1252, `\uN`) is converted to plain text by `rtf::to_text`.
+    - A group that appears twice with the same slides becomes one section; with different slides it becomes "Chorus (2)". The group order of the file becomes the arrangement "Default", and ProPresenter's own arrangements are kept.
+    - Checked against 770 local `.pro` files from the church's library: all imported (structure only; no lyrics are kept in the repo).
+  - **OpenLyrics XML** (read and write): the first language only (one language per song), `verseOrder` becomes the arrangement "Default", `<br/>` breaks lines. Export writes OpenLyrics 0.9.
+  - **ChordPro:** directives for title, artist and copyright; `start_of_verse`/`chorus`/`bridge` and comment headings become sections; chords are stripped.
+  - **Text:** `[Verse 1]` tags or a bare known section name on its own line; a blank line starts a new slide. A heading that repeats becomes an arrangement "Default". This is also the song editor's format, with arrangements written as `Name: Verse 1, Chorus, …`.
+- **Import in the app** runs on its own thread, adds each song with `song.create`, and skips a file whose title and sections are already in the library.
 - **Bible DB:** `translations`, `books` (canonical ids, plus NL/EN names and abbreviations), `verses`, with FTS.
   - Importers: Zefania XML, OSIS, USFM.
   - Bundled public-domain texts: Statenvertaling (original public-domain text), KJV, WEB.
@@ -290,7 +308,7 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 - **Project** is a `*.probs` JSON file with `schema_version` and migrations (`probs_core::persist`), written atomically. Media paths are absolute, with an optional "relative to project" mode for Dropbox portability (later).
 - **Crash recovery (M1):** the engine writes unsaved changes every 5 s to `~/Library/Application Support/ProBS/Recovery/recovery.json`, and once more when it stops. Saving, opening or starting a new project deletes it. At launch the app restores it if present (with a notice), else reopens the last project, else starts a new one (ADR-016).
 - **Workspace view state:** `workspace.json` next to `settings.json` holds the last project, the column width and the dock layout.
-- **Library:** `~/Library/Application Support/ProBS/library.sqlite` holds songs and Bibles.
+- **Song library (M4):** `~/Library/Application Support/ProBS/Songs.sqlite` (SQLite, WAL), per Mac (§10, ADR-018). Bibles will get their own database in M5.
 - **Settings:** `~/Library/Application Support/ProBS/settings.json` holds the update channel, the skipped update version and the automatic-check switch (M0), later the API port and token, recent projects, and the device mapping (screen → output assignment per machine, so a project opened on another Mac doesn't fight over devices).
 
 ## 13. Platform and packaging (macOS)

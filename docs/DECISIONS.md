@@ -98,7 +98,7 @@ Format: each ADR gives the date, the status, the context, the decision and its c
 - **Date:** 2026-12-12 · **Status:** Accepted
 - **Decision:**
   - Screens, scenes, sources, timers and messages go in a JSON `.probs` file with a schema version. It can be saved anywhere, e.g. Dropbox.
-  - Songs and Bibles go in `~/Library/Application Support/ProBS/library.sqlite`.
+  - Songs and Bibles go in a local SQLite library in `~/Library/Application Support/ProBS/` (as built: `Songs.sqlite`, ADR-018).
   - Media is referenced by path and watched live. There is never a private cache of the media itself; GPU textures are only the decoded *current* state.
   - The device mapping (screen → physical output) is stored per machine in settings, not in the project.
 
@@ -172,3 +172,12 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - An output is a borderless window covering its display at `NSStatusWindowLevel`, joining all Spaces, outside the window cycle, with the cursor hidden. Focus goes back to the control window.
   - The bindings are per Mac (`outputs.json`, ADR-009/011); being engaged is live state, so **every launch starts with all outputs off**. Engage All Outputs (⌘1) puts them back on air in one step; Disengage All Outputs (⌘.) is also the escape when an output covers the controls.
 - **Consequences:** No Space switching or animations, and the operator decides when outputs go live. If the church prefers outputs to come back automatically after a restart, `live.engaged` can be persisted next to the bindings.
+
+## ADR-018: Songs live in a per-Mac SQLite library; ProPresenter files are read with a hand-written protobuf reader
+- **Date:** 2026-12-12 · **Status:** Accepted
+- **Context:** M4. Songs are used across services and projects, and the church has about 800 ProPresenter 7 songs. A project file should stay small and describe the screens and scenes, not hold the song collection. ProPresenter's `.pro` format is protobuf without a published schema; the community `.proto` files have unclear licences and would add a code generator (`prost-build` needs `protoc`) to the build.
+- **Decision:**
+  - The song library is `Songs.sqlite` in Application Support (rusqlite with bundled SQLite and FTS5), behind the `SongLibrary` trait in `probs-core`. Song changes are commands (`song.*`) so the API can manage songs, but they are not part of undo.
+  - `.pro` files are read by a ~150-line protobuf wire reader that knows only the fields ProBS uses (names, groups, colours, slide RTF, arrangements, CCLI). Unknown fields are skipped, so new ProPresenter versions keep working as long as these fields stay.
+  - Importing copies the song text into the library (the files are not watched): a song is data the operator edits in ProBS, unlike media, which stays referenced (ADR-009).
+- **Consequences:** No build-time code generation and no third-party schema. Songs are per Mac, like ProPresenter's library; sharing a library between Macs (e.g. via Dropbox) or exporting/importing in bulk can come later. Exports use OpenLyrics.
