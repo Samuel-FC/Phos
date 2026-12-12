@@ -126,6 +126,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 - [ ] Which licensed Bible translations the church holds (NBV21? HSV? BGT?), and in what file format.
 - [ ] The ProPresenter version and library location, for the importer.
 - [ ] The current livestream chain (ATEM? a separate encoder PC?), to confirm the DeckLink/NDI output setup.
+- [ ] Should outputs come back on air by themselves after ProBS restarts (e.g. after a crash)? For now every launch starts with outputs off and ⌘1 engages them all (ADR-017).
 - [x] Direct-mode screens in a linked group take scenes live immediately (decided 2026-12-12, see Later decisions).
 - [x] **Several outputs per screen** confirmed (2026-12-12, ADR-011).
 - [ ] Review the mockup canvas and give feedback (it goes in the `UI.md` feedback log).

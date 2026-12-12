@@ -102,6 +102,15 @@ cd /tmp/probs-ui && for f in *.bmp; do sips -s format png "$f" --out "${f%.bmp}.
 ```
 This is how a Claude session checks the UI: a terminal cannot take screenshots without the Screen Recording permission. The native menu bar and window frame are not in these images; check those in the running app.
 
+### Running a second copy next to an installed ProBS
+An installed ProBS holds the API port 7070, and both would share `~/Library/Application Support/ProBS`. A dev copy can use its own port and a throwaway home folder (settings, recovery, `outputs.json` and logs all go there):
+```bash
+mkdir -p /tmp/probs-home
+HOME=/tmp/probs-home PROBS_API_BIND=127.0.0.1:7071 cargo run -p probs-app
+curl -s -X POST 127.0.0.1:7071/api/v1/command -H 'content-type: application/json' \
+  -d '{"type":"output.disengage"}'   # e.g. take outputs off air from a script
+```
+
 ## 7. Tools added later (install them when their milestone starts)
 | When | What | Why |
 |---|---|---|

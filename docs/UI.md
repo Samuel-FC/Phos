@@ -66,6 +66,14 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **File menu:** New Project ⌘N, Open… ⌘O, Save ⌘S, Save As… ⇧⌘S. ⌘Z and ⇧⌘Z undo and redo when no text field has focus. The window title shows the project and "Edited".
 - **Status bar:** refused commands show for a few seconds in yellow; "API on port 7070".
 
+## Implemented (M2 so far: render engine and outputs)
+- **Monitors** show the real rendered canvases (the render thread's textures, no copies). Above the live monitor: frames drawn per second, CPU and GPU time and dropped frames, or "Idle" when nothing changes.
+- **Toolbar:** "Transition: Fade · 0.5 s" picks the default transition (Cut, Fade, Dip to colour, with duration and colour); **To Black** and **To Logo** cut every screen at once and **Restore** (yellow) fades back; **Engage Outputs** / **OUTPUTS LIVE** (red) puts every output on or off air.
+- **Screen columns:** the info line names the outputs ("Placeholder" without any); a chip next to Settings shows **On air** (red), **Off** or **Not connected** (yellow) and toggles the screen's outputs. Under the live monitor: To Black / To Logo for that screen (Restore while it is cleared; the monitor label reads LIVE · BLACK or LOGO), and the screen's own transition if it has one.
+- **Screen settings:** Transition (Project default or Own, with kind, duration and dip colour), Logo (an image element, for To Logo), and Output: each output with On air / Off / Not connected, Engage/Disengage and Remove, plus "Add display…" listing connected displays (the one with this window is marked).
+- **Outputs menu:** Engage All Outputs ⌘1, Disengage All Outputs ⌘. (also the way back when an output covers the control window).
+- **Images:** element cards and the inspector show a file's problem in yellow (File not found, Online-only in Dropbox, Cannot read). The inspector shows the file name and "Change…" picks another file.
+
 ## Mockups
 The interactive design canvas is a private Claude artifact: https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (slug `773b8a8f-55a1-4dd7-b9c1-184c6ee15214`). Its sources are copied to `mockups/canvas/`, and the design language is in `mockups/README.md`. It has these boards:
 1. **Main** (interactive): toolbar, four screen columns (LED wall, Side screen, Stage, Livestream) with Live/Preview monitors, scene list and layer stack. It also has the Studio/Direct toggle with per-screen override, Transition All, an excluded scene, an inspector with inherited/overridden properties, and the lyrics dock driving the Current/Next components.

@@ -182,6 +182,12 @@ Audio RT thread: sources → per-screen bus → CoreAudio device / DeckLink & ND
 - **Video import (macOS):** AVAssetReader produces a CVPixelBuffer (NV12 or P010). CVMetalTextureCache turns it into an MTLTexture, which is wrapped as a wgpu texture through the hal interop. A YUV→RGB shader applies the BT.709 or BT.2020 matrix and range.
 - **Readback (DeckLink/NDI):** a compute shader converts RGBA → UYVY (8-bit) or v210 (10-bit) on the GPU. The result goes through a ring of 3 mapped staging buffers to the sink thread, so the CPU never blocks the GPU.
 - **Colour:** work in linear light with sRGB textures. Outputs are Rec.709/sRGB. HDR is out of scope for v1.
+- **As built (M2):**
+  - `probs-render::Compositor` draws layers (rotated quads with crop, opacity, Normal/Add/Multiply/Screen) onto `Rgba8UnormSrgb` canvases; textures hold straight alpha and the shader outputs premultiplied. Images get alpha-weighted mipmaps.
+  - `Renderer` turns a scene into layers and a screen's program into pixels, including fade (exact additive crossfade), dip to colour, and the panic states. Text is shaped and rasterised by cosmic-text with system fonts (loaded on their own thread) and cached as textures.
+  - `thread::RenderThread` owns the renderer. Each screen has a deadline at its fps and is drawn only when it is due *and* something it shows changed (snapshot revision, a running transition, new images or fonts). The UI gets an `Rgba8Unorm` view of each canvas (egui treats samples as gamma-encoded) through `register_native_texture`. Output surfaces are presented right after their screen is drawn, letterboxed.
+  - Transitions are timed with `probs_core::clock::now_ms`, shared by the engine (start time) and the render thread.
+  - Output windows are created on the main thread (`probs-app/src/outputs.rs`); their surfaces are handed to the render thread, and a window is dropped only after the render thread let go of its surface.
 
 ## 7. Media sources
 
@@ -192,6 +198,7 @@ Audio RT thread: sources → per-screen bus → CoreAudio device / DeckLink & ND
   - Try to decode, retrying with backoff while the file is incomplete. Keep the last good texture meanwhile.
   - Swap the texture atomically on the next frame.
 - **Video:** AVAssetReader with hardware decode; loop and in/out points; audio track → audio graph. One decoder per *source*, shared by every placement.
+- **As built (M2-05):** `probs_media::ImageLoader` (decoder behind the `ImageDecoder` trait; `probs_platform_macos::image::ImageIo` applies EXIF orientation and converts to sRGB, up to 8192 px). Before decoding a file changed in the last 5 s, it checks that the file ends where its format says (PNG IEND, JPEG EOI, GIF trailer, ISO-BMFF box sizes), because ImageIO draws truncated files without complaint. Watcher read events are ignored (inotify reports them). An atomic replace shows in about 75 ms.
 - **Slideshow:** an explicit list *or* a watched folder (new files appear automatically), with interval and transition. `next` and `prev` commands are available.
 - **Camera/capture:** AVCaptureSession. **DeckLink in:** SDK capture callbacks. **NDI in:** recv thread. **Screen capture:** ScreenCaptureKit `SCStream`, which needs the Screen Recording permission.
 
@@ -204,6 +211,7 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 - **Display:** a borderless fullscreen winit window on the matching `NSScreen` (stable identity: `CGDisplayCreateUUIDFromDisplayID`).
   - Hot-plug is handled: when a display disappears, the screen falls back to placeholder and shows a warning. When it returns, the screen reattaches.
   - The cursor is hidden, and the output window is excluded from Mission Control.
+- **As built (M2-07, M2-15):** bindings (`probs_core::outputs`) live in `outputs.json` in Application Support, per Mac; `live.engaged` says which are on air, and every launch starts with all outputs off. Commands `output.add/remove/engage/disengage`. The window is borderless at `NSStatusWindowLevel` (above the menu bar), joins all Spaces, ignores the window cycle, and hides the cursor; focus returns to the control window. Displays are rescanned every 2 s (hot-plug) and named by `NSScreen.localizedName`. The updater's live guard follows `Outputs::any_engaged`.
 - **DeckLink:** enumerate devices and sub-devices (each connector of a Duo or Quad is its own device). Each port has its mode (1080p50, 2160p50, …), scheduled playback, 8 or 16 channels of embedded audio, and keying later.
 - **NDI:** `NDIlib_send` per screen, named "ProBS – <screen>". Video is UYVY or BGRA, with audio. Clocked by the canvas.
 - **Placeholder:** renders only for the monitors in the UI.
