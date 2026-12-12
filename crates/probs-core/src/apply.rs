@@ -319,10 +319,10 @@ pub fn apply(
             let id = resolve_source(project, source)?;
             if !matches!(
                 project.sources.get(&id).map(|s| &s.kind),
-                Some(SourceKind::Video { .. })
+                Some(SourceKind::Video { .. } | SourceKind::Audio { .. })
             ) {
                 return Err(CommandError::invalid(format!(
-                    "{} is not a video",
+                    "{} is not a video or audio element",
                     project.sources.get(&id).map_or("the element", |s| &s.name)
                 )));
             }
@@ -335,6 +335,24 @@ pub fn apply(
             };
             live.media.insert(id, next);
             return Ok(Reply::default());
+        }
+        Command::ScreenSetAudio {
+            screen,
+            gain_db,
+            muted,
+        } => {
+            let id = resolve_screen(project, screen)?;
+            let audio = &mut screen_mut(project, id)?.audio;
+            if let Some(gain) = gain_db {
+                if !gain.is_finite() {
+                    return Err(CommandError::invalid("the gain must be a number"));
+                }
+                audio.gain_db = gain.clamp(-96.0, 24.0);
+            }
+            if let Some(muted) = muted {
+                audio.muted = *muted;
+            }
+            Reply::default()
         }
         Command::ScreenSetLogo { screen, source } => {
             let id = resolve_screen(project, screen)?;

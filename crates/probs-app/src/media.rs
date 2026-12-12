@@ -21,9 +21,11 @@ use probs_core::clock;
 use probs_core::ids::SourceId;
 use probs_core::live::LiveState;
 use probs_core::model::{Project, SourceKind};
-use probs_media::{
-    Listing, Playhead, SlideFolders, VideoEvent, VideoInfo, VideoOpener, VideoPlayer,
-};
+use probs_media::video::PlayheadFn;
+use probs_media::{Listing, Playhead, SlideFolders, VideoEvent, VideoOpener, VideoPlayer};
+use probs_platform_macos::audio::AudioDevice;
+
+use crate::sound::Sound;
 
 use crossbeam_channel::Sender;
 use probs_core::EngineHandle;
@@ -38,19 +40,21 @@ use crate::shell::UserEvent;
 /// slides ahead are decoded as slideshows move on.
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
 
-/// What the UI shows about a video: its length, or why it does not play.
+/// What the UI shows about a video or audio element: its length, or why it
+/// does not play.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum VideoStatus {
-    Playing(VideoInfo),
+pub(crate) enum PlayStatus {
+    Ready { duration_ms: u64 },
     Failed(String),
 }
 
-pub(crate) type VideoStatuses = Arc<Mutex<HashMap<SourceId, VideoStatus>>>;
+pub(crate) type PlayStatuses = Arc<Mutex<HashMap<SourceId, PlayStatus>>>;
 
 pub(crate) struct Media {
     loader: Arc<ImageLoader>,
     folders: Arc<SlideFolders>,
-    videos: VideoStatuses,
+    videos: PlayStatuses,
+    audio_devices: Arc<Mutex<Vec<AudioDevice>>>,
 }
 
 impl Media {
@@ -61,7 +65,14 @@ impl Media {
     ) -> Self {
         let decoder: Arc<dyn ImageDecoder> = Arc::new(probs_platform_macos::image::ImageIo);
         let opener: Arc<dyn VideoOpener> = Arc::new(probs_platform_macos::video::AvFoundation);
-        let videos: VideoStatuses = Arc::default();
+        let videos: PlayStatuses = Arc::default();
+        let audio_devices: Arc<Mutex<Vec<AudioDevice>>> = Arc::default();
+        let mut sound = Sound::new(
+            engine.clone(),
+            Arc::clone(&videos),
+            Arc::clone(&audio_devices),
+            repaint.clone(),
+        );
         let mut players = Players {
             opener,
             render: render.clone(),
@@ -134,6 +145,7 @@ impl Media {
                         last_images = images;
                     }
                     players.follow(&snap);
+                    sound.follow(&snap);
                     drop((loader, folders));
                     match events.recv_timeout(FOLLOW_EVERY) {
                         // A burst of changes (a drag) is looked at once.
@@ -147,12 +159,21 @@ impl Media {
             loader,
             folders,
             videos,
+            audio_devices,
         }
     }
 
     /// The length of each played video, or why it does not play.
-    pub(crate) fn video_statuses(&self) -> HashMap<SourceId, VideoStatus> {
+    pub(crate) fn play_statuses(&self) -> HashMap<SourceId, PlayStatus> {
         self.videos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The sound output devices connected now.
+    pub(crate) fn audio_devices(&self) -> Vec<AudioDevice> {
+        self.audio_devices
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -173,7 +194,7 @@ struct Players {
     opener: Arc<dyn VideoOpener>,
     render: Sender<RenderMessage>,
     engine: EngineHandle,
-    statuses: VideoStatuses,
+    statuses: PlayStatuses,
     repaint: EventLoopProxy<UserEvent>,
     playing: HashMap<SourceId, (PathBuf, VideoPlayer)>,
 }
@@ -207,18 +228,7 @@ impl Players {
     }
 
     fn start(&self, id: SourceId, path: PathBuf) -> VideoPlayer {
-        let engine = self.engine.clone();
-        let playhead = Box::new(move || {
-            let snap = engine.snapshot();
-            let looping = matches!(
-                snap.project.sources.get(&id).map(|s| &s.kind),
-                Some(SourceKind::Video { looping: true, .. })
-            );
-            Playhead {
-                media_ms: snap.live.media(id).media_ms(clock::now_ms()),
-                looping,
-            }
-        });
+        let playhead = playhead(self.engine.clone(), id);
         let render = self.render.clone();
         let statuses = Arc::clone(&self.statuses);
         let repaint = self.repaint.clone();
@@ -233,8 +243,10 @@ impl Players {
                     });
                     return;
                 }
-                VideoEvent::Info(info) => VideoStatus::Playing(info),
-                VideoEvent::Failed(why) => VideoStatus::Failed(why),
+                VideoEvent::Info(info) => PlayStatus::Ready {
+                    duration_ms: info.duration_ms,
+                },
+                VideoEvent::Failed(why) => PlayStatus::Failed(why),
             };
             statuses
                 .lock()
@@ -272,4 +284,22 @@ fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<SourceId, PathB
         }
     }
     shown
+}
+
+/// Where a video or audio element should be, from the live state: what its
+/// picture and sound players follow.
+pub(crate) fn playhead(engine: EngineHandle, id: SourceId) -> PlayheadFn {
+    Box::new(move || {
+        let snap = engine.snapshot();
+        let looping = matches!(
+            snap.project.sources.get(&id).map(|s| &s.kind),
+            Some(SourceKind::Video { looping: true, .. } | SourceKind::Audio { looping: true, .. })
+        );
+        let state = snap.live.media(id);
+        Playhead {
+            media_ms: state.media_ms(clock::now_ms()),
+            looping,
+            playing: state.playing,
+        }
+    })
 }

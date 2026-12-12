@@ -234,6 +234,14 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 - **Sources:** video audio tracks and the BackgroundAudio element (a playlist of files decoded with symphonia).
 - Each screen has a **bus** with gain and mute. A bus feeds a CoreAudio output device (chosen per screen) and/or the screen's DeckLink or NDI embedding.
 - The graph is built so mic and line inputs, filters and a mixer UI can be added later without a rewrite: node and edge graph, RT-safe, no allocations on the audio thread.
+- **As built (M2-13):**
+  - **Decoding:** AVFoundation (`AVAssetReader`) decodes the first audio track to 48 kHz stereo float, in place of symphonia. It handles AAC, video soundtracks and everything else macOS plays, and it sits behind `probs_media::audio::AudioOpener` so a Windows port can bring its own decoder.
+  - **Elements:** `SourceKind::Audio {path, looping}` is a single file. A playlist (the planned BackgroundAudio) comes later.
+  - **Timing:** each video or audio element on air gets one `AudioPlayer`. It follows the same playhead as the picture (`LiveState.media`) and queues about 150 ms ahead. It restarts at the playhead after a jump, a restart or drift beyond 120 ms, and goes silent at once on pause.
+  - **Queues:** samples go into one lock-free rtrb queue per bus.
+  - **Buses and output:** a sound output is an `OutputTarget::AudioDevice {uid}` (CoreAudio UID) bound to a screen like a display, and it plays only while engaged. Each one has a `Bus` that its cpal stream callback mixes from. That callback only `try_lock`s the voice list, reads the queues and adds, so it never waits or allocates.
+  - **Gain and sample rate:** the screen's gain and mute (`screen.set_audio`) set the bus gain. Streams ask for 48 kHz, so CoreAudio switches the device to 48 kHz if it can.
+  - **Scope:** only program audio plays; preview is silent. No mixer UI yet.
 
 ## 10. Lyrics and Bible
 

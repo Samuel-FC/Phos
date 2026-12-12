@@ -29,12 +29,18 @@ pub enum OutputTarget {
         /// The display's name when it was chosen, shown while it is missing.
         name: String,
     },
+    /// A sound output (CoreAudio device): plays the screen's audio bus.
+    AudioDevice {
+        /// The device's stable identifier on this Mac.
+        uid: String,
+        name: String,
+    },
 }
 
 impl OutputTarget {
     pub fn name(&self) -> &str {
         match self {
-            Self::Display { name, .. } => name,
+            Self::Display { name, .. } | Self::AudioDevice { name, .. } => name,
         }
     }
 }

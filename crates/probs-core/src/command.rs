@@ -201,6 +201,15 @@ pub enum Command {
         #[serde(default)]
         output: Option<OutputId>,
     },
+    /// A screen's audio: gain in dB and mute (only the fields given).
+    #[serde(rename = "screen.set_audio")]
+    ScreenSetAudio {
+        screen: Ref,
+        #[serde(default)]
+        gain_db: Option<f32>,
+        #[serde(default)]
+        muted: Option<bool>,
+    },
     /// The image element "Clear to logo" shows on a screen (`null`: none).
     #[serde(rename = "screen.set_logo")]
     ScreenSetLogo {

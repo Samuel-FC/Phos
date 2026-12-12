@@ -45,10 +45,12 @@ pub trait VideoOpener: Send + Sync {
 
 /// Where a video should be: `media_ms` from its start (it can run past the
 /// end: looping wraps it, otherwise the last frame stays).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Playhead {
     pub media_ms: u64,
     pub looping: bool,
+    /// Paused: a video stands on its frame, audio falls silent.
+    pub playing: bool,
 }
 
 /// What a player reports.
@@ -231,6 +233,7 @@ mod tests {
             Box::new(move || Playhead {
                 media_ms: h.load(Ordering::Relaxed),
                 looping: true,
+                playing: true,
             }),
             Box::new(move |event| {
                 if let VideoEvent::Frame(f) = event {
@@ -266,7 +269,7 @@ mod tests {
             file_time(
                 Playhead {
                     media_ms: 2500,
-                    looping: false
+                    ..Playhead::default()
                 },
                 1000
             ),

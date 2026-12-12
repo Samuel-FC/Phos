@@ -16,10 +16,12 @@
 //!
 //! Design: `docs/ARCHITECTURE.md` §7.
 
+pub mod audio;
 pub mod images;
 pub mod slides;
 pub mod video;
 
+pub use audio::{AudioChunk, AudioInfo, AudioOpener, AudioPlayer, AudioReader, Bus};
 pub use images::{DecodeError, DecodedImage, ImageDecoder, ImageLoader, MediaStatus, MediaUpdate};
 pub use slides::{Listing, SlideFolders};
 pub use video::{

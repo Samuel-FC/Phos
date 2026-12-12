@@ -282,3 +282,12 @@ video-restart = Restart
 video-loop = Loop
 video-hint = A video starts from the beginning when its scene goes on air.
 video-failed = Cannot play: { $reason }
+
+## Audio (M2-13)
+audio = Audio
+audio-mute = Mute
+audio-hint = The sound of this screen's videos and audio elements on air, on its sound outputs. Double-click the slider for 0 dB.
+output-add-sound = Add Sound Output
+output-no-sound = No sound outputs found
+kind-audio = Audio
+audio-element-hint = Plays on the sound outputs of the screens where its scene is on air.

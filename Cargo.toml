@@ -27,6 +27,8 @@ indexmap = { version = "2.15.0", features = ["serde"] }
 schemars = { version = "1.2.3", features = ["uuid1", "indexmap2"] }
 arc-swap = "1.9.5"
 crossbeam-channel = "0.5.17"
+# Lock-free queues from the audio decoders to the output callbacks (M2-13).
+rtrb = "0.4.1"
 thiserror = "2.0.21"
 # The control API (M1-12).
 probs-api = { path = "crates/probs-api" }
@@ -85,9 +87,11 @@ probs-updater = { path = "crates/probs-updater" }
 # winit and muda; only the AVFoundation classes we call are enabled.
 probs-platform-macos = { path = "crates/probs-platform-macos" }
 objc2 = "0.6.5"
+# CoreAudio output devices (one stream per audio output, M2-13).
+cpal = { version = "0.18.2", default-features = false }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat", "AVAsset", "AVAssetReader", "AVAssetReaderOutput", "AVAssetTrack", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
 # Video decoding with AVAssetReader (M2-06).
-objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBase", "CMSampleBuffer", "CMTime", "CMTimeRange", "CMFormatDescription", "objc2-core-video"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBase", "CMBlockBuffer", "CMSampleBuffer", "CMTime", "CMTimeRange", "CMFormatDescription", "objc2-core-video"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 block2 = "0.6.2"
 # Output windows (M2-07): window level and Spaces behaviour.

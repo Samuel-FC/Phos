@@ -66,17 +66,30 @@ impl MediaLive {
     }
 }
 
-/// The video sources on air: in a scene that is the program (or still
-/// fading out) of some screen.
+/// The video and audio sources on air: in a scene that is the program (or
+/// still fading out) of some screen.
 pub fn media_on_air(project: &Project, live: &LiveState) -> BTreeSet<SourceId> {
-    let mut on_air = BTreeSet::new();
+    media_on_air_by_screen(project, live)
+        .into_values()
+        .flatten()
+        .collect()
+}
+
+/// [`media_on_air`], screen by screen (their sound plays on that screen's
+/// audio outputs).
+pub fn media_on_air_by_screen(
+    project: &Project,
+    live: &LiveState,
+) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
     let now = clock::now_ms();
+    let mut on_air = BTreeMap::new();
     for screen in &project.screens {
         let slot = live.screen(screen.id);
         let from = slot
             .transition
             .filter(|t| t.progress(now) < 1.0)
             .and_then(|t| t.from);
+        let mut sources = BTreeSet::new();
         for scene in slot.program.into_iter().chain(from) {
             let Some(instance) = screen.instances.get(&scene) else {
                 continue;
@@ -84,11 +97,17 @@ pub fn media_on_air(project: &Project, live: &LiveState) -> BTreeSet<SourceId> {
             for item in instance.items.iter().filter(|i| i.visible) {
                 if matches!(
                     project.sources.get(&item.source).map(|s| &s.kind),
-                    Some(crate::model::SourceKind::Video { .. })
+                    Some(
+                        crate::model::SourceKind::Video { .. }
+                            | crate::model::SourceKind::Audio { .. }
+                    )
                 ) {
-                    on_air.insert(item.source);
+                    sources.insert(item.source);
                 }
             }
+        }
+        if !sources.is_empty() {
+            on_air.insert(screen.id, sources);
         }
     }
     on_air
