@@ -1,6 +1,8 @@
 //! The operator workspace (M1-06 to M1-11): toolbar, screen columns with Live
 //! and Preview monitors, scene list and layer stack, the inspector, and the
-//! bottom dock with the element library.
+//! bottom dock with the element library and Timers & Messages (M3-06,
+//! [`timers`]). Text-based elements get a Text style section in the
+//! inspector ([`text_style`]).
 //!
 //! Everything shown comes from the engine's [`Snapshot`]; every change is a
 //! [`Command`] sent to the engine (the golden rule), so the API can do it too.
@@ -37,6 +39,9 @@ use crate::i18n::{t, tf};
 use crate::media::PlayStatus;
 use crate::theme::palette;
 use probs_platform_macos::audio::AudioDevice;
+
+mod text_style;
+mod timers;
 
 const MIN_COLUMN: f32 = 240.0;
 const MAX_COLUMN: f32 = 640.0;
@@ -129,6 +134,7 @@ struct Rename {
 enum RenameTarget {
     Scene(SceneId),
     Source(SourceId),
+    Message(probs_core::ids::MessageId),
 }
 
 /// File actions the shell carries out (they need native dialogs).
@@ -183,6 +189,10 @@ pub(crate) struct Workspace {
     pub(crate) video_status: HashMap<SourceId, PlayStatus>,
     /// The sound output devices connected now.
     pub(crate) audio_devices: Vec<AudioDevice>,
+    /// The timer whose form is open in Timers & Messages.
+    timer_edit: Option<timers::TimerEdit>,
+    /// The quick message being typed.
+    quick_message: String,
 }
 
 impl Workspace {
@@ -207,7 +217,24 @@ impl Workspace {
             slide_folders: HashMap::new(),
             video_status: HashMap::new(),
             audio_devices: Vec::new(),
+            timer_edit: None,
+            quick_message: String::new(),
         }
+    }
+
+    /// Opens a dock tab, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn show_tab_for_test(&mut self, tab: Tab) {
+        if let Some(found) = self.prefs.dock.find_tab(&tab) {
+            let _ = self.prefs.dock.set_active_tab(found);
+        }
+    }
+
+    fn rename_message(&mut self, id: probs_core::ids::MessageId, name: &str) {
+        self.rename = Some(Rename {
+            target: RenameTarget::Message(id),
+            text: name.to_owned(),
+        });
     }
 
     /// The scene the canvas editor shows, for the render thread.
@@ -944,7 +971,21 @@ impl Workspace {
                 self.media_file(ui, source);
                 self.video_controls(ui, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
-                self.source_defaults(ui, source.id, &source.props);
+                self.component_info(ui, project, source);
+                if text_style::is_text(&source.kind) {
+                    let commands = text_style::editor(
+                        ui,
+                        &source.kind,
+                        &source.props,
+                        None,
+                        text_style::Target::Source(source.id),
+                    );
+                    for command in commands {
+                        self.run(command);
+                    }
+                    ui.add_space(10.0);
+                }
+                self.source_defaults(ui, source);
             } else {
                 ui.label(RichText::new(t("inspector-empty")).color(palette::TEXT_DIM));
             }
@@ -1019,12 +1060,30 @@ impl Workspace {
         }
         ui.add_space(10.0);
 
+        let styled = text_style::is_text(&source.kind);
+        if styled {
+            let commands = text_style::editor(
+                ui,
+                &source.kind,
+                &source.props,
+                Some(&item.overrides),
+                text_style::Target::Item {
+                    item: item.id,
+                    source: source.id,
+                },
+            );
+            for command in commands {
+                self.run(command);
+            }
+            ui.add_space(10.0);
+        }
         section(ui, t("properties"));
         let keys: Vec<String> = source
             .props
             .0
             .keys()
             .chain(item.overrides.0.keys())
+            .filter(|k| !styled || !text_style::STYLE_KEYS.contains(&k.as_str()))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -1069,7 +1128,46 @@ impl Workspace {
         self.media_file(ui, source);
         self.video_controls(ui, live, source);
         self.slideshow(ui, live, source);
-        self.source_defaults(ui, source.id, &source.props);
+        self.component_info(ui, project, source);
+        self.source_defaults(ui, source);
+    }
+
+    /// For a timer element, which timer it shows; for a clock or stage
+    /// message, what it shows.
+    fn component_info(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
+        let hint = match &source.kind {
+            SourceKind::Timer { timer } => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t("timer-shows")).color(palette::TEXT_DIM));
+                    let current = project
+                        .timers
+                        .get(timer)
+                        .map_or(t("timer-missing"), |t| t.name.as_str());
+                    egui::ComboBox::from_id_salt(("timer-of", source.id))
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            for other in project.timers.values() {
+                                if ui
+                                    .selectable_label(other.id == *timer, &other.name)
+                                    .clicked()
+                                {
+                                    self.run(Command::SourceUpdate {
+                                        source: Ref::from(source.id),
+                                        name: None,
+                                        kind: Some(SourceKind::Timer { timer: other.id }),
+                                    });
+                                }
+                            }
+                        });
+                });
+                "timer-element-hint"
+            }
+            SourceKind::Clock => "clock-element-hint",
+            SourceKind::StageMessage => "message-element-hint",
+            _ => return,
+        };
+        ui.label(RichText::new(t(hint)).small().color(palette::TEXT_DIM));
+        ui.add_space(6.0);
     }
 
     /// A video's position and length, Loop, and Play/Pause and Restart.
@@ -1585,18 +1683,24 @@ impl Workspace {
         ui.add_space(6.0);
     }
 
-    fn source_defaults(
-        &mut self,
-        ui: &mut egui::Ui,
-        source: SourceId,
-        props: &probs_core::props::PropertyBag,
-    ) {
+    fn source_defaults(&mut self, ui: &mut egui::Ui, source: &Source) {
+        let styled = text_style::is_text(&source.kind);
+        let props: Vec<_> = source
+            .props
+            .0
+            .iter()
+            .filter(|(k, _)| !styled || !text_style::STYLE_KEYS.contains(&k.as_str()))
+            .collect();
+        if props.is_empty() {
+            return;
+        }
+        let source = source.id;
         ui.label(
             RichText::new(t("global-defaults-hint"))
                 .small()
                 .color(palette::TEXT_DIM),
         );
-        for (key, value) in &props.0 {
+        for (key, value) in props {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(key).color(palette::TEXT_DIM));
                 if let Some(new) = prop_editor(ui, ("source", source, key), value) {
@@ -1643,6 +1747,24 @@ impl Workspace {
                             ui.close();
                         }
                     }
+                    ui.menu_button(t("kind-timer"), |ui| {
+                        if snap.project.timers.is_empty() {
+                            ui.label(
+                                RichText::new(t("kind-timer-none"))
+                                    .small()
+                                    .color(palette::TEXT_DIM),
+                            );
+                        }
+                        for timer in snap.project.timers.values() {
+                            if ui.button(&timer.name).clicked() {
+                                self.create_source(
+                                    &timer.name,
+                                    SourceKind::Timer { timer: timer.id },
+                                );
+                                ui.close();
+                            }
+                        }
+                    });
                     ui.separator();
                     if ui.button(t("kind-slideshow-folder")).clicked() {
                         ui.close();
@@ -1810,6 +1932,11 @@ impl Workspace {
                             source: Ref::from(id),
                             name,
                             kind: None,
+                        },
+                        RenameTarget::Message(id) => Command::MessageUpdate {
+                            message: Ref::from(id),
+                            name,
+                            text: None,
                         },
                     });
                 }
@@ -2119,7 +2246,7 @@ impl TabViewer for DockViewer<'_> {
             Tab::Lyrics => later(ui, "tab-lyrics-later"),
             Tab::Bible => later(ui, "tab-bible-later"),
             Tab::Media => later(ui, "tab-media-later"),
-            Tab::Timers => later(ui, "tab-timers-later"),
+            Tab::Timers => self.workspace.timers_tab(ui, self.snap),
             Tab::Audio => later(ui, "tab-audio-later"),
         }
     }
@@ -2140,10 +2267,11 @@ const SCENE_COLOURS: [Rgba; 6] = [
     Rgba::rgb(0xbb, 0x86, 0xfc),
 ];
 
-fn simple_kinds() -> [(&'static str, SourceKind); 7] {
+fn simple_kinds() -> [(&'static str, SourceKind); 8] {
     [
         (t("kind-colour"), SourceKind::Color),
         (t("kind-text"), SourceKind::Text),
+        (t("kind-clock"), SourceKind::Clock),
         (t("kind-lyrics-current"), SourceKind::LyricsCurrent),
         (t("kind-lyrics-next"), SourceKind::LyricsNext),
         (t("kind-bible-verse"), SourceKind::BibleVerse),
@@ -2238,7 +2366,7 @@ fn item_name(project: &Project, item: &SceneItem) -> String {
     })
 }
 
-fn section(ui: &mut egui::Ui, title: &str) {
+pub(super) fn section(ui: &mut egui::Ui, title: &str) {
     ui.label(
         RichText::new(title.to_uppercase())
             .small()
@@ -2248,7 +2376,7 @@ fn section(ui: &mut egui::Ui, title: &str) {
 }
 
 /// Filled: overridden on this item. Hollow: inherited from the element.
-fn override_dot(ui: &mut egui::Ui, overridden: bool) {
+pub(super) fn override_dot(ui: &mut egui::Ui, overridden: bool) {
     let (rect, response) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
     let center = rect.center();
     if overridden {
@@ -2494,7 +2622,7 @@ fn to_color32(c: Rgba) -> Color32 {
 }
 
 /// An editor for one property value; returns the new value when changed.
-fn prop_editor(
+pub(super) fn prop_editor(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
     value: &PropValue,
@@ -2526,7 +2654,7 @@ fn prop_editor(
 /// A text field over a value that lives in the engine. While it has focus it
 /// edits a local copy, so a slow round trip never moves the cursor; every
 /// change is still sent at once.
-fn text_field(ui: &mut egui::Ui, id: egui::Id, current: &str) -> Option<String> {
+pub(super) fn text_field(ui: &mut egui::Ui, id: egui::Id, current: &str) -> Option<String> {
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_owned());

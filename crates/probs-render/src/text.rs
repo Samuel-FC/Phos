@@ -9,6 +9,7 @@
 //! layer stays cheap.
 
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cosmic_text::{
     Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight,
@@ -105,53 +106,129 @@ fn rgba(c: Rgba) -> [u8; 4] {
     [c.r, c.g, c.b, c.a]
 }
 
+/// The value of a text style property that neither the element nor the
+/// placement sets (`None`: not a style property).
+pub fn default_prop(key: &str) -> Option<PropValue> {
+    let color = |r, g, b, a| PropValue::Color(Rgba { r, g, b, a });
+    Some(match key {
+        keys::FONT_FAMILY => PropValue::Text("Inter".into()),
+        keys::FONT_SIZE => PropValue::Number(64.0),
+        keys::COLOR => color(255, 255, 255, 255),
+        keys::ALIGN => PropValue::Text("center".into()),
+        keys::VALIGN => PropValue::Text("middle".into()),
+        keys::BOLD | keys::ITALIC | keys::SHADOW | keys::BOX => PropValue::Bool(false),
+        keys::AUTO_FIT => PropValue::Bool(true),
+        keys::LINE_HEIGHT => PropValue::Number(1.2),
+        keys::OUTLINE_WIDTH => PropValue::Number(0.0),
+        keys::OUTLINE_COLOR => color(0, 0, 0, 255),
+        keys::SHADOW_COLOR => color(0, 0, 0, 180),
+        keys::SHADOW_BLUR => PropValue::Number(8.0),
+        keys::SHADOW_OFFSET => PropValue::Number(4.0),
+        keys::BOX_COLOR => color(0, 0, 0, 160),
+        keys::BOX_PADDING => PropValue::Number(24.0),
+        keys::BOX_RADIUS => PropValue::Number(12.0),
+        _ => return None,
+    })
+}
+
 impl TextStyle {
-    /// The style an element's effective properties describe.
+    /// The style an element's effective properties describe; what they do
+    /// not set (or set to something unusable) has its [`default_prop`].
     pub fn from_props(props: &PropertyBag) -> Self {
-        let d = Self::default();
-        let number = |key: &str, default: f32, max: f32| match props.get(key) {
-            Some(PropValue::Number(n)) if n.is_finite() => (*n as f32).clamp(0.0, max),
-            _ => default,
+        let value = |key: &str, ok: &dyn Fn(&PropValue) -> bool| {
+            props
+                .get(key)
+                .filter(|v| ok(v))
+                .cloned()
+                .or_else(|| default_prop(key))
         };
-        let flag = |key: &str, default: bool| match props.get(key) {
-            Some(PropValue::Bool(b)) => *b,
-            _ => default,
+        let number = |key: &str, max: f32| match value(
+            key,
+            &|v| matches!(v, PropValue::Number(n) if n.is_finite()),
+        ) {
+            Some(PropValue::Number(n)) => (n as f32).clamp(0.0, max),
+            _ => 0.0,
         };
-        let color = |key: &str, default: [u8; 4]| match props.get(key) {
-            Some(PropValue::Color(c)) => rgba(*c),
-            _ => default,
+        let flag = |key: &str| {
+            matches!(
+                value(key, &|v| matches!(v, PropValue::Bool(_))),
+                Some(PropValue::Bool(true))
+            )
         };
-        let text = |key: &str| match props.get(key) {
-            Some(PropValue::Text(t)) => Some(t.as_str()),
-            _ => None,
+        let color = |key: &str| match value(key, &|v| matches!(v, PropValue::Color(_))) {
+            Some(PropValue::Color(c)) => rgba(c),
+            _ => [0, 0, 0, 255],
         };
-        let outline_width = number(keys::OUTLINE_WIDTH, 0.0, 200.0);
+        let text = |key: &str| match value(key, &|v| matches!(v, PropValue::Text(_))) {
+            Some(PropValue::Text(t)) => t,
+            _ => String::new(),
+        };
+        let outline_width = number(keys::OUTLINE_WIDTH, 200.0);
         Self {
-            family: text(keys::FONT_FAMILY).unwrap_or(&d.family).to_owned(),
-            size: number(keys::FONT_SIZE, d.size, 2000.0).max(1.0),
-            color: color(keys::COLOR, d.color),
-            align: text(keys::ALIGN).map_or(d.align, TextAlign::parse),
-            valign: text(keys::VALIGN).map_or(d.valign, VAlign::parse),
-            bold: flag(keys::BOLD, false),
-            italic: flag(keys::ITALIC, false),
-            line_height: number(keys::LINE_HEIGHT, d.line_height, 5.0).max(0.5),
-            auto_fit: flag(keys::AUTO_FIT, true),
+            family: text(keys::FONT_FAMILY),
+            size: number(keys::FONT_SIZE, 2000.0).max(1.0),
+            color: color(keys::COLOR),
+            align: TextAlign::parse(&text(keys::ALIGN)),
+            valign: VAlign::parse(&text(keys::VALIGN)),
+            bold: flag(keys::BOLD),
+            italic: flag(keys::ITALIC),
+            line_height: number(keys::LINE_HEIGHT, 5.0).max(0.5),
+            auto_fit: flag(keys::AUTO_FIT),
             outline: (outline_width > 0.0).then(|| Outline {
                 width: outline_width,
-                color: color(keys::OUTLINE_COLOR, [0, 0, 0, 255]),
+                color: color(keys::OUTLINE_COLOR),
             }),
-            shadow: flag(keys::SHADOW, false).then(|| Shadow {
-                color: color(keys::SHADOW_COLOR, [0, 0, 0, 180]),
-                blur: number(keys::SHADOW_BLUR, 8.0, 200.0),
-                offset: number(keys::SHADOW_OFFSET, 4.0, 500.0),
+            shadow: flag(keys::SHADOW).then(|| Shadow {
+                color: color(keys::SHADOW_COLOR),
+                blur: number(keys::SHADOW_BLUR, 200.0),
+                offset: number(keys::SHADOW_OFFSET, 500.0),
             }),
-            text_box: flag(keys::BOX, false).then(|| TextBox {
-                color: color(keys::BOX_COLOR, [0, 0, 0, 160]),
-                padding: number(keys::BOX_PADDING, 24.0, 1000.0),
-                radius: number(keys::BOX_RADIUS, 12.0, 1000.0),
+            text_box: flag(keys::BOX).then(|| TextBox {
+                color: color(keys::BOX_COLOR),
+                padding: number(keys::BOX_PADDING, 1000.0),
+                radius: number(keys::BOX_RADIUS, 1000.0),
             }),
         }
     }
+}
+
+/// Fonts that ship with the app (e.g. Inter), offered next to the system
+/// fonts. Add them before the renderer starts.
+static BUNDLED: Mutex<Vec<&'static [u8]>> = Mutex::new(Vec::new());
+
+/// Makes a font that ships with the app available to text layers.
+pub fn add_font(data: &'static [u8]) {
+    BUNDLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(data);
+}
+
+fn bundled() -> Vec<cosmic_text::fontdb::Source> {
+    BUNDLED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|data| cosmic_text::fontdb::Source::Binary(Arc::new(*data)))
+        .collect()
+}
+
+/// The font families text layers can use, sorted (takes a moment: call it
+/// off the UI thread).
+pub fn font_families() -> Vec<String> {
+    let mut db = cosmic_text::fontdb::Database::new();
+    db.load_system_fonts();
+    for source in bundled() {
+        db.load_font_source(source);
+    }
+    let mut names: Vec<String> = db
+        .faces()
+        .filter_map(|f| f.families.first().map(|(name, _)| name.clone()))
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    names
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -203,10 +280,11 @@ impl Default for TextRenderer {
 const MIN_FIT_SIZE: f32 = 6.0;
 
 impl TextRenderer {
-    /// Loads the system fonts (takes a moment: do it once, off the UI thread).
+    /// Loads the system fonts and the bundled ones (takes a moment: do it
+    /// once, off the UI thread).
     pub fn new() -> Self {
         Self {
-            fonts: FontSystem::new(),
+            fonts: FontSystem::new_with_fonts(bundled()),
             swash: SwashCache::new(),
         }
     }

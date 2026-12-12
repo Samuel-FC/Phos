@@ -813,6 +813,37 @@ mod tests {
             w.select_source_for_test(show_id);
         }
         show(&mut workspace, &mut new_updates(), "slideshow");
+
+        // Timers & Messages, with a running countdown, a stopwatch, a saved
+        // message on air, and a timer element selected (its Text style).
+        for json in [
+            r#"{"type":"timer.create","name":"Walk-in","kind":{"type":"countdown","seconds":600}}"#,
+            r#"{"type":"timer.create","name":"Sermon","kind":{"type":"stopwatch"}}"#,
+            r#"{"type":"timer.create","name":"Doors","kind":{"type":"countdown_to","time":"10:00"},"overrun":true}"#,
+            r#"{"type":"timer.start","timer":"Walk-in"}"#,
+            r#"{"type":"message.create","name":"Wrap up","text":"Please wrap up: {Walk-in} left"}"#,
+            r#"{"type":"message.create","name":"Car","text":"Car AB-12 is blocking the exit"}"#,
+            r#"{"type":"message.show","message":"Wrap up"}"#,
+        ] {
+            let command: probs_core::Command = serde_json::from_str(json).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let walk_in = *h.snapshot().project.timers.keys().next().unwrap();
+        let command: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"source.create","name":"Walk-in timer","kind":{"type":"timer","timer":walk_in}}))
+        .unwrap();
+        let timer_source = h
+            .execute(command, probs_core::Origin::Ui)
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(timer_source);
+            w.show_tab_for_test(crate::workspace::Tab::Timers);
+        }
+        show(&mut workspace, &mut new_updates(), "timers");
         drop(render);
 
         let mut about = ui::UiState {
