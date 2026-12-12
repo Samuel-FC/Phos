@@ -34,7 +34,9 @@ use serde::{Deserialize, Serialize};
 use crate::canvas_editor::{CanvasEditor, EditorAction};
 use crate::fonts;
 use crate::i18n::{t, tf};
+use crate::media::PlayStatus;
 use crate::theme::palette;
+use probs_platform_macos::audio::AudioDevice;
 
 const MIN_COLUMN: f32 = 240.0;
 const MAX_COLUMN: f32 = 640.0;
@@ -177,6 +179,10 @@ pub(crate) struct Workspace {
     pub(crate) editor_canvas: Option<(ScreenId, SceneId, egui::TextureId)>,
     /// The images of each slideshow folder, in show order.
     pub(crate) slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
+    /// The length of each played video, or why it does not play.
+    pub(crate) video_status: HashMap<SourceId, PlayStatus>,
+    /// The sound output devices connected now.
+    pub(crate) audio_devices: Vec<AudioDevice>,
 }
 
 impl Workspace {
@@ -199,6 +205,8 @@ impl Workspace {
             canvas_editor: None,
             editor_canvas: None,
             slide_folders: HashMap::new(),
+            video_status: HashMap::new(),
+            audio_devices: Vec::new(),
         }
     }
 
@@ -934,6 +942,7 @@ impl Workspace {
                 );
                 ui.add_space(8.0);
                 self.media_file(ui, source);
+                self.video_controls(ui, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
                 self.source_defaults(ui, source.id, &source.props);
             } else {
@@ -1058,8 +1067,84 @@ impl Workspace {
         ui.add_space(10.0);
         section(ui, t("global-defaults"));
         self.media_file(ui, source);
+        self.video_controls(ui, live, source);
         self.slideshow(ui, live, source);
         self.source_defaults(ui, source.id, &source.props);
+    }
+
+    /// A video's position and length, Loop, and Play/Pause and Restart.
+    fn video_controls(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
+        let (path, looping, audio) = match &source.kind {
+            SourceKind::Video { path, looping } => (path, looping, false),
+            SourceKind::Audio { path, looping } => (path, looping, true),
+            _ => return,
+        };
+        let id = Ref::from(source.id);
+        let state = live.media(source.id);
+        let status = self.video_status.get(&source.id);
+        if let Some(PlayStatus::Failed(why)) = status {
+            ui.label(
+                RichText::new(tf("video-failed", &[("reason", why)]))
+                    .small()
+                    .color(palette::WARN),
+            );
+        }
+        let now = probs_core::clock::now_ms();
+        if let Some(PlayStatus::Ready { duration_ms }) = status {
+            let at = probs_media::video::file_time(
+                probs_media::Playhead {
+                    media_ms: state.media_ms(now),
+                    looping: *looping,
+                    playing: state.playing,
+                },
+                *duration_ms,
+            );
+            ui.label(format!("{} / {}", clock_time(at), clock_time(*duration_ms)));
+            if state.playing {
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            }
+        }
+        ui.horizontal(|ui| {
+            let (label, command) = if state.playing {
+                (t("video-pause"), Command::MediaPause { source: id.clone() })
+            } else {
+                (t("video-play"), Command::MediaPlay { source: id.clone() })
+            };
+            if ui.button(label).clicked() {
+                self.run(command);
+            }
+            if ui.button(t("video-restart")).clicked() {
+                self.run(Command::MediaRestart { source: id.clone() });
+            }
+            let mut looped = *looping;
+            if ui.checkbox(&mut looped, t("video-loop")).changed() {
+                self.run(Command::SourceUpdate {
+                    source: id.clone(),
+                    name: None,
+                    kind: Some(if audio {
+                        SourceKind::Audio {
+                            path: path.clone(),
+                            looping: looped,
+                        }
+                    } else {
+                        SourceKind::Video {
+                            path: path.clone(),
+                            looping: looped,
+                        }
+                    }),
+                });
+            }
+        });
+        ui.label(
+            RichText::new(t(if audio {
+                "audio-element-hint"
+            } else {
+                "video-hint"
+            }))
+            .small()
+            .color(palette::TEXT_DIM),
+        );
+        ui.add_space(6.0);
     }
 
     /// A slideshow's slides, where it is, and its controls: previous, play or
@@ -1460,16 +1545,17 @@ impl Workspace {
     fn display_connected(&self, target: &OutputTarget) -> bool {
         match target {
             OutputTarget::Display { uuid, .. } => self.displays.iter().any(|d| d.uuid == *uuid),
+            OutputTarget::AudioDevice { uid, .. } => {
+                self.audio_devices.iter().any(|d| d.uid == *uid)
+            }
         }
     }
 
     /// The file of an image or video element: its name, its status, and a
     /// button to pick another file.
     fn media_file(&mut self, ui: &mut egui::Ui, source: &Source) {
-        let (path, video) = match &source.kind {
-            SourceKind::Image { path } => (path, false),
-            SourceKind::Video { path, .. } => (path, true),
-            _ => return,
+        let Some((path, kind)) = FileKind::of(&source.kind) else {
+            return;
         };
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("file")).color(palette::TEXT_DIM));
@@ -1479,19 +1565,17 @@ impl Workspace {
             );
             ui.label(name).on_hover_text(path.display().to_string());
             if ui.small_button(t("change-file")).clicked()
-                && let Some(new) = pick_media(video)
+                && let Some(new) = pick_media(kind)
             {
-                let kind = match &source.kind {
-                    SourceKind::Video { looping, .. } => SourceKind::Video {
-                        path: new,
-                        looping: *looping,
-                    },
-                    _ => SourceKind::Image { path: new },
-                };
+                let looping = matches!(
+                    source.kind,
+                    SourceKind::Video { looping: true, .. }
+                        | SourceKind::Audio { looping: true, .. }
+                );
                 self.run(Command::SourceUpdate {
                     source: Ref::from(source.id),
                     name: None,
-                    kind: Some(kind),
+                    kind: Some(kind.source(new, looping)),
                 });
             }
         });
@@ -1576,23 +1660,16 @@ impl Workspace {
                             self.create_source(t("kind-slideshow"), new_slideshow(None, files));
                         }
                     }
-                    for (label, video) in [(t("kind-image"), false), (t("kind-video"), true)] {
+                    for kind in [FileKind::Image, FileKind::Video, FileKind::Audio] {
+                        let label = kind.label();
                         if ui.button(format!("{label}…")).clicked() {
                             ui.close();
-                            if let Some(path) = pick_media(video) {
+                            if let Some(path) = pick_media(kind) {
                                 let name = path.file_stem().map_or_else(
                                     || label.to_owned(),
                                     |n| n.to_string_lossy().into_owned(),
                                 );
-                                let kind = if video {
-                                    SourceKind::Video {
-                                        path,
-                                        looping: true,
-                                    }
-                                } else {
-                                    SourceKind::Image { path }
-                                };
-                                self.create_source(&name, kind);
+                                self.create_source(&name, kind.source(path, true));
                             }
                         }
                     }
@@ -1625,6 +1702,14 @@ impl Workspace {
                                                 .get(path)
                                                 .filter(|s| **s != MediaStatus::Loading)
                                                 .and_then(status_warning),
+                                            SourceKind::Video { .. } | SourceKind::Audio { .. } => {
+                                                match self.video_status.get(&source.id) {
+                                                    Some(PlayStatus::Failed(why)) => {
+                                                        Some(tf("video-failed", &[("reason", why)]))
+                                                    }
+                                                    _ => None,
+                                                }
+                                            }
                                             SourceKind::Slideshow { folder, files, .. } => {
                                                 slideshow_warning(
                                                     folder.as_deref(),
@@ -1888,9 +1973,52 @@ impl Workspace {
                 }
                 ui.end_row();
 
+                ui.label(t("audio"));
+                ui.horizontal(|ui| {
+                    let mut gain = screen.audio.gain_db;
+                    let slider = ui.add_enabled(
+                        !screen.audio.muted,
+                        egui::Slider::new(&mut gain, -60.0..=12.0)
+                            .suffix(" dB")
+                            .fixed_decimals(1),
+                    );
+                    if slider.changed() {
+                        output_commands.push(Command::ScreenSetAudio {
+                            screen: Ref::from(screen.id),
+                            gain_db: Some(gain),
+                            muted: None,
+                        });
+                    }
+                    if slider.double_clicked() {
+                        output_commands.push(Command::ScreenSetAudio {
+                            screen: Ref::from(screen.id),
+                            gain_db: Some(0.0),
+                            muted: None,
+                        });
+                    }
+                    let mut muted = screen.audio.muted;
+                    if ui.checkbox(&mut muted, t("audio-mute")).changed() {
+                        output_commands.push(Command::ScreenSetAudio {
+                            screen: Ref::from(screen.id),
+                            gain_db: None,
+                            muted: Some(muted),
+                        });
+                    }
+                })
+                .response
+                .on_hover_text(t("audio-hint"));
+                ui.end_row();
+
                 ui.label(t("output"));
                 ui.vertical(|ui| {
-                    outputs_editor(ui, &snap, screen.id, &self.displays, &mut output_commands)
+                    outputs_editor(
+                        ui,
+                        &snap,
+                        screen.id,
+                        &self.displays,
+                        &self.audio_devices,
+                        &mut output_commands,
+                    )
                 });
                 ui.end_row();
             });
@@ -2024,15 +2152,49 @@ fn simple_kinds() -> [(&'static str, SourceKind); 7] {
     ]
 }
 
-fn pick_media(video: bool) -> Option<PathBuf> {
-    let (name, extensions): (&str, &[&str]) = if video {
-        (t("kind-video"), &["mp4", "mov", "m4v"])
-    } else {
-        (
-            t("kind-image"),
-            &["png", "jpg", "jpeg", "heic", "tif", "tiff", "gif", "webp"],
-        )
+/// The kinds of element made from one file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileKind {
+    Image,
+    Video,
+    Audio,
+}
+
+impl FileKind {
+    fn of(kind: &SourceKind) -> Option<(&PathBuf, Self)> {
+        match kind {
+            SourceKind::Image { path } => Some((path, Self::Image)),
+            SourceKind::Video { path, .. } => Some((path, Self::Video)),
+            SourceKind::Audio { path, .. } => Some((path, Self::Audio)),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Image => t("kind-image"),
+            Self::Video => t("kind-video"),
+            Self::Audio => t("kind-audio"),
+        }
+    }
+
+    /// The element for `path`, keeping `looping` from the one it replaces.
+    fn source(self, path: PathBuf, looping: bool) -> SourceKind {
+        match self {
+            Self::Image => SourceKind::Image { path },
+            Self::Video => SourceKind::Video { path, looping },
+            Self::Audio => SourceKind::Audio { path, looping },
+        }
+    }
+}
+
+fn pick_media(kind: FileKind) -> Option<PathBuf> {
+    let extensions: &[&str] = match kind {
+        FileKind::Video => &["mp4", "mov", "m4v"],
+        FileKind::Audio => &["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf"],
+        FileKind::Image => &["png", "jpg", "jpeg", "heic", "tif", "tiff", "gif", "webp"],
     };
+    let name = kind.label();
     rfd::FileDialog::new()
         .add_filter(name, extensions)
         .pick_file()
@@ -2109,6 +2271,7 @@ fn outputs_editor(
     snap: &Snapshot,
     screen: ScreenId,
     displays: &[DisplayChoice],
+    audio_devices: &[AudioDevice],
     commands: &mut Vec<Command>,
 ) {
     let bindings: Vec<&OutputBinding> = snap.outputs.of(screen).collect();
@@ -2120,8 +2283,14 @@ fn outputs_editor(
         );
     }
     for binding in &bindings {
-        let OutputTarget::Display { uuid, name } = &binding.target;
-        let connected = displays.iter().any(|d| d.uuid == *uuid);
+        let (name, connected) = match &binding.target {
+            OutputTarget::Display { uuid, name } => {
+                (name, displays.iter().any(|d| d.uuid == *uuid))
+            }
+            OutputTarget::AudioDevice { uid, name } => {
+                (name, audio_devices.iter().any(|d| d.uid == *uid))
+            }
+        };
         let engaged = snap.live.engaged.contains(&binding.id);
         ui.horizontal(|ui| {
             ui.label(name);
@@ -2184,6 +2353,41 @@ fn outputs_editor(
             }
         }
     });
+    let unused: Vec<&AudioDevice> = audio_devices
+        .iter()
+        .filter(|d| {
+            !bindings.iter().any(
+                |b| matches!(&b.target, OutputTarget::AudioDevice { uid, .. } if *uid == d.uid),
+            )
+        })
+        .collect();
+    ui.menu_button(t("output-add-sound"), |ui| {
+        if unused.is_empty() {
+            ui.label(RichText::new(t("output-no-sound")).color(palette::TEXT_DIM));
+        }
+        for device in unused {
+            if ui.button(&device.name).clicked() {
+                commands.push(Command::OutputAdd {
+                    screen: Ref::from(screen),
+                    target: OutputTarget::AudioDevice {
+                        uid: device.uid.clone(),
+                        name: device.name.clone(),
+                    },
+                });
+                ui.close();
+            }
+        }
+    });
+}
+
+/// "1:05" or "1:02:03".
+fn clock_time(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
 }
 
 /// A slideshow that changes slides every 5 s with a 1 s dissolve.

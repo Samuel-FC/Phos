@@ -99,7 +99,9 @@ impl OutputWindows {
             {
                 continue;
             }
-            let OutputTarget::Display { uuid, .. } = &binding.target;
+            let OutputTarget::Display { uuid, .. } = &binding.target else {
+                continue;
+            };
             if let Some(display) = self.displays.iter().find(|d| d.uuid == *uuid) {
                 wanted.insert(binding.id, (binding.screen, display.clone()));
             }

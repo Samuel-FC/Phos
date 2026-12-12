@@ -62,6 +62,7 @@ pub fn apply(
     live: &mut LiveState,
     command: &Command,
 ) -> Result<Reply, CommandError> {
+    let media_before = crate::live::media_on_air(project, live);
     let reply = match command {
         Command::ProjectUpdate { mode, transition } => {
             if let Some(mode) = mode {
@@ -312,6 +313,47 @@ pub fn apply(
             live.slideshows.insert(id, next);
             Reply::default()
         }
+        Command::MediaPlay { source }
+        | Command::MediaPause { source }
+        | Command::MediaRestart { source } => {
+            let id = resolve_source(project, source)?;
+            if !matches!(
+                project.sources.get(&id).map(|s| &s.kind),
+                Some(SourceKind::Video { .. } | SourceKind::Audio { .. })
+            ) {
+                return Err(CommandError::invalid(format!(
+                    "{} is not a video or audio element",
+                    project.sources.get(&id).map_or("the element", |s| &s.name)
+                )));
+            }
+            let now = clock::now_ms();
+            let state = live.media(id);
+            let next = match command {
+                Command::MediaPlay { .. } => state.set_playing(true, now),
+                Command::MediaPause { .. } => state.set_playing(false, now),
+                _ => crate::live::MediaLive::started(now),
+            };
+            live.media.insert(id, next);
+            return Ok(Reply::default());
+        }
+        Command::ScreenSetAudio {
+            screen,
+            gain_db,
+            muted,
+        } => {
+            let id = resolve_screen(project, screen)?;
+            let audio = &mut screen_mut(project, id)?.audio;
+            if let Some(gain) = gain_db {
+                if !gain.is_finite() {
+                    return Err(CommandError::invalid("the gain must be a number"));
+                }
+                audio.gain_db = gain.clamp(-96.0, 24.0);
+            }
+            if let Some(muted) = muted {
+                audio.muted = *muted;
+            }
+            Reply::default()
+        }
         Command::ScreenSetLogo { screen, source } => {
             let id = resolve_screen(project, screen)?;
             let source = source
@@ -497,6 +539,10 @@ pub fn apply(
             ));
         }
     };
+    let media_after = crate::live::media_on_air(project, live);
+    if media_after != media_before {
+        live.follow_media(&media_before, &media_after);
+    }
     Ok(reply)
 }
 
@@ -928,6 +974,43 @@ mod tests {
         f.ok(r#"{"type":"source.delete","source":"Announcements"}"#);
         f.live.retain_valid(&f.project);
         assert!(f.live.slideshows.is_empty());
+    }
+
+    #[test]
+    fn videos_start_when_they_go_on_air_and_obey_play_pause_restart() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Intro"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Talk"}"#);
+        let clip: SourceId = f
+            .ok(r#"{"type":"source.create","name":"Clip","kind":{"type":"video","path":"/clip.mp4","looping":false}}"#)
+            .expect("created")
+            .parse()
+            .expect("id");
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Intro","source":"Clip"}"#);
+        assert!(f.live.media.is_empty(), "not on air: stands on frame 1");
+        f.ok(r#"{"type":"scene.take","scene":"Intro","screen":"Wall"}"#);
+        let state = f.live.media(clip);
+        assert!(state.playing && state.position_ms == 0, "{state:?}");
+        f.ok(r#"{"type":"media.pause","source":"Clip"}"#);
+        assert!(!f.live.media(clip).playing);
+        f.ok(r#"{"type":"media.play","source":"Clip"}"#);
+        assert!(f.live.media(clip).playing);
+        f.ok(r#"{"type":"media.restart","source":"Clip"}"#);
+        assert_eq!(f.live.media(clip).position_ms, 0);
+        // Taking another scene: off air once the fade is over (cut here).
+        f.ok(r#"{"type":"project.update","transition":{"kind":"cut","duration_ms":0}}"#);
+        f.ok(r#"{"type":"scene.take","scene":"Talk","screen":"Wall"}"#);
+        assert!(!f.live.media.contains_key(&clip), "{:?}", f.live.media);
+        // Paused arithmetic.
+        let v = crate::live::MediaLive::started(1_000).set_playing(false, 4_000);
+        assert_eq!((v.media_ms(9_000), v.playing), (3_000, false));
+        let red = f.ok(r#"{"type":"source.create","name":"Red","kind":{"type":"color"}}"#);
+        assert!(red.is_some());
+        assert!(
+            f.run(serde_json::from_str(r#"{"type":"media.play","source":"Red"}"#).expect("json"))
+                .is_err()
+        );
     }
 
     #[test]

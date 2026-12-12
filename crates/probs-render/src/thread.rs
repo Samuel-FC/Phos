@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use probs_core::clock;
-use probs_core::ids::{OutputId, SceneId, ScreenId};
+use probs_core::ids::{OutputId, SceneId, ScreenId, SourceId};
 use probs_core::model::Mode;
 use probs_core::{EngineHandle, Snapshot};
 
@@ -95,6 +95,15 @@ pub enum RenderMessage {
     DetachOutput(OutputId),
     /// Draw this scene of this screen for the canvas editor, or stop.
     Editor(Option<(ScreenId, SceneId)>),
+    /// A new frame of a video source (sRGB BGRA rows).
+    VideoFrame {
+        source: SourceId,
+        width: u32,
+        height: u32,
+        bgra: Arc<Vec<u8>>,
+    },
+    /// The video source is no longer played.
+    VideoGone(SourceId),
     /// The images of a slideshow folder, in show order.
     SlideFolder {
         folder: PathBuf,
@@ -324,6 +333,13 @@ impl Loop {
             RenderMessage::DetachOutput(output) => {
                 self.outputs.remove(&output);
             }
+            RenderMessage::VideoFrame {
+                source,
+                width,
+                height,
+                bgra,
+            } => self.renderer.set_video_frame(source, width, height, &bgra),
+            RenderMessage::VideoGone(source) => self.renderer.remove_video(source),
             RenderMessage::SlideFolder { folder, files } => {
                 self.renderer.set_slide_folder(folder, files);
             }

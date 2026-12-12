@@ -587,6 +587,12 @@ mod tests {
             next_image(&rx, &path, Duration::from_secs(5)),
             Some([0, 255, 0, 255])
         );
+        // A late event of the second write may read the file once more.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while loader.statuses().get(&path) != Some(&MediaStatus::Ready) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(loader.statuses().get(&path), Some(&MediaStatus::Ready));
 
         // No longer wanted: freed.

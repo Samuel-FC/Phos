@@ -19,6 +19,7 @@ mod outputs;
 mod permissions_ui;
 mod settings;
 mod shell;
+mod sound;
 mod theme;
 mod ui;
 mod update;
