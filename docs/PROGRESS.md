@@ -3,7 +3,8 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
-- **Phase:** **M1 (Core model & UI shell) is done: v0.2.0 is released** (2026-12-12, https://github.com/Samuel-FC/ProBS/releases/tag/v0.2.0, after v0.2.0-rc.1). M0 was v0.1.0. **M2 (render engine and display outputs) is next.** Samuel's permission to merge into test and main covered M1 only: ask again for M2.
+- **Phase:** **M2 (render engine and display outputs) is in progress** (session 5). M1 is v0.2.0 (2026-12-12), M0 was v0.1.0. Samuel allowed merging M2 to test and main via PRs when needed; for M3 and later, ask again.
+- **M2 so far (session 5):** `probs-render` has the wgpu compositor (layers with transform, crop, rotation, opacity, blend; linear-light blending on sRGB canvases), text layers (cosmic-text, system fonts loaded off-thread), fade and dip-to-colour transitions, panic (black or the screen's logo), and the render thread with a per-screen frame scheduler and stats. The app's monitors show the real canvases (zero-copy, a non-sRGB view for egui). The toolbar picks the default transition; Screen settings set a screen's own transition and its logo; To Black / To Logo / Restore per screen and for all. Golden-image tests in `crates/probs-render/tests/golden/` (`PROBS_UPDATE_GOLDEN=1` to accept changes). **Not yet:** image decoding and live reload (M2-05, so images and logos still show nothing), displays and outputs (M2-07/15), canvas editor (M2-11), slideshow, video, audio.
 - **M1 (session 4):** all 13 cards are done and in Trello Done. `probs-core` has the model, commands, engine actor (snapshot, events, undo/redo, `.probs` files, autosave recovery) and property inheritance; `probs-api` serves `/api/v1/state`, `/command`, `/ws` on port 7070; the app shows the operator workspace (UI.md "Implemented (M1)"). **M1-13 i18n:** all UI text goes through `locales/en.ftl` (`i18n::t`/`tf`), except legal text kept verbatim (licence names, trademark notices) and the "ProBS" name.
 - **M0-16 exit test:** passed on Samuel's Mac. rc.1 was installed from the DMG, camera and screen recording were granted, and the in-app update to rc.2 (Install & Restart) relaunched with no Gatekeeper prompt and kept both permissions. **Not run yet:** the clean standard-account run (Open Anyway from a Safari download, and the administrator prompt when the user cannot write /Applications). Samuel decided to assume it works; run it when convenient (Next steps).
 - **Code:** `probs-core` (model, commands, engine, persistence), `probs-api` (axum), `probs-app` (operator workspace, app shell, fonts, logging and crash reports, update dialog, Settings, Licences, i18n), `probs-updater`, `probs-platform-macos` (permissions only), `xtask` (`bundle`, `dist`, `icon`, `release-version`, `release-notes`, `setup-signing`, `notices`). 83 tests, including an offscreen GPU render of the workspace and every dialog state. Rust 1.100.1 is pinned.
@@ -17,7 +18,7 @@
 1. **Samuel, signing backup:** put the two passwords from `~/Desktop/ProBS-signing-backup/passwords.txt` into the Passwords app, delete `passwords.txt`, and move the rest of the folder to iCloud Drive (the `.p12` and `.key` are encrypted with those passwords, so the files alone are useless). See the session 3 log.
 2. **Samuel, when convenient:** the clean standard-account run of M0-16 (Safari download of a DMG, Open Anyway, permissions, in-app update with the administrator prompt). Also check the Dock icon and Help → Reveal Logs in Finder.
 3. **Samuel:** click through the v0.2.0 workspace (UI.md "Implemented (M1)": screens, scenes, layers, elements, inspector, File menu, ⌘Z) and give feedback; record it in UI.md's feedback log. The installed copy updates from rc.2 to 0.2.0 through the in-app updater (macOS may ask to allow incoming connections for the API on port 7070).
-4. **M2** (render engine and display outputs), per PLAN.md: move the M2 cards to To Do first. The monitors then show real renders instead of the wireframe.
+4. **M2**, continuing in this order: M2-05 image source (ImageIO decode in `probs-platform-macos`, `notify` watch, retry half-written files, Dropbox online-only warning) → M2-07 displays + M2-15 engage/disengage → M2-11 canvas editor → M2-12 slideshow → M2-06 video → M2-13 audio. Then release v0.3.0-rc.1 / v0.3.0.
 5. Collect the open items in `REQUIREMENTS.md` §4 from Samuel when they are relevant: screen resolutions in M2, the DeckLink model in M7, Bible licences in M5, and the ProPresenter version in M4.
 
 **Follow-ups noticed (not blocking):**
@@ -31,6 +32,12 @@
 See `REQUIREMENTS.md` §4.
 
 ## Session log
+
+### Session 5 (2026-12-12): M2 render engine
+- Samuel's M2 answers (REQUIREMENTS §4/Later decisions): Direct screens in a linked group go live at once; several outputs per screen; frame rates mixed / not sure yet; **a logo per screen** for the panic button.
+- `5ecec25` compositor, text, transitions, panic (core: `live::Transition` with a shared monotonic `clock`, `TransitionKind::Dip` + colour, `Screen.logo`, `screen.panic` / `screen.restore` / `screen.set_logo`).
+- `ee79786` render thread + real monitors. Gotcha: egui-wgpu treats sampled textures as gamma-encoded, so the UI gets an `Rgba8Unorm` view of the `Rgba8UnormSrgb` canvases (`Compositor::gamma_view`).
+- `47a019a` transition picker, per-screen transition and logo in Screen settings, panic buttons.
 
 ### Session 4 (2026-12-12): M1 core, API and workspace
 - Samuel: leave the signing backup folder for now; do all of M1 and merge to test and main when needed (recorded in memory and Current status).
