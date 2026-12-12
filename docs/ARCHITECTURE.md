@@ -121,7 +121,7 @@ struct SceneItem {
 struct Source { id, name, kind: SourceKind, props: PropertyBag /* global defaults */ }
 enum SourceKind {
     Color, Image{path}, Video{path, loop, in_out}, Slideshow{items_or_folder, interval, transition},
-    Text, Timer{timer: TimerId}, StageMessage, LyricsCurrent, LyricsNext,
+    Text, Timer{timer: TimerId}, Clock, StageMessage, LyricsCurrent, LyricsNext,
     BibleVerse, BibleReference, BackgroundAudio{playlist},
     Camera{device_uid}, DeckLinkIn{device, port}, NdiIn{name}, ScreenCapture{target},
 }
@@ -137,6 +137,13 @@ enum SourceKind {
 - Timer runtime state and visible messages.
 
 Live state is autosaved every few seconds for crash recovery.
+
+**As built (M3): timers, clock and stage messages** (`probs_core::timers`):
+- `TimerDef { name, kind, overrun }` with `TimerKind::{Countdown{seconds}, CountdownTo{time: "HH:MM"}, Stopwatch}`. Their running state is `LiveState.timers: TimerId → TimerLive { elapsed_ms, since_ms, running, ended }`, anchored in time like media: nothing ticks, and every reader computes the value for its own moment (`timers::read(def, live, now_ms, wall_ms)`), so all screens agree. Countdowns to a time follow the wall clock (`clock::wall_ms()`, local time of day through `jiff`), so they have no start or stop.
+- Countdowns show whole seconds rounded up (5:00 until a full second has gone), stopwatches rounded down. Without overrun a countdown stops at 0:00 (Samuel's default); with it, it counts on as -0:12. The engine wakes when the next running countdown reaches zero (`timers::next_end_ms`), stops it if it has no overrun, and broadcasts `Event::TimerEnded { timer, name }` once.
+- Commands: `timer.create/update/delete` (document) and `timer.start/stop/reset/set/adjust` (live). `set` sets the time shown (left on a countdown, counted on a stopwatch); `adjust` adds or removes seconds; a new kind or length resets the timer.
+- Stage messages: `StageMessage { name, text }` in the project; `LiveState.message: MessageLive { current, previous, since_ms }` with `MessageContent::{Saved{message}, Text{text}}`. One is on air at a time: showing another replaces it (Samuel), and `previous` plus `since_ms` drive the crossfade. Commands `message.create/update/delete` and `message.show`, `message.show_text` (typed for the moment), `message.hide`. `{Timer name}` in a message is replaced by that timer's time on screen (`timers::expand_timers`).
+- Text style properties (keys in `props::keys`): font family, size, colour, bold, italic, align, valign, line height, auto-fit, outline width and colour, shadow (on, colour, blur, offset), box (on, colour, padding, corner radius), plus `format` (timers, clock), `overrun_color` (timers) and `fade_ms` (messages, later lyrics and Bible). Each is inherited from the element or overridden per placement, like every property.
 
 ## 5. Command bus and engine
 
@@ -196,6 +203,11 @@ Audio RT thread: sources → per-screen bus → CoreAudio device / DeckLink & ND
   - The canvas editor gets its own canvas: `RenderMessage::Editor(Some((screen, scene)))` makes the render thread draw that scene (no transition, no panic) into an extra target whenever the snapshot changes, shared as `RenderThread::editor`. The editor widget (`probs-app/src/canvas_editor.rs`) only returns actions; every move is an `item.update` command, and the engine merges a drag into one undo step.
   - Transitions are timed with `probs_core::clock::now_ms`, shared by the engine (start time) and the render thread.
   - Output windows are created on the main thread (`probs-app/src/outputs.rs`); their surfaces are handed to the render thread, and a window is dropped only after the render thread let go of its surface.
+- **As built (M3): text components.**
+  - `probs_render::text` rasterises styled text on the CPU (cosmic-text, system fonts plus the bundled Inter registered with `text::add_font`): bold and italic, horizontal and vertical alignment, line height, auto-fit (a binary search for the largest size that fits; it never breaks words), an outline from an exact Euclidean distance transform, a soft shadow (three box blurs), and a rounded box fitted around the text. Effects are computed only around the text.
+  - **Text thread:** fonts load and text is rasterised on `probs-text`, not the render thread. A layer whose text changes keeps its previous texture until the new one arrives (`Renderer::poll_text`, which makes the screens redraw); only a layer with nothing to show yet waits. A 360 px outlined countdown went from 185 ms to 0.5 ms of render-thread time per tick (debug build); in a release build the rasterising itself takes about 10 ms on the text thread.
+  - Timer, clock and stage message layers ask for a redraw exactly when their text changes next (`Renderer::wake_ms`): the next second of a running timer, the next minute (or second) of the clock, every frame while a message crossfades. A countdown at zero uses the placement's overrun colour.
+  - A stage message crossfades in, out and between messages over its placement's `fade_ms` (400 ms for new elements), from `LiveState.message`, the same way on every screen.
 
 ## 7. Media sources
 

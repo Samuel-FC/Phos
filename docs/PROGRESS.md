@@ -3,24 +3,25 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
-- **Phase:** **M2 (render engine and display outputs) is released as v0.3.0** (2026-12-12, session 5). M1 is v0.2.0 and M0 is v0.1.0. **M3 needs Samuel's go-ahead** (the merge permission was per milestone). M1 is v0.2.0 (2026-12-12), M0 was v0.1.0. Samuel allowed merging M2 to test and main via PRs when needed; for M3 and later, ask again.
-- **M2 (session 5):** all cards done: M2-01 compositor, M2-02 zero-copy monitors, M2-03 per-screen scheduler and stats, M2-04 colour/image/text layers, M2-05 images with ImageIO and live reload, M2-07 display outputs (hot-plug untested: only one display here), M2-08/09 (from M1), M2-10 transitions, M2-14 panic with a logo per screen, M2-15 engage/disengage, M2-11 canvas editor, M2-12 slideshow, M2-06 video (first version: BGRA copy path), M2-13 media audio (AVFoundation decode, cpal output per sound output). Details: ARCHITECTURE §6–§9 "As built", UI.md "Implemented (M2 so far)", ADR-017.
-- **M1 (session 4):** all 13 cards are done and in Trello Done. `probs-core` has the model, commands, engine actor (snapshot, events, undo/redo, `.probs` files, autosave recovery) and property inheritance; `probs-api` serves `/api/v1/state`, `/command`, `/ws` on port 7070; the app shows the operator workspace (UI.md "Implemented (M1)"). **M1-13 i18n:** all UI text goes through `locales/en.ftl` (`i18n::t`/`tf`), except legal text kept verbatim (licence names, trademark notices) and the "ProBS" name.
-- **M0-16 exit test:** passed on Samuel's Mac. rc.1 was installed from the DMG, camera and screen recording were granted, and the in-app update to rc.2 (Install & Restart) relaunched with no Gatekeeper prompt and kept both permissions. **Not run yet:** the clean standard-account run (Open Anyway from a Safari download, and the administrator prompt when the user cannot write /Applications). Samuel decided to assume it works; run it when convenient (Next steps).
-- **Code:** `probs-core` (model, commands, engine, persistence), `probs-api` (axum), `probs-app` (operator workspace, app shell, fonts, logging and crash reports, update dialog, Settings, Licences, i18n), `probs-updater`, `probs-platform-macos` (permissions only), `xtask` (`bundle`, `dist`, `icon`, `release-version`, `release-notes`, `setup-signing`, `notices`). 83 tests, including an offscreen GPU render of the workspace and every dialog state. Rust 1.100.1 is pinned.
-- **CI/CD:** `ci.yml` (jobs Linux and macOS; macOS also signs its smoke-test bundle with a throwaway certificate), `pr-guard.yml` (PR guard), `release.yml` (Release rc/stable, Sync main into dev, which ran after v0.1.0). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
-- **Branches:** `main` = v0.3.0, `test` = v0.3.0-rc.4 (same content), `dev` = main (synced). Work continues on `dev`.
+- **Phase:** **M3 (shared components) is done on `dev`** (2026-12-12, session 6) and is being released as v0.4.0 (dev → test → main through PRs). Samuel allowed merging M3 to test and main when needed; **for M4 and later, ask again.** M2 is v0.3.0, M1 v0.2.0, M0 v0.1.0.
+- **M3 (session 6):** M3-01 timer engine (countdown, countdown to a time, stopwatch, clock; start/stop/reset/set/adjust; stop at 0:00 or count into overtime; `timer.ended` event), M3-02 timer components with per-placement style, M3-03 stage messages (one on air, `{Timer}` tokens), M3-04 text styling (fonts incl. bundled Inter, bold/italic, alignment, line height, auto-fit, outline, shadow, box), M3-05 crossfade of message text (`fade_ms` per placement), M3-06 Timers & Messages dock and the Text style inspector. Text is now rasterised on its own thread. Details: ARCHITECTURE §4 and §6 "As built (M3)", UI.md "Implemented (M3)".
+- **M2 (session 5):** compositor, monitors, per-screen scheduler, colour/image/text layers, images with live reload, display outputs (hot-plug untested), transitions, panic with a logo per screen, engage/disengage, canvas editor, slideshow, video (BGRA copy path), media audio. ARCHITECTURE §6–§9, UI.md "Implemented (M2 so far)", ADR-017.
+- **M1 (session 4):** core model, commands, engine actor, persistence, `probs-api` (`/api/v1/state`, `/command`, `/ws` on port 7070), operator workspace, i18n (`locales/en.ftl`).
+- **M0-16 exit test:** passed on Samuel's Mac, except the clean standard-account run (Next steps).
+- **Code:** `probs-core`, `probs-api`, `probs-render`, `probs-media`, `probs-app`, `probs-updater`, `probs-platform-macos`, `xtask`. 135 tests (including offscreen GPU renders of the workspace, every dialog state and the Timers tab). Rust 1.100.1 is pinned.
+- **CI/CD:** `ci.yml` (Linux and macOS), `pr-guard.yml`, `release.yml` (Release rc/stable, Sync main into dev). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
+- **Branches:** `main` = v0.3.0, `test` = v0.3.0-rc.4, `dev` = M3. Work continues on `dev`.
 - **Repo:** public at `github.com/Samuel-FC/ProBS`.
-- **Trello:** https://trello.com/b/cGOZCpgv/probs. All M0, M1 and M2 cards are in Done. IDs are in `TRACKING.md`.
+- **Trello:** https://trello.com/b/cGOZCpgv/probs. All M0–M3 cards are in Done. IDs are in `TRACKING.md`.
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
 
 ## Next steps (in order)
-1. **Samuel, signing backup:** put the two passwords from `~/Desktop/ProBS-signing-backup/passwords.txt` into the Passwords app, delete `passwords.txt`, and move the rest of the folder to iCloud Drive (the `.p12` and `.key` are encrypted with those passwords, so the files alone are useless). See the session 3 log.
-2. **Samuel, when convenient:** the clean standard-account run of M0-16 (Safari download of a DMG, Open Anyway, permissions, in-app update with the administrator prompt). Also check the Dock icon and Help → Reveal Logs in Finder.
-3. **Samuel:** click through the v0.2.0 workspace (UI.md "Implemented (M1)": screens, scenes, layers, elements, inspector, File menu, ⌘Z) and give feedback; record it in UI.md's feedback log. The installed copy updates from rc.2 to 0.2.0 through the in-app updater (macOS may ask to allow incoming connections for the API on port 7070).
-4. **M3 (shared components):** ask Samuel before starting; M3 needs its own go-ahead and merge permission. Then plan its cards from PLAN.md.
-5. **Samuel:** test a display output with a second display (plug/unplug while engaged), live reload from the Dropbox folder (including an online-only file), and answer ADR-017's question (outputs back on air after a restart?).
-6. Collect the open items in `REQUIREMENTS.md` §4 from Samuel when they are relevant: screen resolutions in M2, the DeckLink model in M7, Bible licences in M5, and the ProPresenter version in M4.
+1. **Samuel, signing backup:** put the two passwords from `~/Desktop/ProBS-signing-backup/passwords.txt` into the Passwords app, delete `passwords.txt`, and move the rest of the folder to iCloud Drive. See the session 3 log.
+2. **Samuel, when convenient:** the clean standard-account run of M0-16 (Safari download of a DMG, Open Anyway, permissions, in-app update with the administrator prompt).
+3. **Samuel:** try the Timers & Messages tab and the Text style inspector (UI.md "Implemented (M3)") and the v0.2/v0.3 workspace, and give feedback; record it in UI.md's feedback log.
+4. **M4 (lyrics, ProPresenter import):** ask Samuel before starting; M4 needs its own go-ahead and merge permission. Ask which ProPresenter version the church uses (REQUIREMENTS §4).
+5. **Samuel:** test a display output with a second display (plug/unplug while engaged), live reload from the Dropbox folder (including an online-only file), a real sound output, and answer ADR-017's question (outputs back on air after a restart?) and the video default (REQUIREMENTS §4).
+6. Collect the other open items in `REQUIREMENTS.md` §4 when they are relevant: the DeckLink model in M7, Bible licences in M5.
 
 **Follow-ups noticed (not blocking):**
 - The API binds 0.0.0.0:7070 without a token by default (ARCHITECTURE §11). The token and port belong in Settings (M8 API work) — macOS may ask to allow incoming connections on first launch.
@@ -32,6 +33,13 @@
 See `REQUIREMENTS.md` §4.
 
 ## Session log
+
+### Session 6 (2026-12-12): M3 shared components
+- Samuel: start M3 and merge to test and main when needed. M3 answers (REQUIREMENTS "Later decisions"): one stage message on air at a time (showing another replaces it), countdowns stop at 0:00 unless the timer counts into overtime, the clock shows 14:05 by default, and `{Timer}` tokens in messages are in M3.
+- `64c8327` core and render: `probs_core::timers` (state anchored in time, read per frame for its own moment, so all screens agree; local time through `jiff`), timer and message commands, the engine's wake-up at a countdown's end with `Event::TimerEnded`, `SourceKind::Clock`, the text style properties, and `probs_render::text` rewritten (outline by distance transform, shadow by box blur, box, auto-fit). The renderer wakes exactly when a timer's or the clock's text changes next.
+- `26b0a6f` UI: the Timers & Messages tab (`workspace/timers.rs`) and the Text style inspector (`workspace/text_style.rs`), with Reset and Use Everywhere per value; New Element → Clock and Timer ▸. `default_prop` in `probs_render::text` is the one place for style defaults. Gotcha: Fluent writes a literal brace as `{"{"}`; `i18n` now unquotes those.
+- `2a47466` the image loader test could see a late re-read of the old picture after an atomic replace under load; it now waits for the new picture (`next_new_image`). Lesson: the command chain's `grep` hid that test failure before a push, so check the nextest summary line.
+- `4ed4916` smoke test in the dev app (isolated `HOME`, API on 7071): a 360 px outlined countdown, a clock and a boxed message with `{Sermon}` all showed and ticked, but the Stage screen dropped frames: rasterising took 185 ms per tick in a debug build (our crates are at opt-level 0). Text now rasterises on its own thread, and a layer keeps its previous text until the new texture arrives: 0.5 ms per tick on the render thread, no dropped frames. Golden tests call `set_sync_text(true)` to read pixels right after a draw.
 
 ### Session 5 (2026-12-12): M2 render engine
 - Samuel's M2 answers (REQUIREMENTS §4/Later decisions): Direct screens in a linked group go live at once; several outputs per screen; frame rates mixed / not sure yet; **a logo per screen** for the panic button.
