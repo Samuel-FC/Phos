@@ -431,33 +431,69 @@ impl TextRenderer {
             moved
         });
 
-        let mut out = Canvas::new(w, h);
+        // Box, shadow and outline go under the glyphs; where none of them
+        // reaches, the glyphs stay as they are.
+        let box_rect = style.text_box.map(|b| {
+            (
+                [
+                    text_rect[0] - b.padding,
+                    text_rect[1] - b.padding,
+                    text_rect[2] + b.padding,
+                    text_rect[3] + b.padding,
+                ],
+                b,
+            )
+        });
         for y in 0..region.h {
             for x in 0..region.w {
                 let (px, py) = ((region.x + x) as i32, (region.y + y) as i32);
                 let i = y * region.w + x;
-                if let Some(b) = style.text_box {
-                    let rect = [
-                        text_rect[0] - b.padding,
-                        text_rect[1] - b.padding,
-                        text_rect[2] + b.padding,
-                        text_rect[3] + b.padding,
-                    ];
+                let mut under = Pixel::CLEAR;
+                if let Some((rect, b)) = box_rect {
                     let cover =
                         rounded_rect_cover(rect, b.radius, px as f32 + 0.5, py as f32 + 0.5);
-                    out.over_color(px, py, b.color, cover);
+                    under.over(b.color, cover);
                 }
                 if let (Some(s), Some(shadow)) = (style.shadow, &shadow) {
-                    out.over_color(px, py, s.color, shadow[i]);
+                    under.over(s.color, shadow[i]);
                 }
                 if let (Some(o), Some(outline)) = (style.outline, &outline) {
-                    out.over_color(px, py, o.color, outline[i]);
+                    under.over(o.color, outline[i]);
                 }
-                let f = fill.get(px, py);
-                out.over(px, py, [f[0], f[1], f[2]], f32::from(f[3]) / 255.0);
+                if under.a > 0.0 {
+                    fill.under(px, py, under);
+                }
             }
         }
-        out.pixels
+        fill.pixels
+    }
+}
+
+/// A straight-alpha colour being built up, 0 to 255 per channel.
+#[derive(Clone, Copy)]
+struct Pixel {
+    rgb: [f32; 3],
+    a: f32,
+}
+
+impl Pixel {
+    const CLEAR: Self = Self {
+        rgb: [0.0; 3],
+        a: 0.0,
+    };
+
+    /// `color` at `cover` over this.
+    fn over(&mut self, color: [u8; 4], cover: f32) {
+        let alpha = cover * f32::from(color[3]) / 255.0;
+        if alpha <= 0.0 {
+            return;
+        }
+        let out = alpha + self.a * (1.0 - alpha);
+        for c in 0..3 {
+            self.rgb[c] =
+                (f32::from(color[c]) * alpha + self.rgb[c] * self.a * (1.0 - alpha)) / out;
+        }
+        self.a = out;
     }
 }
 
@@ -536,9 +572,20 @@ impl Canvas {
         })
     }
 
-    fn over_color(&mut self, x: i32, y: i32, color: [u8; 4], cover: f32) {
-        let alpha = cover * f32::from(color[3]) / 255.0;
-        self.over(x, y, [color[0], color[1], color[2]], alpha);
+    /// Puts `below` under the pixel at (`x`, `y`).
+    fn under(&mut self, x: i32, y: i32, below: Pixel) {
+        let Some(i) = self.index(x, y) else {
+            return;
+        };
+        let above = f32::from(self.pixels[i + 3]) / 255.0;
+        let out = above + below.a * (1.0 - above);
+        for c in 0..3 {
+            let mixed = (f32::from(self.pixels[i + c]) * above
+                + below.rgb[c] * below.a * (1.0 - above))
+                / out;
+            self.pixels[i + c] = mixed.round().clamp(0.0, 255.0) as u8;
+        }
+        self.pixels[i + 3] = (out * 255.0).round() as u8;
     }
 
     /// Straight-alpha "over".

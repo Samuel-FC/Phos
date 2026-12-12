@@ -26,7 +26,11 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 macro_rules! renderer_or_skip {
     () => {
         match gpu() {
-            Some((device, queue)) => Renderer::new(&device, &queue),
+            Some((device, queue)) => {
+                let mut renderer = Renderer::new(&device, &queue);
+                renderer.set_sync_text(true);
+                renderer
+            }
             None => {
                 eprintln!("skipped: no GPU");
                 return;
@@ -685,4 +689,41 @@ fn stage_messages_crossfade_and_show_running_timers() {
     assert!(brightest(&rgba)[0].abs_diff(188) <= 4);
     let (rgba, _) = draw_stage(&mut r, &project, &live, hidden + 400, 0);
     assert_eq!(brightest(&rgba), [0, 0, 0]);
+}
+
+#[test]
+fn new_text_is_rasterised_off_the_render_thread_keeping_the_old_text_up() {
+    let mut r = renderer_or_skip!();
+    r.set_sync_text(false);
+    r.wait_for_fonts();
+    if !r.has_fonts() {
+        eprintln!("skipped: no system fonts");
+        return;
+    }
+    let (mut project, mut live) = stage_with(r#"{"type":"text"}"#);
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"source.set_prop","source":"Thing","key":"text","value":{"text":"Welcome"}}"#,
+    );
+    // Nothing to show yet: the first draw waits for its text.
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 0, 0);
+    assert_eq!(brightest(&rgba), [255, 255, 255]);
+    r.poll_text();
+    // New text (red) is rasterised on the text thread: the frame keeps the
+    // old text instead of waiting.
+    run(
+        &mut project,
+        &mut live,
+        r##"{"type":"source.set_prop","source":"Thing","key":"color","value":{"color":"#ff0000"}}"##,
+    );
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 0, 0);
+    assert_eq!(brightest(&rgba), [255, 255, 255], "the old text meanwhile");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !r.poll_text() {
+        assert!(std::time::Instant::now() < deadline, "the text never came");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (rgba, _) = draw_stage(&mut r, &project, &live, 0, 0);
+    assert_eq!(brightest(&rgba), [255, 0, 0], "then the new text");
 }
