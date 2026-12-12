@@ -181,3 +181,14 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - `.pro` files are read by a ~150-line protobuf wire reader that knows only the fields ProBS uses (names, groups, colours, slide RTF, arrangements, CCLI). Unknown fields are skipped, so new ProPresenter versions keep working as long as these fields stay.
   - Importing copies the song text into the library (the files are not watched): a song is data the operator edits in ProBS, unlike media, which stays referenced (ADR-009).
 - **Consequences:** No build-time code generation and no third-party schema. Songs are per Mac, like ProPresenter's library; sharing a library between Macs (e.g. via Dropbox) or exporting/importing in bulk can come later. Exports use OpenLyrics.
+
+## ADR-019: Public-domain Bibles ship inside the app as TSV and are installed into a per-Mac SQLite library
+- **Date:** 2026-12-13 · **Status:** Accepted
+- **Context:** M5. The church reads from the HSV, which is licensed and cannot ship with ProBS; it also uses English (KJV/WEB). ProPresenter's downloaded Bibles cannot be imported. Public-domain texts can ship, but they come in different formats (Zefania XML, USFM) with markup, notes and differences in book naming, and parsing them at every launch would be slow and fragile.
+- **Decision:**
+  - The Statenvertaling (open-bibles Zefania file), the KJV and the WEB (eBible.org USFM) are converted once with ProBS's own importers into a plain TSV format (`#probs-bible` header with abbreviation, name, language, rights and version; then `book, chapter, verse, text`). The files and their sources, checksums and licences are in `crates/probs-bible/bibles/`.
+  - The TSVs are compiled into the binary and installed into `Bibles.sqlite` at launch when missing or older (about 0.5 s, once). Translations the church imports (Zefania, OSIS, USFM) go into the same library.
+  - Book names in Dutch and English come from ProBS's own table, not from the files, so references read the same in every translation ("Johannes 3:16", "Psalm 23").
+  - The Bible library is per Mac, like the song library (ADR-018). Presenting is live state and goes through `bible.*` commands.
+- **Consequences:** The app is about 13 MB larger (the DMG compresses it). Regenerating a bundled file means raising its `version` so installed copies update. The HSV can be used as soon as the church has a file it may use (REQUIREMENTS §4); it is then imported per Mac.
+

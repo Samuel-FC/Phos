@@ -3,26 +3,28 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
-- **Phase:** **M4 (lyrics) is released as v0.5.0** (2026-12-12, session 7). M3 is v0.4.0, M2 v0.3.0, M1 v0.2.0, M0 v0.1.0. **M5 (Bible) needs Samuel's go-ahead** (the merge permission is per milestone).
+- **Phase:** **M5 (Bible) is built** (2026-12-13, session 8) and goes out as v0.6.0 (Samuel: "continu" = go-ahead and merge permission). M4 is v0.5.0, M3 v0.4.0, M2 v0.3.0, M1 v0.2.0, M0 v0.1.0. **M6 needs Samuel's go-ahead** (the merge permission is per milestone).
+- **M5 (session 8):** M5-01 Bible library (SQLite with FTS5, per Mac) and Zefania import, M5-02 OSIS and USFM import, M5-03 bundled Statenvertaling, KJV and WEB (licence-checked; sources in `crates/probs-bible/bibles/README.md`), M5-04 Dutch/English reference parser, M5-05 Bible tab (reference with live preview, translation, one verse per slide or combined, word search, verse grid, CURRENT/NEXT, Translations window with import), M5-06 Verse and Reference elements (full or short book name, translation optional, crossfade). The arrow keys step whatever was picked or shown last. Details: ARCHITECTURE §10 "Bible as built (M5)", UI.md "Implemented (M5)", ADR-019.
 - **M4 (session 7):** M4-01 song model and per-Mac SQLite library with accent-insensitive search, M4-02 song editor (paste or type tagged text, also plain .txt import; arrangements; live preview), M4-03 OpenLyrics import and export, M4-04 ChordPro import, M4-05 ProPresenter 7 `.pro` import (hand-written protobuf reader, RTF to text, groups, arrangements, CCLI; all 770 local church files import), M4-06 Lyrics dock (song list, slide grid following the arrangement, CURRENT/NEXT, keys), M4-07 Current and Next lyrics elements (whole next slide or first line, crossfade), M4-08 lyrics commands for the API (each sends `Event::Changed` with its name over `/api/v1/ws`). Details: ARCHITECTURE §10 "Songs as built (M4)", UI.md "Implemented (M4)", ADR-018.
 - **M3 (session 6):** M3-01 timer engine (countdown, countdown to a time, stopwatch, clock; start/stop/reset/set/adjust; stop at 0:00 or count into overtime; `timer.ended` event), M3-02 timer components with per-placement style, M3-03 stage messages (one on air, `{Timer}` tokens), M3-04 text styling (fonts incl. bundled Inter, bold/italic, alignment, line height, auto-fit, outline, shadow, box), M3-05 crossfade of message text (`fade_ms` per placement), M3-06 Timers & Messages dock and the Text style inspector. Text is now rasterised on its own thread. Details: ARCHITECTURE §4 and §6 "As built (M3)", UI.md "Implemented (M3)".
 - **M2 (session 5):** compositor, monitors, per-screen scheduler, colour/image/text layers, images with live reload, display outputs (hot-plug untested), transitions, panic with a logo per screen, engage/disengage, canvas editor, slideshow, video (BGRA copy path), media audio. ARCHITECTURE §6–§9, UI.md "Implemented (M2 so far)", ADR-017.
 - **M1 (session 4):** core model, commands, engine actor, persistence, `probs-api` (`/api/v1/state`, `/command`, `/ws` on port 7070), operator workspace, i18n (`locales/en.ftl`).
 - **M0-16 exit test:** passed on Samuel's Mac, except the clean standard-account run (Next steps).
-- **Code:** `probs-core`, `probs-lyrics`, `probs-api`, `probs-render`, `probs-media`, `probs-app`, `probs-updater`, `probs-platform-macos`, `xtask`. 156 tests (including offscreen GPU renders of the workspace, every dialog state, and the Timers and Lyrics tabs). Rust 1.100.1 is pinned.
+- **Code:** `probs-core`, `probs-lyrics`, `probs-bible`, `probs-api`, `probs-render`, `probs-media`, `probs-app`, `probs-updater`, `probs-platform-macos`, `xtask`. 167 tests (including offscreen GPU renders of the workspace, every dialog state, and the Timers, Lyrics and Bible tabs). Rust 1.100.1 is pinned.
 - **CI/CD:** `ci.yml` (Linux and macOS), `pr-guard.yml`, `release.yml` (Release rc/stable, Sync main into dev). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
 - **Branches:** `main` = v0.5.0, `test` = v0.5.0-rc.1 (same content), `dev` = main. Work continues on `dev`.
 - **Repo:** public at `github.com/Samuel-FC/ProBS`.
-- **Trello:** https://trello.com/b/cGOZCpgv/probs. All M0–M4 cards are in Done. IDs are in `TRACKING.md`.
+- **Trello:** https://trello.com/b/cGOZCpgv/probs. All M0–M5 cards are in Done. IDs are in `TRACKING.md`.
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
 
 ## Next steps (in order)
 1. **Samuel, signing backup:** put the two passwords from `~/Desktop/ProBS-signing-backup/passwords.txt` into the Passwords app, delete `passwords.txt`, and move the rest of the folder to iCloud Drive. See the session 3 log.
 2. **Samuel, when convenient:** the clean standard-account run of M0-16 (Safari download of a DMG, Open Anyway, permissions, in-app update with the administrator prompt).
 3. **Samuel:** import the ProPresenter library (Lyrics → Import… → Folder…, ~/Documents/ProPresenter/Libraries), try the Lyrics tab, the song editor and Next lyrics on the stage screen (UI.md "Implemented (M4)"), plus the Timers & Messages tab and Text style inspector, and give feedback; record it in UI.md's feedback log.
-4. **M5 (Bible):** ask Samuel before starting; M5 needs its own go-ahead and merge permission. Ask about Bible translations and their licences (REQUIREMENTS §4).
-5. **Samuel:** test a display output with a second display (plug/unplug while engaged), live reload from the Dropbox folder (including an online-only file), a real sound output, and answer ADR-017's question (outputs back on air after a restart?) and the video default (REQUIREMENTS §4).
-6. Collect the other open items in `REQUIREMENTS.md` §4 when they are relevant: the DeckLink model in M7, Bible licences in M5.
+4. **Samuel:** try the Bible tab (UI.md "Implemented (M5)"): references as the church writes them, the translation switch, search, the Verse and Reference elements on the LED wall and stage screen. For the HSV, ask the GBS for a file the church may use (Zefania, OSIS or USFM; REQUIREMENTS §4) and import it via Translations….
+5. **M6:** ask Samuel before starting; M6 needs its own go-ahead and merge permission.
+6. **Samuel:** test a display output with a second display (plug/unplug while engaged), live reload from the Dropbox folder (including an online-only file), a real sound output, and answer ADR-017's question (outputs back on air after a restart?) and the video default (REQUIREMENTS §4).
+7. Collect the other open items in `REQUIREMENTS.md` §4 when they are relevant: the DeckLink model in M7.
 
 **Follow-ups noticed (not blocking):**
 - The API binds 0.0.0.0:7070 without a token by default (ARCHITECTURE §11). The token and port belong in Settings (M8 API work) — macOS may ask to allow incoming connections on first launch.
@@ -34,6 +36,12 @@
 See `REQUIREMENTS.md` §4.
 
 ## Session log
+
+### Session 8 (2026-12-13): M5 Bible
+- Samuel: "continu" (go-ahead for M5 and merging). M5 answers (REQUIREMENTS "Later decisions"): the church uses the HSV and English (KJV/WEB); one verse per slide (combining short verses is an option); the reference reads "Johannes 3:16" (full book name, no translation, both per placement); the keys follow whatever was shown last.
+- The HSV is licensed and ProPresenter's Bibles can't be imported, so the bundled Dutch text is the Statenvertaling until the church has an HSV file (REQUIREMENTS §4). Sources: open-bibles (SV, Zefania) and eBible.org (KJV `eng-kjv2006`, WEB `engwebp`, USFM); the files' SHA-256 are in `crates/probs-bible/bibles/README.md`. eBible.org has no Statenvertaling.
+- Converted with ProBS's own importers (`cargo run -p probs-bible --example bundle`): SV 31,080 verses, KJV 31,102, WEB 31,098; spot-checked (Gen 1:1, Ps 23:1, Mt 5:3, Mt 17:21, Joh 3:16, Luk 23:43), with no markup left. Gotcha: USFM character markers (`\wj`, `\w`, `\add`, …) must not add a space, or quotes come out as "“ Blessed".
+- Smoke test in the dev app (isolated `HOME`, API on 7071): the first launch installed the three translations in 0.65 s (debug) into a 38 MB `Bibles.sqlite`; `bible.show` Joh 3:16-18 in the SV and `bible.next` showed 3:17 with "Johannes 3:17" on the program monitor; `bible.set_translation` KJV kept the verse ("John"); errors read "Psalm 151 is not in the Statenvertaling".
 
 ### Session 7 (2026-12-12): M4 lyrics
 - Samuel: start M4 and merge to test and main when needed. M4 answers (REQUIREMENTS "Later decisions"): ProPresenter 7 on a Mac (the app reports 21.4; libraries in ~/Documents/ProPresenter/Libraries), Next lyrics shows the whole next slide by default (first line per placement), the grid and keys follow the arrangement with repeats, one language per song.
