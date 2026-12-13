@@ -5,4 +5,5 @@
 channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
-targets = ["aarch64-apple-darwin"]
+# wasm32: the web remote (web-remote/, built by `cargo xtask remote`).
+targets = ["aarch64-apple-darwin", "wasm32-unknown-unknown"]

@@ -1,7 +1,7 @@
 # ProBS Cargo workspace. Layout and dependency rules: docs/ARCHITECTURE.md §3.
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "xtask", "web-remote"]
 
 [workspace.package]
 # Placeholder: the release version is injected at build time by
@@ -38,6 +38,19 @@ axum = { version = "0.8.9", features = ["ws"] }
 gethostname = "1.1.0"
 jpeg-encoder = "0.7.1"
 mdns-sd = "0.22.1"
+# The Mac's network address for the web remote's link in Settings (already
+# in the build through mdns-sd).
+if-addrs = "0.15.0"
+# The web remote's files, built by trunk into web-remote/dist, served at
+# /remote (M6-05). Read from disk in debug builds, embedded in release.
+rust-embed = "8.14.0"
+# The web remote itself (web-remote/, compiled to WebAssembly).
+leptos = { version = "0.8.23", features = ["csr"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+js-sys = "0.3.107"
+web-sys = "0.3.107"
+console_error_panic_hook = "0.1.7"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tokio-tungstenite = "0.29"
@@ -138,6 +151,13 @@ undocumented_unsafe_blocks = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The web remote (WebAssembly, `cargo xtask remote`): small beats fast, since
+# a phone loads it over the church Wi-Fi.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
 
 # Optimise dependencies in debug builds: image, video and GPU code is far too
 # slow at opt-level 0. Our own crates stay at opt-level 0 for fast rebuilds.

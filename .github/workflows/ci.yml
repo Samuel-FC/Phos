@@ -81,8 +81,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (workspace)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy (web remote, WebAssembly)
+        run: cargo clippy -p probs-web-remote --target wasm32-unknown-unknown --locked -- -D warnings
       - name: Test (workspace)
         run: cargo test --workspace --locked
+      # The bundle builds the web remote first (M6-05). Pinned with
+      # `cargo install trunk --version` in docs/DEV_SETUP.md.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.2
       # Signs the smoke-test bundle the way release.yml does, with a throwaway
       # certificate, so a broken signing path fails here and not in a release.
       - name: Import a throwaway signing certificate

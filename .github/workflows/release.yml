@@ -53,6 +53,11 @@ jobs:
           MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
         run: .github/scripts/import-signing-cert.sh
 
+      # `cargo xtask dist` builds the web remote with trunk first (M6-05).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.2
+
       - name: Build, sign and package
         env:
           VERSION: ${{ steps.version.outputs.version }}

@@ -1,0 +1,374 @@
+//! The remote's page: scenes and Transition All, the lyrics with the song's
+//! slides to tap, the Bible passage, timers and stage messages. On an iPad
+//! two columns: scenes, timers and messages left, lyrics and Bible right. On
+//! a phone one, with lyrics and Bible before timers (`style.css`).
+
+use leptos::prelude::*;
+use serde_json::json;
+
+use crate::link::{self, Link, LinkState};
+use crate::status::{Scene, SceneState, Slide, position};
+
+#[component]
+pub fn App() -> impl IntoView {
+    let link = link::start();
+    provide_context(link);
+    view! {
+        <main class="remote">
+            <Header/>
+            <Show when=move || link.state.get() == LinkState::Unauthorized>
+                <TokenPrompt/>
+            </Show>
+            <div class="columns">
+                <div class="column">
+                    <Scenes/>
+                    <button class="transition" on:click=|_| link::send(json!({"type": "transition.all"}))>
+                        "TRANSITION ALL"
+                    </button>
+                    <Timers/>
+                    <Messages/>
+                </div>
+                <div class="column">
+                    <Lyrics/>
+                    <Bible/>
+                </div>
+            </div>
+            <Show when=move || link.toast.get().is_some()>
+                <div class="toast" role="status">{move || link.toast.get().unwrap_or_default()}</div>
+            </Show>
+        </main>
+    }
+}
+
+fn link() -> Link {
+    expect_context::<Link>()
+}
+
+#[component]
+fn Header() -> impl IntoView {
+    let link = link();
+    let state = move || match link.state.get() {
+        LinkState::Connected => ("ok", "● Connected".to_owned()),
+        LinkState::Connecting => ("wait", "● Connecting…".to_owned()),
+        LinkState::Unauthorized => ("bad", "● Token needed".to_owned()),
+        LinkState::Offline(why) => ("bad", format!("● Offline: {why}")),
+    };
+    view! {
+        <header>
+            <h1>"ProBS Remote"</h1>
+            <span class=move || format!("link {}", state().0)>{move || state().1}</span>
+        </header>
+    }
+}
+
+#[component]
+fn TokenPrompt() -> impl IntoView {
+    let token = RwSignal::new(link::token());
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        link::set_token(&token.get_untracked());
+    };
+    view! {
+        <form class="card token" on:submit=submit>
+            <label for="token">"This ProBS requires a token. Copy it from Settings → Remote control."</label>
+            <div class="row">
+                <input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+                    prop:value=move || token.get()
+                    on:input=move |ev| token.set(event_target_value(&ev))/>
+                <button type="submit" class="primary">"Connect"</button>
+            </div>
+        </form>
+    }
+}
+
+#[component]
+fn Scenes() -> impl IntoView {
+    let link = link();
+    let groups = Memo::new(move |_| link.status.with(|s| s.scene_groups()));
+    view! {
+        <section class="scenes-part">
+            <h2>"SCENES"</h2>
+            <Show
+                when=move || !groups.with(Vec::is_empty)
+                fallback=|| view! { <p class="empty">"No scenes yet."</p> }
+            >
+                {move || {
+                    groups
+                        .get()
+                        .into_iter()
+                        .map(|(section, scenes)| {
+                            view! {
+                                {section.map(|name| view! { <h3>{name}</h3> })}
+                                <div class="scenes">
+                                    {scenes.into_iter().map(|scene| view! { <SceneButton scene/> }).collect_view()}
+                                </div>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </Show>
+        </section>
+    }
+}
+
+#[component]
+fn SceneButton(scene: Scene) -> impl IntoView {
+    let link = link();
+    let id = scene.id.clone();
+    let state = Memo::new(move |_| link.status.with(|s| s.scene_state(&id)));
+    let stripe = scene
+        .color
+        .as_deref()
+        .map(|c| format!("--scene: {}", &c[..c.len().min(7)]))
+        .unwrap_or_default();
+    let cue = scene.id.clone();
+    view! {
+        <button
+            class="scene"
+            class:live=move || state.get() == SceneState::Live
+            class:cued=move || state.get() == SceneState::Cued
+            style=stripe
+            on:click=move |_| link::send(json!({"type": "scene.cue", "scene": cue}))
+        >
+            <span class="name">{scene.name}</span>
+            <span class="tag">
+                {move || match state.get() {
+                    SceneState::Live => "LIVE",
+                    SceneState::Cued => "PREVIEW",
+                    SceneState::Idle => "",
+                }}
+            </span>
+        </button>
+    }
+}
+
+/// Previous, Next and Clear for lyrics or the Bible.
+#[component]
+fn Stepper(prefix: &'static str) -> impl IntoView {
+    view! {
+        <div class="row stepper">
+            <button on:click=move |_| link::send(json!({"type": format!("{prefix}.previous")}))>"◀ Prev"</button>
+            <button class="next" on:click=move |_| link::send(json!({"type": format!("{prefix}.next")}))>"Next ▶"</button>
+            <button class="clear" on:click=move |_| link::send(json!({"type": format!("{prefix}.clear")}))>"Clear"</button>
+        </div>
+    }
+}
+
+#[component]
+fn Lyrics() -> impl IntoView {
+    let link = link();
+    let lyrics = Memo::new(move |_| link.status.with(|s| s.lyrics.clone()));
+    let heading = move || {
+        lyrics.with(|l| {
+            let mut h = "LYRICS".to_owned();
+            if let Some(song) = &l.song {
+                h.push_str(" · ");
+                h.push_str(&song.title);
+            }
+            let at = position(l.position, l.slides.len());
+            if !at.is_empty() {
+                h.push_str(" · ");
+                h.push_str(&at);
+            }
+            h
+        })
+    };
+    view! {
+        <section class="lyrics">
+            <h2>{heading}</h2>
+            <div class="now" class:on-air=move || lyrics.with(|l| l.on_air)>
+                {move || lyrics.with(|l| {
+                    if l.on_air {
+                        l.current.clone().unwrap_or_default()
+                    } else if l.song.is_some() {
+                        "(cleared)".to_owned()
+                    } else {
+                        "No song selected.".to_owned()
+                    }
+                })}
+            </div>
+            <Stepper prefix="lyrics"/>
+            <Slides
+                slides=Signal::derive(move || lyrics.with(|l| l.slides.clone()))
+                at=Signal::derive(move || lyrics.with(|l| if l.on_air { l.position } else { None }))
+                command="lyrics.show_slide"
+            />
+        </section>
+    }
+}
+
+/// The slides to tap; the one on screen is marked.
+#[component]
+fn Slides(
+    slides: Signal<Vec<Slide>>,
+    at: Signal<Option<usize>>,
+    command: &'static str,
+) -> impl IntoView {
+    view! {
+        <Show when=move || !slides.with(Vec::is_empty)>
+            <ol class="slides">
+                {move || {
+                    slides
+                        .get()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, slide)| {
+                            view! {
+                                <li>
+                                    <button
+                                        class:on-air=move || at.get() == Some(i)
+                                        on:click=move |_| link::send(json!({"type": command, "position": i}))
+                                    >
+                                        <span class="label">{slide.label}</span>
+                                        <span class="text">{slide.text}</span>
+                                    </button>
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </ol>
+        </Show>
+    }
+}
+
+#[component]
+fn Bible() -> impl IntoView {
+    let link = link();
+    let bible = Memo::new(move |_| link.status.with(|s| s.bible.clone()));
+    let heading = move || {
+        bible.with(|b| {
+            let mut h = "BIBLE".to_owned();
+            if let Some(passage) = &b.passage {
+                h.push_str(" · ");
+                h.push_str(passage);
+            }
+            if let Some(t) = &b.translation {
+                h.push_str(" (");
+                h.push_str(t);
+                h.push(')');
+            }
+            let at = position(b.position, b.slides.len());
+            if !at.is_empty() {
+                h.push_str(" · ");
+                h.push_str(&at);
+            }
+            h
+        })
+    };
+    view! {
+        <section class="bible">
+            <h2>{heading}</h2>
+            <div class="now" class:on-air=move || bible.with(|b| b.on_air)>
+                {move || bible.with(|b| {
+                    if b.on_air {
+                        let reference = b.reference.clone().unwrap_or_default();
+                        let text = b.current.clone().unwrap_or_default();
+                        if reference.is_empty() { text } else { format!("{reference}\n{text}") }
+                    } else if b.passage.is_some() {
+                        "(cleared)".to_owned()
+                    } else {
+                        "No passage selected.".to_owned()
+                    }
+                })}
+            </div>
+            <Stepper prefix="bible"/>
+        </section>
+    }
+}
+
+#[component]
+fn Timers() -> impl IntoView {
+    let link = link();
+    let timers = Memo::new(move |_| {
+        link.status.with(|s| {
+            s.timers
+                .iter()
+                .map(|t| (t.id.clone(), t.name.clone()))
+                .collect::<Vec<_>>()
+        })
+    });
+    view! {
+        <Show when=move || !timers.with(Vec::is_empty)>
+            <section class="timers">
+                <h2>"TIMERS"</h2>
+                <For each=move || timers.get() key=|t| t.clone() let:t>
+                    <TimerCard id=t.0 name=t.1/>
+                </For>
+            </section>
+        </Show>
+    }
+}
+
+#[component]
+fn TimerCard(id: String, name: String) -> impl IntoView {
+    let link = link();
+    let find = id.clone();
+    let timer = Memo::new(move |_| {
+        link.status
+            .with(|s| s.timers.iter().find(|t| t.id == find).cloned())
+    });
+    let running = move || timer.with(|t| t.as_ref().is_some_and(|t| t.running));
+    let toggle = id.clone();
+    let reset = id;
+    view! {
+        <div class="card timer" class:ended=move || timer.with(|t| t.as_ref().is_some_and(|t| t.ended))>
+            <div class="what">
+                <span class="name">{name}</span>
+                <span class="time">{move || timer.with(|t| t.as_ref().map(|t| t.text.clone()).unwrap_or_default())}</span>
+            </div>
+            <div class="row">
+                <button class:running=running on:click=move |_| {
+                    let kind = if running() { "timer.stop" } else { "timer.start" };
+                    link::send(json!({"type": kind, "timer": toggle}));
+                }>{move || if running() { "Stop" } else { "Start" }}</button>
+                <button on:click=move |_| link::send(json!({"type": "timer.reset", "timer": reset}))>"Reset"</button>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn Messages() -> impl IntoView {
+    let link = link();
+    let messages = Memo::new(move |_| link.status.with(|s| s.messages.clone()));
+    let on_air = Memo::new(move |_| link.status.with(|s| s.message.clone()));
+    let text = RwSignal::new(String::new());
+    let show = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let t = text.get_untracked();
+        if !t.trim().is_empty() {
+            link::send(json!({"type": "message.show_text", "text": t.trim()}));
+        }
+    };
+    view! {
+        <section class="messages">
+            <h2>"STAGE MESSAGE"</h2>
+            <Show when=move || on_air.with(Option::is_some)>
+                <div class="card on-air-message">
+                    <span>{move || on_air.get().unwrap_or_default()}</span>
+                    <button class="clear" on:click=|_| link::send(json!({"type": "message.hide"}))>"Hide"</button>
+                </div>
+            </Show>
+            <div class="chips">
+                <For each=move || messages.get() key=|m| (m.id.clone(), m.name.clone(), m.on_air) let:m>
+                    <button
+                        class="chip"
+                        class:on-air=m.on_air
+                        title=m.text.clone()
+                        on:click=move |_| {
+                            let kind = if m.on_air { "message.hide" } else { "message.show" };
+                            link::send(json!({"type": kind, "message": m.id}));
+                        }
+                    >{m.name.clone()}</button>
+                </For>
+            </div>
+            <form class="row" on:submit=show>
+                <input type="text" placeholder="Type a message" aria-label="Stage message"
+                    prop:value=move || text.get()
+                    on:input=move |ev| text.set(event_target_value(&ev))/>
+                <button type="submit" class="show">"Show"</button>
+            </form>
+        </section>
+    }
+}

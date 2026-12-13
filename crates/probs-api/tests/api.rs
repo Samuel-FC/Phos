@@ -211,6 +211,15 @@ fn the_docs_need_no_token() {
     assert_eq!(get(addr, "/api/openapi.json", None).0, 200);
     assert_eq!(get(addr, "/api/v1/status", None).0, 401);
     assert_eq!(get(addr, "/api/v1/status", Some("s3cret")).0, 200);
+    // Nor does the web remote's page, which `/` redirects to. Without
+    // `cargo xtask remote` it says how to build the remote (503).
+    let (status, page) = get(addr, "/", None);
+    assert!(status == 200 || status == 503, "{status}");
+    assert!(
+        page.as_str()
+            .is_some_and(|p| p.contains("<title>ProBS Remote</title>"))
+    );
+    assert_eq!(get(addr, "/remote/missing.js", None).0, 404);
 }
 
 #[test]

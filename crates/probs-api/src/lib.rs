@@ -15,6 +15,7 @@
 
 mod mdns;
 mod openapi;
+mod remote;
 mod rest;
 
 use std::fmt;
@@ -297,13 +298,22 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/ws", get(websocket))
         .fallback(|| async { rest::not_found("no such API route; see /api/docs") })
         .layer(middleware::from_fn_with_state(state.clone(), authorize));
-    // The documentation holds no secrets, so it needs no token.
+    // The documentation and the web remote's files hold no secrets, so they
+    // need no token.
     let docs = Router::new()
         .route("/api/openapi.json", get(openapi_json))
         .route("/api/docs", get(docs_page))
         .route(
             "/api",
             get(|| async { axum::response::Redirect::temporary("/api/docs") }),
+        )
+        .route("/remote", get(remote::index))
+        .route("/remote/", get(remote::index))
+        .route("/remote/{*path}", get(remote::asset))
+        // Typing just the Mac's address and port on a phone opens the remote.
+        .route(
+            "/",
+            get(|| async { axum::response::Redirect::temporary("/remote/") }),
         );
     docs.merge(api).with_state(state)
 }
