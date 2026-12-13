@@ -78,7 +78,7 @@ fn not_built() -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{Embed as _, Files, content_type};
+    use super::{Files, content_type};
 
     #[test]
     fn a_built_remote_is_served() {
