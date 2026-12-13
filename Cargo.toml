@@ -36,6 +36,7 @@ jiff = "1.1.1"
 probs-api = { path = "crates/probs-api" }
 axum = { version = "0.8.9", features = ["ws"] }
 gethostname = "1.1.0"
+jpeg-encoder = "0.7.1"
 mdns-sd = "0.22.1"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

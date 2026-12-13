@@ -71,6 +71,8 @@ struct App {
     api: Option<ApiServer>,
     /// What the API reads besides the engine, kept to restart it.
     api_host: Arc<dyn ApiHost>,
+    /// The render thread for the API's thumbnails, while the window is open.
+    render_slot: crate::api_host::RenderSlot,
     /// When egui wants the next repaint, if it asked for one in the future.
     next_repaint: Option<Instant>,
     /// An error that stopped the app, returned from [`run`].
@@ -144,9 +146,11 @@ impl App {
             });
 
         let settings = Settings::load();
+        let render_slot = crate::api_host::RenderSlot::default();
         let api_host: Arc<dyn ApiHost> = Arc::new(crate::api_host::AppHost {
             songs: library.clone(),
             bibles: bibles.clone(),
+            render: Arc::clone(&render_slot),
         });
         let mut ui = ui::UiState::new();
         let api = start_api(&handle, &api_host, &settings.api, &mut ui);
@@ -160,6 +164,7 @@ impl App {
             engine: Some(engine),
             api,
             api_host,
+            render_slot,
             ui,
             updates: UpdateController::new(
                 semver::Version::parse(probs_core::VERSION)
@@ -469,6 +474,11 @@ impl ApplicationHandler<UserEvent> for App {
         match ControlWindow::open(event_loop, self.proxy.clone(), engine) {
             Ok(window) => {
                 self.updates.attach(&window.egui_ctx);
+                *self
+                    .render_slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    window.render.as_ref().map(RenderThread::sender);
                 self.window = Some(window);
             }
             Err(err) => self.fail(event_loop, err),
@@ -542,6 +552,10 @@ impl ApplicationHandler<UserEvent> for App {
             w.media = None;
             // The render thread lets go of the output surfaces before their
             // windows close (on this thread).
+            *self
+                .render_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             w.render = None;
             w.outputs.close_all();
         }

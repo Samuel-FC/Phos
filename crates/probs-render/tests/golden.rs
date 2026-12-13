@@ -924,3 +924,78 @@ fn bible_verse_and_reference_follow_the_passage_on_air() {
     let (rgba, _) = draw_stage(&mut r, &project, &live, 2400, 0);
     assert_eq!(brightest(&rgba), [0, 0, 0], "cleared");
 }
+
+/// The API's thumbnails (M6-03): the render thread scales the program down
+/// on the GPU and reads it back without holding up the outputs.
+#[test]
+fn thumbnails_are_the_program_scaled_down() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let engine = probs_core::Engine::start(
+        Project::default(),
+        None,
+        probs_core::EngineConfig::default(),
+    );
+    let handle = engine.handle();
+    for json in [
+        r#"{"type":"screen.create","name":"Wall","width":1920,"height":1080}"#,
+        r#"{"type":"scene.create","name":"Flag"}"#,
+        r##"{"type":"source.create","name":"R","kind":{"type":"color"},"props":{"color":{"color":"#ff0000"}}}"##,
+        r##"{"type":"source.create","name":"B","kind":{"type":"color"},"props":{"color":{"color":"#0000ff"}}}"##,
+        r#"{"type":"item.add","screen":"Wall","scene":"Flag","source":"R"}"#,
+        r#"{"type":"item.add","screen":"Wall","scene":"Flag","source":"B","transform":{"x":0,"y":0,"width":960,"height":1080}}"#,
+        r#"{"type":"scene.take","scene":"Flag"}"#,
+    ] {
+        let command: Command = serde_json::from_str(json).unwrap();
+        handle.execute(command, probs_core::Origin::Api).unwrap();
+    }
+    let screen = handle.snapshot().project.screens[0].id;
+    let render = probs_render::thread::RenderThread::start(device, queue, handle, Box::new(|| {}));
+    let ask = |width: u32| {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::Thumbnail {
+                screen,
+                width,
+                reply,
+            })
+            .unwrap();
+        answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    // The first frame may not be drawn yet: ask until the colours are there.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let thumb = loop {
+        let thumb = ask(320).expect("the screen exists");
+        if near(
+            pixel(&thumb.rgba, thumb.width, 240, 90),
+            [255, 0, 0, 255],
+            2,
+        ) || std::time::Instant::now() > deadline
+        {
+            break thumb;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!([thumb.width, thumb.height], [320, 180]);
+    assert_eq!(thumb.rgba.len(), 320 * 180 * 4);
+    assert!(near(pixel(&thumb.rgba, 320, 80, 90), [0, 0, 255, 255], 2));
+    assert!(near(pixel(&thumb.rgba, 320, 240, 90), [255, 0, 0, 255], 2));
+    // Never larger than the screen; an unknown screen has none.
+    let big = ask(4000).unwrap();
+    assert_eq!([big.width, big.height], [1280, 720]);
+    let (reply, answer) = crossbeam_channel::bounded(1);
+    render
+        .sender()
+        .send(probs_render::thread::RenderMessage::Thumbnail {
+            screen: probs_core::ids::ScreenId::new(),
+            width: 320,
+            reply,
+        })
+        .unwrap();
+    assert!(answer.recv().unwrap().is_none());
+}

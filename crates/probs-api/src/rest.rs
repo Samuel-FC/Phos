@@ -2,17 +2,22 @@
 //! each send one [`Command`] (M6-01). `openapi.rs` documents every route
 //! here; its test calls each one.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use probs_core::ids::ScreenId;
 use probs_core::live::Panic;
 use probs_core::status::{self, Status};
 use probs_core::{Command, Ref, clock};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{AppState, run};
+use crate::{AppState, ImageFormat, error_response, run};
 
 /// The status now, timers read at this moment.
 pub(crate) fn current(state: &AppState) -> Status {
@@ -288,4 +293,111 @@ pub(crate) async fn undo(State(state): State<AppState>) -> Response {
 
 pub(crate) async fn redo(State(state): State<AppState>) -> Response {
     run(&state, Command::Redo).await
+}
+
+// ── Thumbnails (M6-03) ─────────────────────────────────────────────────
+
+/// A thumbnail younger than this is served again instead of a new one, so
+/// many remotes polling one screen cost one picture.
+const THUMBNAIL_REUSE: Duration = Duration::from_millis(250);
+/// At most this many pictures are made at once; more requests wait.
+const THUMBNAILS_AT_ONCE: usize = 2;
+
+type ThumbnailKey = (ScreenId, u32, ImageFormat);
+type Recent = HashMap<ThumbnailKey, (Instant, Arc<Vec<u8>>)>;
+
+/// Recent thumbnails, and the limit on making them.
+pub(crate) struct Thumbnails {
+    recent: Mutex<Recent>,
+    making: tokio::sync::Semaphore,
+}
+
+impl Default for Thumbnails {
+    fn default() -> Self {
+        Self {
+            recent: Mutex::default(),
+            making: tokio::sync::Semaphore::new(THUMBNAILS_AT_ONCE),
+        }
+    }
+}
+
+impl Thumbnails {
+    fn recent(&self, key: ThumbnailKey) -> Option<Arc<Vec<u8>>> {
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        recent
+            .get(&key)
+            .filter(|(made, _)| made.elapsed() < THUMBNAIL_REUSE)
+            .map(|(_, bytes)| Arc::clone(bytes))
+    }
+
+    fn keep(&self, key: ThumbnailKey, bytes: Arc<Vec<u8>>) {
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.retain(|_, (made, _)| made.elapsed() < THUMBNAIL_REUSE);
+        recent.insert(key, (Instant::now(), bytes));
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ThumbnailQuery {
+    w: Option<u32>,
+}
+
+pub(crate) async fn thumbnail_jpeg(
+    state: State<AppState>,
+    screen: Path<String>,
+    query: Query<ThumbnailQuery>,
+) -> Response {
+    thumbnail(state, screen, query, ImageFormat::Jpeg).await
+}
+
+pub(crate) async fn thumbnail_png(
+    state: State<AppState>,
+    screen: Path<String>,
+    query: Query<ThumbnailQuery>,
+) -> Response {
+    thumbnail(state, screen, query, ImageFormat::Png).await
+}
+
+async fn thumbnail(
+    State(state): State<AppState>,
+    Path(screen): Path<String>,
+    Query(query): Query<ThumbnailQuery>,
+    format: ImageFormat,
+) -> Response {
+    let snapshot = state.engine.snapshot();
+    let screen = match probs_core::apply::resolve_screen(&snapshot.project, &Ref(screen)) {
+        Ok(screen) => screen,
+        Err(e) => return error_response(&e),
+    };
+    let key = (screen, query.w.unwrap_or(320).clamp(16, 1280), format);
+    let picture = |bytes: Arc<Vec<u8>>| {
+        (
+            [
+                (header::CONTENT_TYPE, format.mime()),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes.as_ref().clone(),
+        )
+            .into_response()
+    };
+    if let Some(bytes) = state.thumbnails.recent(key) {
+        return picture(bytes);
+    }
+    let Ok(_permit) = state.thumbnails.making.acquire().await else {
+        return host_error("the API is stopping".into());
+    };
+    // Another request may have made it while this one waited.
+    if let Some(bytes) = state.thumbnails.recent(key) {
+        return picture(bytes);
+    }
+    let host = Arc::clone(&state.host);
+    let made = tokio::task::spawn_blocking(move || host.thumbnail(key.0, key.1, key.2)).await;
+    match made {
+        Ok(Some(bytes)) => {
+            let bytes = Arc::new(bytes);
+            state.thumbnails.keep(key, Arc::clone(&bytes));
+            picture(bytes)
+        }
+        _ => host_error("no picture of this screen yet".into()),
+    }
 }

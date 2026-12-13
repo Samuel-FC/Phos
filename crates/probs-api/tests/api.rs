@@ -161,10 +161,12 @@ fn every_documented_route_answers() {
                 let body = if body.is_null() { json!({}) } else { body };
                 post(addr, &concrete, &body)
             };
-            // 422: refused for now (no Bible translations in tests), but
-            // the route and the names were right.
+            // 422: refused for now (no Bible translations in tests), and
+            // 503: no pictures without a render thread; but the route and
+            // the names were right.
+            let thumbnail = concrete.contains("/thumbnail.");
             assert!(
-                status == 200 || status == 422,
+                status == 200 || status == 422 || (thumbnail && status == 503),
                 "{method} {concrete}: {status} {reply}"
             );
         }
@@ -328,4 +330,73 @@ fn stopping_does_not_wait_for_websockets() {
     let started = std::time::Instant::now();
     drop(server);
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}
+
+/// Makes "pictures" that say what was asked, and counts them.
+#[derive(Debug, Default)]
+struct Pictures {
+    made: std::sync::atomic::AtomicUsize,
+}
+
+impl probs_api::ApiHost for Pictures {
+    fn thumbnail(
+        &self,
+        _screen: probs_core::ids::ScreenId,
+        width: u32,
+        format: probs_api::ImageFormat,
+    ) -> Option<Vec<u8>> {
+        self.made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(format!("{format:?} {width}").into_bytes())
+    }
+}
+
+/// Thumbnails (M6-03): typed, clamped, and shared between requests that
+/// come close together.
+#[test]
+fn thumbnails_are_shared_between_requests() {
+    let pictures = std::sync::Arc::new(Pictures::default());
+    let engine = Engine::start(Project::default(), None, EngineConfig::default());
+    let config = ApiConfig {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        host: pictures.clone(),
+        ..ApiConfig::default()
+    };
+    let server = ApiServer::start(engine.handle(), config).expect("binds");
+    let addr = server.addr();
+    post(
+        addr,
+        "/api/v1/command",
+        &json!({"type": "screen.create", "name": "Wall"}),
+    );
+    let fetch = |path: &str| {
+        let mut response = agent().get(&format!("http://{addr}{path}")).call().unwrap();
+        let kind = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let status = response.status().as_u16();
+        (status, kind, response.body_mut().read_to_string().unwrap())
+    };
+    let made = || pictures.made.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        fetch("/api/v1/screens/wall/thumbnail.jpg?w=100"),
+        (200, "image/jpeg".into(), "Jpeg 100".into())
+    );
+    assert_eq!(
+        fetch("/api/v1/screens/wall/thumbnail.jpg?w=100").2,
+        "Jpeg 100"
+    );
+    assert_eq!(made(), 1, "the second request got the first picture");
+    assert_eq!(
+        fetch("/api/v1/screens/Wall/thumbnail.png"),
+        (200, "image/png".into(), "Png 320".into())
+    );
+    assert_eq!(
+        fetch("/api/v1/screens/wall/thumbnail.jpg?w=99999").2,
+        "Jpeg 1280"
+    );
+    assert_eq!(made(), 3);
+    assert_eq!(fetch("/api/v1/screens/nope/thumbnail.jpg").0, 404);
 }

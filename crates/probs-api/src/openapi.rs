@@ -73,6 +73,11 @@ const SCREEN_QUERY: &[(&str, &str)] = &[(
     "Only this screen (id or name). Without it, the scene's linked screens follow.",
 )];
 
+const THUMBNAIL_QUERY: &[(&str, &str)] = &[(
+    "w",
+    "Width in pixels, 16–1280 (default 320); never larger than the screen. The height follows the screen's shape.",
+)];
+
 pub(crate) const ENDPOINTS: &[Endpoint] = &[
     get(
         "/api/v1/status",
@@ -190,6 +195,24 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
         "Scenes",
         "Takes every cued scene at once (transition.all).",
     ),
+    Endpoint {
+        query: THUMBNAIL_QUERY,
+        ..get(
+            "/api/v1/screens/{screen}/thumbnail.jpg",
+            "Screens",
+            "A JPEG of the screen's program now, for remotes and buttons. Pictures younger than 250 ms are shared between requests.",
+            Answer::Other("image/jpeg"),
+        )
+    },
+    Endpoint {
+        query: THUMBNAIL_QUERY,
+        ..get(
+            "/api/v1/screens/{screen}/thumbnail.png",
+            "Screens",
+            "The same as a PNG (e.g. for Companion buttons).",
+            Answer::Other("image/png"),
+        )
+    },
     post(
         "/api/v1/screens/{screen}/transition",
         "Screens",

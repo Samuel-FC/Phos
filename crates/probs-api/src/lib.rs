@@ -83,9 +83,27 @@ pub trait ApiHost: Send + Sync + fmt::Debug {
         Ok(Vec::new())
     }
 
-    /// A JPEG of what `screen` shows now, `width` pixels wide (M6-03).
-    fn thumbnail(&self, _screen: ScreenId, _width: u32) -> Option<Vec<u8>> {
+    /// What `screen` has on program now, at most `width` pixels wide and
+    /// never larger than the screen, encoded as `format` (M6-03). `None`:
+    /// no picture yet (or an unknown screen).
+    fn thumbnail(&self, _screen: ScreenId, _width: u32, _format: ImageFormat) -> Option<Vec<u8>> {
         None
+    }
+}
+
+/// How a thumbnail is encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImageFormat {
+    Jpeg,
+    Png,
+}
+
+impl ImageFormat {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+        }
     }
 }
 
@@ -111,6 +129,7 @@ struct AppState {
     host: Arc<dyn ApiHost>,
     /// The OpenAPI document, made once.
     openapi: Arc<Value>,
+    thumbnails: Arc<rest::Thumbnails>,
 }
 
 /// A running API server; dropping it stops the server.
@@ -165,6 +184,7 @@ impl ApiServer {
             token: config.token.map(Arc::from),
             host: config.host,
             openapi: Arc::new(openapi::document(probs_core::VERSION)),
+            thumbnails: Arc::default(),
         };
         let app = router(state);
         let (shutdown, stopped) = oneshot::channel::<()>();
@@ -247,6 +267,14 @@ fn router(state: AppState) -> Router {
         .route(
             "/api/v1/screens/{screen}/{action}",
             post(rest::screen_action),
+        )
+        .route(
+            "/api/v1/screens/{screen}/thumbnail.jpg",
+            get(rest::thumbnail_jpeg),
+        )
+        .route(
+            "/api/v1/screens/{screen}/thumbnail.png",
+            get(rest::thumbnail_png),
         )
         .route(
             "/api/v1/screens/{screen}/panic/{to}",

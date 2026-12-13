@@ -27,6 +27,7 @@ egui.workspace = true
 egui_dock.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
+jpeg-encoder.workspace = true
 muda.workspace = true
 png.workspace = true
 pollster.workspace = true

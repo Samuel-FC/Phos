@@ -1,17 +1,30 @@
 //! What the app gives the API besides the engine (M6): this Mac's song and
-//! Bible libraries, and later what the screens show (thumbnails, M6-03).
+//! Bible libraries, and pictures of what the screens show (M6-03).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use probs_api::{ApiHost, SongListing};
+use crossbeam_channel::Sender;
+use probs_api::{ApiHost, ImageFormat, SongListing};
 use probs_bible::Bibles;
 use probs_core::bible::{BibleLibrary, Translation};
+use probs_core::ids::ScreenId;
 use probs_lyrics::Library;
+use probs_render::thread::{RenderMessage, Thumbnail};
+
+/// The render thread, once the window has opened it.
+pub(crate) type RenderSlot = Arc<Mutex<Option<Sender<RenderMessage>>>>;
+
+/// How long a picture may take; the render thread answers within a frame
+/// or two.
+const THUMBNAIL_WAIT: Duration = Duration::from_secs(2);
+const JPEG_QUALITY: u8 = 80;
 
 #[derive(Debug)]
 pub(crate) struct AppHost {
     pub songs: Option<Arc<Library>>,
     pub bibles: Option<Arc<Bibles>>,
+    pub render: RenderSlot,
 }
 
 impl ApiHost for AppHost {
@@ -35,5 +48,70 @@ impl ApiHost for AppHost {
             Some(bibles) => bibles.translations(),
             None => Ok(Vec::new()),
         }
+    }
+
+    fn thumbnail(&self, screen: ScreenId, width: u32, format: ImageFormat) -> Option<Vec<u8>> {
+        let render = self
+            .render
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        render
+            .send(RenderMessage::Thumbnail {
+                screen,
+                width,
+                reply,
+            })
+            .ok()?;
+        let thumbnail = answer.recv_timeout(THUMBNAIL_WAIT).ok()??;
+        encode(&thumbnail, format)
+    }
+}
+
+/// The picture as JPEG or PNG, without the alpha channel (programs are
+/// opaque).
+fn encode(thumbnail: &Thumbnail, format: ImageFormat) -> Option<Vec<u8>> {
+    let rgb: Vec<u8> = thumbnail
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|[r, g, b, _]| [*r, *g, *b])
+        .collect();
+    let mut out = Vec::new();
+    match format {
+        ImageFormat::Jpeg => {
+            let width = u16::try_from(thumbnail.width).ok()?;
+            let height = u16::try_from(thumbnail.height).ok()?;
+            jpeg_encoder::Encoder::new(&mut out, JPEG_QUALITY)
+                .encode(&rgb, width, height, jpeg_encoder::ColorType::Rgb)
+                .ok()?;
+        }
+        ImageFormat::Png => {
+            let mut encoder = png::Encoder::new(&mut out, thumbnail.width, thumbnail.height);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().ok()?.write_image_data(&rgb).ok()?;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnails_encode_as_jpeg_and_png() {
+        let thumbnail = Thumbnail {
+            width: 32,
+            height: 18,
+            rgba: [255, 0, 0, 255].repeat(32 * 18),
+        };
+        let jpeg = encode(&thumbnail, ImageFormat::Jpeg).unwrap_or_default();
+        assert_eq!(jpeg.get(..3), Some(&[0xFF, 0xD8, 0xFF][..]));
+        let png = encode(&thumbnail, ImageFormat::Png).unwrap_or_default();
+        assert_eq!(png.get(1..4), Some(&b"PNG"[..]));
     }
 }

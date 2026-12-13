@@ -61,6 +61,16 @@ pub struct EditorView {
     pub generation: u64,
 }
 
+/// A screen's program scaled down, for the API (M6-03): sRGB RGBA rows.
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The largest thumbnail width: thumbnails are for buttons and remotes.
+pub const MAX_THUMBNAIL_WIDTH: u32 = 1280;
+
 pub type Monitors = Arc<Mutex<HashMap<ScreenId, MonitorViews>>>;
 pub type Editor = Arc<Mutex<Option<EditorView>>>;
 pub type Stats = Arc<Mutex<HashMap<ScreenId, ScreenStats>>>;
@@ -109,7 +119,28 @@ pub enum RenderMessage {
         folder: PathBuf,
         files: Arc<Vec<PathBuf>>,
     },
+    /// A screen's program at most `width` pixels wide (never larger than the
+    /// screen). The reply is `None` for an unknown screen. The copy is read
+    /// back without waiting, so the outputs keep their pace.
+    Thumbnail {
+        screen: ScreenId,
+        width: u32,
+        reply: Sender<Option<Thumbnail>>,
+    },
 }
+
+/// A thumbnail on its way back from the GPU.
+struct PendingThumbnail {
+    buffer: wgpu::Buffer,
+    size: [u32; 2],
+    /// Bytes per row in the buffer (a multiple of 256).
+    padded: u32,
+    mapped: Mapped,
+    reply: Sender<Option<Thumbnail>>,
+}
+
+/// Says when a read-back buffer can be read.
+type Mapped = std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>;
 
 /// The scene the canvas editor shows.
 struct EditorState {
@@ -175,6 +206,7 @@ impl RenderThread {
             lost: Arc::clone(&lost),
             editor: None,
             editor_view: Arc::clone(&editor),
+            thumbnails: Vec::new(),
         };
         let thread_stop = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
@@ -250,6 +282,7 @@ struct Loop {
     lost: Arc<Mutex<Vec<OutputId>>>,
     editor: Option<EditorState>,
     editor_view: Editor,
+    thumbnails: Vec<PendingThumbnail>,
 }
 
 impl Loop {
@@ -271,6 +304,7 @@ impl Loop {
                 (self.on_frame)();
             }
             self.renderer.end_frame();
+            self.finish_thumbnails();
             // Sleep until the next screen is due, waking early for messages.
             let next = self
                 .screens
@@ -278,9 +312,11 @@ impl Loop {
                 .map(|s| s.next_due)
                 .min()
                 .unwrap_or_else(|| Instant::now() + Duration::from_millis(20));
+            // A thumbnail on its way back is checked for every 2 ms.
+            let longest = if self.thumbnails.is_empty() { 20 } else { 2 };
             let timeout = next
                 .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(20));
+                .min(Duration::from_millis(longest));
             if let Ok(message) = rx.recv_timeout(timeout) {
                 self.handle(message);
                 while let Ok(message) = rx.try_recv() {
@@ -292,6 +328,22 @@ impl Loop {
 
     fn handle(&mut self, message: RenderMessage) {
         match message {
+            RenderMessage::Thumbnail {
+                screen,
+                width,
+                reply,
+            } => match self.start_thumbnail(screen, width) {
+                Some((buffer, size, padded, mapped)) => self.thumbnails.push(PendingThumbnail {
+                    buffer,
+                    size,
+                    padded,
+                    mapped,
+                    reply,
+                }),
+                None => {
+                    let _ = reply.send(None);
+                }
+            },
             RenderMessage::Image {
                 path,
                 width,
@@ -664,6 +716,118 @@ impl Loop {
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(lost);
         }
+    }
+}
+
+impl Loop {
+    /// Scales the program down on the GPU and starts copying it out.
+    /// Halving first (each step averages four pixels) keeps text smooth;
+    /// one big bilinear step would skip most pixels.
+    fn start_thumbnail(
+        &mut self,
+        screen: ScreenId,
+        width: u32,
+    ) -> Option<(wgpu::Buffer, [u32; 2], u32, Mapped)> {
+        let state = self.screens.get(&screen)?;
+        let [sw, sh] = [state.size[0].max(1), state.size[1].max(1)];
+        let w = width.clamp(16, MAX_THUMBNAIL_WIDTH).min(sw);
+        let h = u32::try_from((u64::from(w) * u64::from(sh) + u64::from(sw) / 2) / u64::from(sw))
+            .unwrap_or(1)
+            .max(1);
+        let compositor = &mut self.renderer.compositor;
+        let mut encoder =
+            compositor
+                .device()
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("probs thumbnail"),
+                });
+        let mut source = state.program;
+        let mut size = [sw, sh];
+        let mut steps = Vec::new();
+        while size != [w, h] {
+            let next = if size[0] / 2 >= w {
+                [size[0] / 2, (size[1] / 2).max(1)]
+            } else {
+                [w, h]
+            };
+            let target = compositor.render_target(next[0], next[1]);
+            steps.push(target);
+            let view = compositor.view(target)?.clone();
+            let rect = [0.0, 0.0, next[0] as f32, next[1] as f32];
+            compositor.draw(
+                &mut encoder,
+                &view,
+                crate::CANVAS_FORMAT,
+                next,
+                Some([0.0, 0.0, 0.0, 1.0]),
+                &[crate::Layer::texture(source, rect)],
+            );
+            source = target;
+            size = next;
+        }
+        let padded = (w * 4).div_ceil(256) * 256;
+        let buffer = compositor.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probs thumbnail"),
+            size: u64::from(padded * h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            compositor.texture(source)?.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        compositor.queue().submit([encoder.finish()]);
+        // wgpu keeps them until the submission is done.
+        for step in steps {
+            compositor.release(step);
+        }
+        let (tx, mapped) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = tx.send(r);
+        });
+        Some((buffer, [w, h], padded, mapped))
+    }
+
+    /// Sends the thumbnails the GPU has finished, without waiting for any.
+    fn finish_thumbnails(&mut self) {
+        if self.thumbnails.is_empty() {
+            return;
+        }
+        let _ = self.renderer.compositor.device().poll(wgpu::PollType::Poll);
+        self.thumbnails.retain(|pending| {
+            let result = match pending.mapped.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+                Ok(Ok(())) => pending.buffer.get_mapped_range(..).ok().map(|data| {
+                    let [w, h] = pending.size;
+                    let row = (w * 4) as usize;
+                    let mut rgba = Vec::with_capacity(row * h as usize);
+                    for y in 0..h as usize {
+                        let start = y * pending.padded as usize;
+                        rgba.extend_from_slice(&data[start..start + row]);
+                    }
+                    Thumbnail {
+                        width: w,
+                        height: h,
+                        rgba,
+                    }
+                }),
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            };
+            let _ = pending.reply.send(result);
+            false
+        });
     }
 }
 
