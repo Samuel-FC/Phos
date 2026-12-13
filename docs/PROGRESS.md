@@ -17,7 +17,7 @@
 - **CI/CD:** `ci.yml` (Linux, macOS with the web remote via trunk, Companion module), `pr-guard.yml`, `release.yml` (Release rc/stable with the Companion package attached, Sync main into dev). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
 - **Branches:** `main` = v0.7.0, `test` = v0.7.0-rc.2, `dev` = main + nothing new. Work continues on `dev`.
 - **Repo:** public at `github.com/Samuel-FC/ProBS`.
-- **Trello:** https://trello.com/b/cGOZCpgv/probs. All M0–M5 cards are in Done; FB-01–FB-09, FB-11 and M6-01–05 are in Testing; FB-12 is in the inbox (planned, waiting for answers), FB-10 in Backlog. IDs are in `TRACKING.md`.
+- **Trello:** https://trello.com/b/cGOZCpgv/probs. All M0–M5 cards are in Done; FB-05, FB-08, FB-09, FB-11 and M6-01–05 are in Testing; FB-12 is in the inbox (planned, waiting for answers), FB-10 in Backlog. IDs are in `TRACKING.md`.
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
 
 ## Next steps (in order)
