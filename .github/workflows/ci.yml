@@ -50,6 +50,26 @@ jobs:
       - name: Third-party licences are up to date
         run: cargo fetch --locked && cargo xtask notices --check
 
+  companion:
+    name: Companion module
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: integrations/companion-module-probs
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: integrations/companion-module-probs/package-lock.json
+      - run: npm ci
+      - name: Type-check and test
+        run: npm test
+      - name: Package (the release attaches this)
+        run: npx companion-module-build
+
   macos:
     name: macOS
     runs-on: macos-26
