@@ -758,6 +758,23 @@ mod tests {
             .collect();
         workspace.render_stats = render.stats.lock().unwrap().clone();
         workspace.media_status = loader.statuses();
+        // The screen dots (FB-12): the LED wall on air (its display is
+        // connected here), the side screen on air with its display
+        // unplugged, the stage a placeholder (off).
+        for command in [
+            serde_json::json!({"type":"output.add","screen":"Side screen",
+                "target":{"type":"display","uuid":"side-uuid","name":"Side TV"}}),
+            serde_json::json!({"type":"output.engage","screen":"Side screen"}),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(command).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        workspace.displays = vec![crate::workspace::DisplayChoice {
+            uuid: "0000-TEST".into(),
+            name: "LED processor".into(),
+            size: [3840, 1080],
+            hosts_control: false,
+        }];
         let mut workspace = ui::UiState {
             workspace: Some(workspace),
             api_status: Some("API on port 7070".into()),
@@ -996,6 +1013,28 @@ mod tests {
             "the Licences dialog closed on its own"
         );
 
+        // Settings, every tab (FB-12). View needs the project: over the workspace.
+        workspace.settings_open = true;
+        workspace.settings_tab = ui::SettingsTab::View;
+        show(&mut workspace, &mut new_updates(), "settings-view");
+        assert!(
+            workspace.settings_open,
+            "the Settings dialog closed on its own"
+        );
+        workspace.settings_open = false;
+        // A screen's settings, with the details the header used to show.
+        let led = h
+            .snapshot()
+            .project
+            .screens
+            .iter()
+            .find(|s| s.name == "LED wall")
+            .unwrap()
+            .id;
+        if let Some(w) = &mut workspace.workspace {
+            w.open_screen_settings_for_test(led);
+        }
+        show(&mut workspace, &mut new_updates(), "screen-settings");
         let mut settings = ui::UiState {
             settings_open: true,
             ..Default::default()
@@ -1006,11 +1045,18 @@ mod tests {
         checked.settings.api.token = "5f0c2e9a8b7d4c13a6e1f0b2d3c4e5f6".into();
         checked.phase = Phase::UpToDate;
         checked.last_checked = std::time::Instant::now().checked_sub(Duration::from_secs(180));
-        show(&mut settings, &mut checked, "settings");
-        assert!(
-            settings.settings_open,
-            "the Settings dialog closed on its own"
-        );
+        for (tab, name) in [
+            (ui::SettingsTab::RemoteControl, "settings-remote"),
+            (ui::SettingsTab::Updates, "settings-updates"),
+            (ui::SettingsTab::Permissions, "settings-permissions"),
+        ] {
+            settings.settings_tab = tab;
+            show(&mut settings, &mut checked, name);
+            assert!(
+                settings.settings_open,
+                "the Settings dialog closed on its own"
+            );
+        }
 
         // Every state of the update dialog.
         let states: [(&str, Phase, Option<Release>, bool); 6] = [

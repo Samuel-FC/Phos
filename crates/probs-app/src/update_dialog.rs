@@ -402,8 +402,6 @@ fn mb(bytes: u64) -> f64 {
 
 /// The Updates section of the Settings dialog.
 pub(crate) fn settings_section(ui: &mut egui::Ui, updates: &mut UpdateController) {
-    ui.label(RichText::new(t("updates")).font(fonts::semibold(15.0)));
-    ui.add_space(4.0);
     ui.label(
         RichText::new(tf("update-you-have", &[("version", &updates.current)]))
             .color(palette::TEXT_DIM),

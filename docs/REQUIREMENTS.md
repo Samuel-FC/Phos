@@ -120,7 +120,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-13 | FB-12 (UI simplifications): when? | **Next, before FB-10**, built on dev and released to test as an rc (like batches A and B). |
 | 2026-12-13 | FB-12: does panic leave the API too? | **App UI only.** To Black/To Logo leave the toolbar and screen columns; the API, Companion and the per-screen logo keep panic. A screen in panic still shows BLACK/LOGO and a **Restore** button in the app. |
 | 2026-12-13 | FB-12: per-screen Studio/Direct? | **Keep it.** Settings → View sets the mode for all screens; a screen's own Settings can still override it. |
-| 2026-12-13 | FB-12: one action for all outputs? | **Menu item only:** no toolbar button; an **Outputs** menu in the menu bar has Engage All and Take All Off Air. Each screen's dot toggles that screen. |
+| 2026-12-13 | FB-12: one action for all outputs? | **Menu item only:** no toolbar button; the menu bar's **Outputs** menu keeps Engage All Outputs (⌘1) and Disengage All Outputs (⌘.). Each screen's dot toggles that screen. |
 
 ## 3. Derived functional rules
 

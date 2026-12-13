@@ -47,6 +47,9 @@ pub(crate) mod palette {
     pub(crate) const PREVIEW: Color32 = Color32::from_rgb(0x6f, 0xdc, 0x9f);
     /// Warnings, e.g. an online-only Dropbox file.
     pub(crate) const WARN: Color32 = Color32::from_rgb(0xf2, 0xc9, 0x4c);
+    /// A screen's dot when its outputs are on air (FB-12): a stronger green
+    /// than the preview colour, so it stands out from the cue frames.
+    pub(crate) const ON_AIR: Color32 = Color32::from_rgb(0x30, 0xd1, 0x58);
 }
 
 use palette::*;

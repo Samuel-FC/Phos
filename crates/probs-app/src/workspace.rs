@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
-use probs_core::ids::OutputId;
 use probs_core::ids::{ItemId, SceneId, ScreenId, SectionId, SourceId};
 use probs_core::live::{LiveState, Panic, slide_index};
 use probs_core::model::{
@@ -42,6 +41,7 @@ use probs_platform_macos::audio::AudioDevice;
 
 mod bible;
 mod lyrics;
+mod screen_header;
 
 pub(crate) use bible::open_bibles;
 mod text_style;
@@ -300,6 +300,12 @@ impl Workspace {
         self.selected_source = Some(source);
     }
 
+    /// Opens a screen's settings window, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn open_screen_settings_for_test(&mut self, screen: ScreenId) {
+        self.screen_settings = Some(screen);
+    }
+
     /// Clears the selection (hiding the inspector), for the UI snapshot test.
     #[cfg(test)]
     pub(crate) fn clear_selection_for_test(&mut self) {
@@ -500,19 +506,6 @@ impl Workspace {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(Self::title(snap)).font(fonts::semibold(14.0)));
                     ui.add_space(12.0);
-                    let mode = snap.project.settings.mode;
-                    for (m, label) in [
-                        (Mode::Studio, t("mode-studio")),
-                        (Mode::Direct, t("mode-direct")),
-                    ] {
-                        if ui.selectable_label(mode == m, label).clicked() && mode != m {
-                            self.run(Command::ProjectUpdate {
-                                mode: Some(m),
-                                transition: None,
-                            });
-                        }
-                    }
-                    ui.add_space(12.0);
                     let all = egui::Button::new(
                         RichText::new(t("transition-all"))
                             .color(Color32::WHITE)
@@ -543,31 +536,11 @@ impl Workspace {
                     })
                     .response
                     .on_hover_text(t("transition-default-hint"));
-                    ui.add_space(8.0);
+                    // To Black and To Logo are API-only now (FB-12); a panic
+                    // started there can still be undone here.
                     let panicked = snap.live.screens.values().any(|s| s.panic.is_some());
-                    if ui
-                        .button(t("panic-black"))
-                        .on_hover_text(t("panic-black-hint"))
-                        .clicked()
-                    {
-                        self.run(Command::ScreenPanic {
-                            screen: None,
-                            to: Panic::Black,
-                        });
-                    }
-                    if ui
-                        .button(t("panic-logo"))
-                        .on_hover_text(t("panic-logo-hint"))
-                        .clicked()
-                    {
-                        self.run(Command::ScreenPanic {
-                            screen: None,
-                            to: Panic::Logo,
-                        });
-                    }
-                    ui.add_space(8.0);
-                    self.outputs_button(ui, snap);
                     if panicked {
+                        ui.add_space(8.0);
                         let restore = egui::Button::new(
                             RichText::new(t("panic-restore"))
                                 .color(Color32::BLACK)
@@ -706,78 +679,12 @@ impl Workspace {
                     .id_salt("column")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // Header: name, link, settings; then the output and canvas.
-                        ui.horizontal(|ui| {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button(t("screen-settings")).clicked() {
-                                    self.screen_settings = Some(screen.id);
-                                }
-                                self.engage_chip(ui, snap, screen.id);
-                                let link = if screen.linked {
-                                    t("linked")
-                                } else {
-                                    t("unlinked")
-                                };
-                                let chip = egui::Button::new(RichText::new(link).small().color(
-                                    if screen.linked {
-                                        palette::ACCENT
-                                    } else {
-                                        palette::TEXT_DIM
-                                    },
-                                ))
-                                .small()
-                                .fill(if screen.linked {
-                                    palette::ACCENT_BG
-                                } else {
-                                    palette::BG_RAISED
-                                });
-                                if ui.add(chip).on_hover_text(t("linked-hint")).clicked() {
-                                    self.run(screen_update(screen.id, |u| {
-                                        if let Command::ScreenUpdate { linked, .. } = u {
-                                            *linked = Some(!screen.linked);
-                                        }
-                                    }));
-                                }
-                                // The name takes what is left, cut off if long.
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&screen.name).font(fonts::semibold(14.0)),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(&screen.name);
-                                });
-                            });
-                        });
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(
-                                    "{} · {}×{} · {} fps · {}",
-                                    self.output_summary(snap, screen.id),
-                                    screen.canvas.width,
-                                    screen.canvas.height,
-                                    screen.fps.label(),
-                                    match mode {
-                                        Mode::Studio => t("mode-studio"),
-                                        Mode::Direct => t("mode-direct"),
-                                    }
-                                ))
-                                .small()
-                                .color(palette::TEXT_DIM),
-                            )
-                            .truncate(),
-                        );
-                        ui.add_space(6.0);
+                        // Header (FB-12): dot, name, link and settings icons.
+                        // The output, canvas and render details are in Settings.
+                        self.screen_header(ui, snap, screen);
+                        ui.add_space(4.0);
 
                         let canvas = self.canvases.get(&screen.id).copied();
-                        if let Some(stats) = self.render_stats.get(&screen.id) {
-                            ui.label(
-                                egui::RichText::new(render_stats(stats))
-                                    .small()
-                                    .color(palette::TEXT_DIM),
-                            );
-                        }
                         let status = live.panic.map(|p| match p {
                             Panic::Black => t("panic-status-black"),
                             Panic::Logo => t("panic-status-logo"),
@@ -797,43 +704,27 @@ impl Workspace {
                         {
                             self.open_editor(screen.id, scene);
                         }
-                        ui.horizontal(|ui| {
-                            let target = Some(Ref::from(screen.id));
-                            if live.panic.is_some() {
-                                if ui.small_button(t("panic-restore")).clicked() {
-                                    self.run(Command::ScreenRestore { screen: target });
-                                }
-                            } else {
-                                if ui.small_button(t("panic-black")).clicked() {
-                                    self.run(Command::ScreenPanic {
-                                        screen: target.clone(),
-                                        to: Panic::Black,
+                        if live.panic.is_some() || screen.transition.is_some() {
+                            ui.horizontal(|ui| {
+                                if live.panic.is_some()
+                                    && ui.small_button(t("panic-restore")).clicked()
+                                {
+                                    self.run(Command::ScreenRestore {
+                                        screen: Some(Ref::from(screen.id)),
                                     });
                                 }
-                                let logo = ui
-                                    .add_enabled(
-                                        screen.logo.is_some(),
-                                        egui::Button::new(t("panic-logo")).small(),
-                                    )
-                                    .on_disabled_hover_text(t("logo-missing-hint"));
-                                if logo.clicked() {
-                                    self.run(Command::ScreenPanic {
-                                        screen: target,
-                                        to: Panic::Logo,
+                                if let Some(spec) = screen.transition {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(transition_summary(&spec))
+                                                .small()
+                                                .color(palette::TEXT_DIM),
+                                        )
+                                        .on_hover_text(t("transition-own-hint"));
                                     });
                                 }
-                            }
-                            if let Some(spec) = screen.transition {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(transition_summary(&spec))
-                                            .small()
-                                            .color(palette::TEXT_DIM),
-                                    )
-                                    .on_hover_text(t("transition-own-hint"));
-                                });
-                            }
-                        });
+                            });
+                        }
                         if mode == Mode::Studio {
                             ui.add_space(4.0);
                             let take = egui::Button::new(t("transition"))
@@ -2271,87 +2162,47 @@ impl Workspace {
         }
     }
 
-    /// On air / Off for a screen with outputs; a click toggles them all.
-    fn engage_chip(&mut self, ui: &mut egui::Ui, snap: &Snapshot, screen: ScreenId) {
-        let ids: Vec<OutputId> = snap.outputs.of(screen).map(|b| b.id).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let live = ids.iter().any(|id| snap.live.engaged.contains(id));
-        let missing = snap
-            .outputs
-            .of(screen)
-            .any(|b| snap.live.engaged.contains(&b.id) && !self.display_connected(&b.target));
-        let (text, fg, bg) = if missing {
-            (t("output-not-connected"), Color32::BLACK, palette::WARN)
-        } else if live {
-            (t("output-on-air"), Color32::WHITE, palette::LIVE)
-        } else {
-            (t("output-off"), palette::TEXT_DIM, palette::BG_RAISED)
-        };
-        let chip = egui::Button::new(RichText::new(text).small().color(fg))
-            .small()
-            .fill(bg);
-        let hint = if missing {
-            t("output-missing-hint")
-        } else if live {
-            t("output-disengage-hint")
-        } else {
-            t("output-engage-hint")
-        };
-        if ui.add(chip).on_hover_text(hint).clicked() {
-            let screen = Some(Ref::from(screen));
-            self.run(if live {
-                Command::OutputDisengage {
-                    screen,
-                    output: None,
+    /// Settings → View (FB-12): Studio or Direct for the open project. A
+    /// screen can still have its own mode in its settings.
+    pub(crate) fn view_settings(&mut self, ui: &mut egui::Ui) {
+        let snap = self.engine.snapshot();
+        let mode = snap.project.settings.mode;
+        ui.label(RichText::new(t("settings-mode")).strong());
+        ui.add_space(4.0);
+        for (m, label, hint) in [
+            (Mode::Studio, t("mode-studio"), t("mode-studio-hint")),
+            (Mode::Direct, t("mode-direct"), t("mode-direct-hint")),
+        ] {
+            ui.horizontal(|ui| {
+                if ui.radio(mode == m, label).clicked() && mode != m {
+                    self.run(Command::ProjectUpdate {
+                        mode: Some(m),
+                        transition: None,
+                    });
                 }
-            } else {
-                Command::OutputEngage {
-                    screen,
-                    output: None,
-                }
+                ui.label(RichText::new(hint).small().color(palette::TEXT_DIM));
             });
         }
-    }
-
-    /// Engage all / disengage all outputs (shown when any exist).
-    fn outputs_button(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let any = snap
-            .outputs
-            .bindings
+        ui.add_space(6.0);
+        let own: Vec<String> = snap
+            .project
+            .screens
             .iter()
-            .any(|b| snap.project.screen(b.screen).is_some());
-        if !any {
-            return;
-        }
-        if snap.outputs.any_engaged(&snap.project, &snap.live) {
-            let button = egui::Button::new(
-                RichText::new(t("outputs-live"))
-                    .color(Color32::WHITE)
-                    .strong(),
-            )
-            .fill(palette::LIVE);
-            if ui
-                .add(button)
-                .on_hover_text(t("outputs-live-hint"))
-                .clicked()
-            {
-                self.run(Command::OutputDisengage {
-                    screen: None,
-                    output: None,
-                });
-            }
-        } else if ui
-            .button(t("outputs-engage"))
-            .on_hover_text(t("outputs-engage-hint"))
-            .clicked()
-        {
-            self.run(Command::OutputEngage {
-                screen: None,
-                output: None,
-            });
-        }
+            .filter(|s| s.mode != ModeOverride::Inherit)
+            .map(|s| {
+                let mode = match snap.project.mode_of(s) {
+                    Mode::Studio => t("mode-studio"),
+                    Mode::Direct => t("mode-direct"),
+                };
+                format!("{} ({mode})", s.name)
+            })
+            .collect();
+        let note = if own.is_empty() {
+            t("settings-mode-note").to_owned()
+        } else {
+            tf("settings-mode-own", &[("screens", &own.join(", "))])
+        };
+        ui.label(RichText::new(note).small().color(palette::TEXT_DIM));
     }
 
     fn display_connected(&self, target: &OutputTarget) -> bool {
@@ -2920,6 +2771,31 @@ impl Workspace {
                 });
                 ui.end_row();
             });
+        // What the column header showed before FB-12.
+        ui.add_space(6.0);
+        ui.separator();
+        ui.label(RichText::new(t("screen-details")).strong());
+        let mode = match snap.project.mode_of(screen) {
+            Mode::Studio => t("mode-studio"),
+            Mode::Direct => t("mode-direct"),
+        };
+        ui.label(
+            RichText::new(format!(
+                "{} · {}×{} · {} fps · {}",
+                self.output_summary(&snap, screen.id),
+                screen.canvas.width,
+                screen.canvas.height,
+                screen.fps.label(),
+                mode
+            ))
+            .small()
+            .color(palette::TEXT_DIM),
+        );
+        let stats = self
+            .render_stats
+            .get(&screen.id)
+            .map_or_else(|| t("render-none").to_owned(), render_stats);
+        ui.label(RichText::new(stats).small().color(palette::TEXT_DIM));
         if changed {
             self.run(update);
         }
