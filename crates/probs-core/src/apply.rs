@@ -161,6 +161,7 @@ pub fn apply(
             scene,
             name,
             color,
+            clear_color,
             hotkey,
         } => {
             let id = resolve_scene(project, scene)?;
@@ -173,13 +174,51 @@ pub fn apply(
             if let Some(name) = name {
                 s.name = name;
             }
-            if let Some(color) = color {
+            if *clear_color {
+                s.color = None;
+            } else if let Some(color) = color {
                 s.color = Some(*color);
             }
             if let Some(hotkey) = hotkey {
                 s.hotkey = (!hotkey.is_empty()).then(|| hotkey.clone());
             }
             Reply::default()
+        }
+        Command::SceneDuplicate { scene, name } => {
+            let id = resolve_scene(project, scene)?;
+            let index = project
+                .scenes
+                .iter()
+                .position(|s| s.id == id)
+                .ok_or_else(|| CommandError::not_found("scene", id))?;
+            let original = &project.scenes[index];
+            let name = match name {
+                Some(name) => non_empty(name)?,
+                None => copy_name(project, &original.name),
+            };
+            let mut copy = SceneDef::new(name);
+            copy.color = original.color;
+            let new_id = copy.id;
+            for screen in &mut project.screens {
+                let instance = screen
+                    .instances
+                    .get(&id)
+                    .map(|i| SceneInstance {
+                        excluded: i.excluded,
+                        items: i
+                            .items
+                            .iter()
+                            .map(|item| SceneItem {
+                                id: ItemId::new(),
+                                ..item.clone()
+                            })
+                            .collect(),
+                    })
+                    .unwrap_or_default();
+                screen.instances.insert(new_id, instance);
+            }
+            project.scenes.insert(index + 1, copy);
+            Reply::created(new_id)
         }
         Command::SceneDelete { scene } => {
             let id = resolve_scene(project, scene)?;
@@ -841,6 +880,24 @@ fn check_size(size: Size) -> Result<(), CommandError> {
 }
 
 /// Moves the element matching `is` to `index` (clamped to the end).
+/// "<name> copy", or "<name> copy 2", 3, … when that name is taken.
+fn copy_name(project: &Project, name: &str) -> String {
+    let taken = |candidate: &str| {
+        project
+            .scenes
+            .iter()
+            .any(|s| s.name.eq_ignore_ascii_case(candidate))
+    };
+    let first = format!("{name} copy");
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| format!("{name} copy {n}"))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or(first)
+}
+
 fn move_to<T>(list: &mut Vec<T>, is: impl Fn(&T) -> bool, index: usize) {
     if let Some(from) = list.iter().position(is) {
         let element = list.remove(from);
@@ -1068,6 +1125,55 @@ mod tests {
         assert_eq!(side_items.len(), 2);
         assert_eq!(side_items[0].transform.width, 1920.0);
         assert_ne!(side_items[0].id, wall_items[0].id, "copies get new ids");
+    }
+
+    #[test]
+    fn scene_colour_can_be_cleared() {
+        let mut f = Fixture::new();
+        f.ok(r##"{"type":"scene.create","name":"Welcome","color":"#c82828"}"##);
+        assert!(f.project.scenes[0].color.is_some());
+        f.ok(r#"{"type":"scene.update","scene":"Welcome","name":"Hello"}"#);
+        assert!(f.project.scenes[0].color.is_some(), "left out = unchanged");
+        f.ok(r#"{"type":"scene.update","scene":"Hello","clear_color":true}"#);
+        assert_eq!(f.project.scenes[0].color, None);
+    }
+
+    #[test]
+    fn duplicate_copies_every_screens_layers() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"screen.create","name":"Side"}"#);
+        f.ok(r##"{"type":"scene.create","name":"Intro","color":"#010203"}"##);
+        f.ok(r#"{"type":"scene.create","name":"Sermon"}"#);
+        f.ok(r#"{"type":"scene.update","scene":"Intro","hotkey":"F1"}"#);
+        f.ok(r#"{"type":"source.create","name":"Logo","kind":{"type":"color"}}"#);
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Intro","source":"Logo"}"#);
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Intro","source":"Logo"}"#);
+        f.ok(r#"{"type":"scene.set_excluded","screen":"Side","scene":"Intro","excluded":true}"#);
+        let intro = f.project.scenes[0].id;
+
+        let copy: SceneId = f
+            .ok(r#"{"type":"scene.duplicate","scene":"Intro"}"#)
+            .and_then(|id| id.parse().ok())
+            .expect("created");
+        let names: Vec<&str> = f.project.scenes.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Intro", "Intro copy", "Sermon"], "right below");
+        let scene = &f.project.scenes[1];
+        assert_eq!(scene.color, f.project.scenes[0].color);
+        assert_eq!(scene.hotkey, None, "hotkeys stay unique");
+
+        let [wall, side] = [0, 1].map(|i| &f.project.screens[i]);
+        let (old, new) = (&wall.instances[&intro].items, &wall.instances[&copy].items);
+        assert_eq!(new.len(), 2);
+        for (a, b) in old.iter().zip(new) {
+            assert_ne!(a.id, b.id, "new placements");
+            assert_eq!(a.source, b.source, "same elements");
+            assert_eq!(a.transform, b.transform);
+        }
+        assert!(side.instances[&copy].excluded);
+
+        f.ok(r#"{"type":"scene.duplicate","scene":"Intro"}"#);
+        assert_eq!(f.project.scenes[1].name, "Intro copy 2");
     }
 
     #[test]

@@ -48,6 +48,8 @@ mod text_style;
 mod timers;
 
 const MIN_COLUMN: f32 = 240.0;
+/// The width of an element tile in the Elements tab, inside its margin.
+const ELEMENT_TILE_WIDTH: f32 = 150.0;
 const MAX_COLUMN: f32 = 640.0;
 
 /// Tabs of the bottom dock.
@@ -79,7 +81,10 @@ impl Tab {
 #[serde(default)]
 pub(crate) struct WorkspacePrefs {
     pub(crate) last_project: Option<PathBuf>,
+    /// The width of new screen columns.
     pub(crate) column_width: f32,
+    /// Each screen column's own width (FB-03).
+    pub(crate) column_widths: HashMap<ScreenId, f32>,
     pub(crate) dock: DockState<Tab>,
     /// The Bible translation used last (its abbreviation).
     pub(crate) bible_translation: Option<String>,
@@ -90,6 +95,7 @@ impl Default for WorkspacePrefs {
         Self {
             last_project: None,
             column_width: 320.0,
+            column_widths: HashMap::new(),
             bible_translation: None,
             dock: DockState::new(vec![
                 Tab::Elements,
@@ -168,6 +174,8 @@ pub(crate) struct Workspace {
     pub(crate) prefs: WorkspacePrefs,
     selected_item: Option<ItemId>,
     selected_source: Option<SourceId>,
+    /// The inspector was asked for with nothing selected (toolbar, ⌥⌘I).
+    inspector_open: bool,
     /// The scene whose layers each column shows.
     editing: HashMap<ScreenId, SceneId>,
     rename: Option<Rename>,
@@ -220,6 +228,7 @@ impl Workspace {
             prefs,
             selected_item: None,
             selected_source: None,
+            inspector_open: false,
             editing: HashMap::new(),
             rename: None,
             screen_settings: None,
@@ -278,6 +287,12 @@ impl Workspace {
         self.selected_source = Some(source);
     }
 
+    /// Clears the selection (hiding the inspector), for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn clear_selection_for_test(&mut self) {
+        self.close_inspector();
+    }
+
     /// Opens the canvas editor with safe areas and a selected layer, for the
     /// UI snapshot test.
     #[cfg(test)]
@@ -322,16 +337,18 @@ impl Workspace {
         let snap = self.engine.snapshot();
         self.shortcuts(ui.ctx(), &snap);
         self.toolbar(ui, &snap);
-        egui::Panel::right("inspector")
-            .resizable(true)
-            .default_size(300.0)
-            .min_size(240.0)
-            .frame(
-                egui::Frame::NONE
-                    .fill(palette::BG_PANEL)
-                    .inner_margin(egui::Margin::same(10)),
-            )
-            .show(ui, |ui| self.inspector(ui, &snap));
+        if self.inspector_visible(&snap) {
+            egui::Panel::right("inspector")
+                .resizable(true)
+                .default_size(300.0)
+                .min_size(240.0)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(palette::BG_PANEL)
+                        .inner_margin(egui::Margin::same(10)),
+                )
+                .show(ui, |ui| self.inspector(ui, &snap));
+        }
         egui::Panel::bottom("dock")
             .resizable(true)
             .default_size(230.0)
@@ -354,10 +371,53 @@ impl Workspace {
         self.dialogs(ui.ctx(), &snap);
     }
 
+    /// The inspector shows while something is selected, or when asked for
+    /// (FB-05: hidden otherwise, so the columns get the room).
+    fn inspector_visible(&self, snap: &Snapshot) -> bool {
+        let project = &snap.project;
+        self.inspector_open
+            || self
+                .selected_item
+                .is_some_and(|id| project.item(id).is_some())
+            || self
+                .selected_source
+                .is_some_and(|id| project.sources.contains_key(&id))
+    }
+
+    /// Shows or hides the inspector; hiding it also clears the selection.
+    fn toggle_inspector(&mut self, snap: &Snapshot) {
+        if self.inspector_visible(snap) {
+            self.close_inspector();
+        } else {
+            self.inspector_open = true;
+        }
+    }
+
+    /// Whether the inspector shows now, for the status bar's toggle.
+    pub(crate) fn inspector_shown(&self) -> bool {
+        self.inspector_visible(&self.engine.snapshot())
+    }
+
+    /// The status bar's Inspector toggle.
+    pub(crate) fn toggle_inspector_now(&mut self) {
+        let snap = self.engine.snapshot();
+        self.toggle_inspector(&snap);
+    }
+
+    fn close_inspector(&mut self) {
+        self.inspector_open = false;
+        self.selected_item = None;
+        self.selected_source = None;
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         use egui::{Key, KeyboardShortcut, Modifiers};
         if ctx.egui_wants_keyboard_input() {
             return;
+        }
+        let inspector = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::I);
+        if ctx.input_mut(|i| i.consume_shortcut(&inspector)) {
+            self.toggle_inspector(snap);
         }
         let redo = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
         let undo = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -498,13 +558,13 @@ impl Workspace {
     // ── Screen columns ─────────────────────────────────────────────────
 
     fn columns(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let width = self.prefs.column_width.clamp(MIN_COLUMN, MAX_COLUMN);
         egui::ScrollArea::horizontal()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     let height = ui.available_height();
                     for screen in &snap.project.screens {
+                        let width = self.column_width(screen.id);
                         ui.push_id(screen.id, |ui| {
                             ui.allocate_ui_with_layout(
                                 vec2(width, height),
@@ -515,7 +575,7 @@ impl Workspace {
                                 },
                             );
                         });
-                        self.resize_handle(ui, height);
+                        self.resize_handle(ui, screen.id, height);
                     }
                     if ui
                         .add_sized(vec2(120.0, 32.0), egui::Button::new(t("add-screen")))
@@ -533,7 +593,18 @@ impl Workspace {
             });
     }
 
-    fn resize_handle(&mut self, ui: &mut egui::Ui, height: f32) {
+    /// A column's own width (FB-03); new columns start at the last width set.
+    fn column_width(&self, screen: ScreenId) -> f32 {
+        self.prefs
+            .column_widths
+            .get(&screen)
+            .copied()
+            .unwrap_or(self.prefs.column_width)
+            .clamp(MIN_COLUMN, MAX_COLUMN)
+    }
+
+    /// The handle right of a column: dragging it resizes that column only.
+    fn resize_handle(&mut self, ui: &mut egui::Ui, screen: ScreenId, height: f32) {
         let (rect, response) = ui.allocate_exact_size(vec2(8.0, height), Sense::drag());
         let color = if response.hovered() || response.dragged() {
             palette::ACCENT
@@ -543,8 +614,10 @@ impl Workspace {
         ui.painter()
             .vline(rect.center().x, rect.y_range(), Stroke::new(1.0, color));
         if response.dragged() {
-            self.prefs.column_width =
-                (self.prefs.column_width + response.drag_delta().x).clamp(MIN_COLUMN, MAX_COLUMN);
+            let width =
+                (self.column_width(screen) + response.drag_delta().x).clamp(MIN_COLUMN, MAX_COLUMN);
+            self.prefs.column_widths.insert(screen, width);
+            self.prefs.column_width = width;
         }
         response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     }
@@ -567,7 +640,6 @@ impl Workspace {
                     .show(ui, |ui| {
                         // Header: name, link, settings; then the output and canvas.
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&screen.name).font(fonts::semibold(14.0)));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui.small_button(t("screen-settings")).clicked() {
                                     self.screen_settings = Some(screen.id);
@@ -598,22 +670,35 @@ impl Workspace {
                                         }
                                     }));
                                 }
+                                // The name takes what is left, cut off if long.
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&screen.name).font(fonts::semibold(14.0)),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&screen.name);
+                                });
                             });
                         });
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {}×{} · {} fps · {}",
-                                self.output_summary(snap, screen.id),
-                                screen.canvas.width,
-                                screen.canvas.height,
-                                screen.fps.label(),
-                                match mode {
-                                    Mode::Studio => t("mode-studio"),
-                                    Mode::Direct => t("mode-direct"),
-                                }
-                            ))
-                            .small()
-                            .color(palette::TEXT_DIM),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "{} · {}×{} · {} fps · {}",
+                                    self.output_summary(snap, screen.id),
+                                    screen.canvas.width,
+                                    screen.canvas.height,
+                                    screen.fps.label(),
+                                    match mode {
+                                        Mode::Studio => t("mode-studio"),
+                                        Mode::Direct => t("mode-direct"),
+                                    }
+                                ))
+                                .small()
+                                .color(palette::TEXT_DIM),
+                            )
+                            .truncate(),
                         );
                         ui.add_space(6.0);
 
@@ -757,9 +842,30 @@ impl Workspace {
                             if let Some(color) = scene.color {
                                 ui.painter().rect_filled(dot, 2.0, to_color32(color));
                             }
-                            ui.selectable_label(editing == Some(scene.id), text)
+                            // Long names are cut off, so the column keeps its width.
+                            ui.add(
+                                egui::Button::selectable(editing == Some(scene.id), text)
+                                    .truncate(),
+                            )
                         })
-                        .inner;
+                        .inner
+                        .interact(Sense::drag())
+                        .on_hover_text(&scene.name);
+                    // Drag a scene to reorder; every screen shares the order.
+                    response.dnd_set_drag_payload(SceneDrag(scene.id));
+                    if let Some(below) = drop_target::<SceneDrag>(ui, &response)
+                        && let Some(dragged) = response.dnd_release_payload::<SceneDrag>()
+                        && let Some(from) =
+                            snap.project.scenes.iter().position(|s| s.id == dragged.0)
+                    {
+                        let index = drop_index(from, index, below);
+                        if index != from {
+                            self.run(Command::SceneMove {
+                                scene: Ref::from(dragged.0),
+                                index,
+                            });
+                        }
+                    }
                     if response.clicked() {
                         self.editing.insert(screen.id, scene.id);
                         if !excluded {
@@ -785,7 +891,32 @@ impl Workspace {
                                 text: scene.name.clone(),
                             });
                         }
+                        if ui.button(t("duplicate-scene")).clicked()
+                            && let Some(reply) = self.run(Command::SceneDuplicate {
+                                scene: Ref::from(scene.id),
+                                name: None,
+                            })
+                            && let Some(id) = reply.created.and_then(|id| id.parse().ok())
+                        {
+                            self.editing.insert(screen.id, id);
+                        }
                         ui.menu_button(t("colour"), |ui| {
+                            if ui
+                                .add_enabled(
+                                    scene.color.is_some(),
+                                    egui::Button::new(t("colour-none")),
+                                )
+                                .clicked()
+                            {
+                                self.run(Command::SceneUpdate {
+                                    scene: Ref::from(scene.id),
+                                    name: None,
+                                    color: None,
+                                    clear_color: true,
+                                    hotkey: None,
+                                });
+                                ui.close();
+                            }
                             for color in SCENE_COLOURS {
                                 let (rect, r) =
                                     ui.allocate_exact_size(vec2(60.0, 16.0), Sense::click());
@@ -795,6 +926,7 @@ impl Workspace {
                                         scene: Ref::from(scene.id),
                                         name: None,
                                         color: Some(color),
+                                        clear_color: false,
                                         hotkey: None,
                                     });
                                     ui.close();
@@ -872,7 +1004,7 @@ impl Workspace {
             }
             // Top of the stack first.
             for (index, item) in items.iter().enumerate().rev() {
-                self.layer_row(ui, project, screen, scene, item, index, items.len());
+                self.layer_row(ui, project, screen, scene, item, index, items);
             }
         });
         if let Some(source) = dropped
@@ -896,8 +1028,9 @@ impl Workspace {
         scene: SceneId,
         item: &SceneItem,
         index: usize,
-        count: usize,
+        items: &[SceneItem],
     ) {
+        let count = items.len();
         let name = item_name(project, item);
         ui.horizontal(|ui| {
             let mut visible = item.visible;
@@ -912,17 +1045,35 @@ impl Workspace {
                     }
                 }));
             }
-            let mut text = RichText::new(name);
+            if item.locked {
+                ui.label(RichText::new(t("locked")).small().color(palette::WARN));
+            }
+            let mut text = RichText::new(&name);
             if !item.visible {
                 text = text.color(palette::TEXT_DIM);
             }
-            let response = ui.selectable_label(self.selected_item == Some(item.id), text);
+            let response = ui
+                .add(egui::Button::selectable(self.selected_item == Some(item.id), text).truncate())
+                .interact(Sense::drag())
+                .on_hover_text(&name);
+            // Drag a layer to restack it on this screen; the list shows the
+            // top of the stack first, so "above a row" means "in front of it".
+            response.dnd_set_drag_payload(LayerDrag(item.id));
+            if let Some(below) = drop_target::<LayerDrag>(ui, &response)
+                && let Some(dragged) = response.dnd_release_payload::<LayerDrag>()
+                && let Some(from) = items.iter().position(|i| i.id == dragged.0)
+            {
+                let index = drop_index(from, index, !below);
+                if index != from {
+                    self.run(Command::ItemMove {
+                        item: dragged.0,
+                        index,
+                    });
+                }
+            }
             if response.clicked() {
                 self.selected_item = Some(item.id);
                 self.selected_source = None;
-            }
-            if item.locked {
-                ui.label(RichText::new(t("locked")).small().color(palette::WARN));
             }
             response.context_menu(|ui| {
                 if ui
@@ -975,7 +1126,18 @@ impl Workspace {
     // ── Inspector ──────────────────────────────────────────────────────
 
     fn inspector(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        ui.label(RichText::new(t("inspector")).font(fonts::semibold(15.0)));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("inspector")).font(fonts::semibold(15.0)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new("×").frame(false))
+                    .on_hover_text(t("inspector-close"))
+                    .clicked()
+                {
+                    self.close_inspector();
+                }
+            });
+        });
         ui.add_space(6.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             let project = &snap.project;
@@ -1829,6 +1991,12 @@ impl Workspace {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for source in snap.project.sources.values() {
+                    // A tile that doesn't fit starts the next row; egui would
+                    // otherwise squeeze it into what is left of this one.
+                    let tile = ELEMENT_TILE_WIDTH + 22.0;
+                    if ui.available_size_before_wrap().x < tile && ui.min_rect().width() > 0.0 {
+                        ui.end_row();
+                    }
                     let id = egui::Id::unique(("element", source.id));
                     let selected = self.selected_source == Some(source.id);
                     let response = ui
@@ -1843,8 +2011,12 @@ impl Workspace {
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(egui::Margin::symmetric(10, 6))
                                 .show(ui, |ui| {
+                                    // A fixed size: in a wrapping row a tile
+                                    // would get only what is left of the row
+                                    // and wrap its name one letter per line.
+                                    ui.set_width(ELEMENT_TILE_WIDTH);
                                     ui.vertical(|ui| {
-                                        ui.label(&source.name);
+                                        ui.add(egui::Label::new(&source.name).truncate());
                                         let warning = match &source.kind {
                                             SourceKind::Image { path } => self
                                                 .media_status
@@ -1871,20 +2043,20 @@ impl Workspace {
                                             }
                                             _ => None,
                                         };
-                                        match warning {
-                                            Some(warning) => ui.label(
-                                                RichText::new(warning).small().color(palette::WARN),
-                                            ),
-                                            None => ui.label(
-                                                RichText::new(source.kind.label())
-                                                    .small()
-                                                    .color(palette::TEXT_DIM),
-                                            ),
+                                        let detail = match warning {
+                                            Some(warning) => {
+                                                RichText::new(warning).small().color(palette::WARN)
+                                            }
+                                            None => RichText::new(source.kind.label())
+                                                .small()
+                                                .color(palette::TEXT_DIM),
                                         };
+                                        ui.add(egui::Label::new(detail).truncate());
                                     });
                                 });
                         })
-                        .response;
+                        .response
+                        .on_hover_text(&source.name);
                     if response.clicked() {
                         self.selected_source = Some(source.id);
                         self.selected_item = None;
@@ -1955,6 +2127,7 @@ impl Workspace {
                             scene: Ref::from(id),
                             name,
                             color: None,
+                            clear_color: false,
                             hotkey: None,
                         },
                         RenameTarget::Source(id) => Command::SourceUpdate {
@@ -2286,6 +2459,41 @@ impl TabViewer for DockViewer<'_> {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────
+
+/// A scene being dragged in a scene list (FB-07).
+#[derive(Clone, Copy)]
+struct SceneDrag(SceneId);
+
+/// A layer being dragged in a layer list (FB-07).
+#[derive(Clone, Copy)]
+struct LayerDrag(ItemId);
+
+/// While a `P` is dragged over `row`, draws where it would land and returns
+/// whether the pointer is in the row's lower half. The line goes below the
+/// row then, or above it.
+fn drop_target<P: std::any::Any + Send + Sync>(
+    ui: &egui::Ui,
+    row: &egui::Response,
+) -> Option<bool> {
+    row.dnd_hover_payload::<P>()?;
+    let pointer = ui.ctx().pointer_interact_pos()?;
+    let below = pointer.y > row.rect.center().y;
+    let y = if below {
+        row.rect.bottom() + 1.0
+    } else {
+        row.rect.top() - 1.0
+    };
+    ui.painter()
+        .hline(row.rect.x_range(), y, Stroke::new(2.0, palette::ACCENT));
+    Some(below)
+}
+
+/// The index a dragged entry moves to: dropped on row `target`, before it or
+/// `after` it. `from` is where it is now; the move takes it out first.
+fn drop_index(from: usize, target: usize, after: bool) -> usize {
+    let to = if after { target + 1 } else { target };
+    if from < to { to - 1 } else { to }
+}
 
 const SCENE_COLOURS: [Rgba; 6] = [
     Rgba::rgb(0xc6, 0x2a, 0x2f),
@@ -2825,5 +3033,21 @@ fn monitor(
         response.on_hover_text(t("edit-canvas-hint"))
     } else {
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drop_index;
+
+    #[test]
+    fn dropped_rows_land_where_the_line_shows() {
+        // Rows 0..4; drag row 1.
+        assert_eq!(drop_index(1, 3, false), 2, "above row 3");
+        assert_eq!(drop_index(1, 3, true), 3, "below row 3");
+        assert_eq!(drop_index(1, 0, false), 0, "above the first row");
+        assert_eq!(drop_index(1, 1, true), 1, "onto itself: no move");
+        assert_eq!(drop_index(3, 0, true), 1, "upwards, below row 0");
+        assert_eq!(drop_index(3, 4, true), 4, "below the last row");
     }
 }

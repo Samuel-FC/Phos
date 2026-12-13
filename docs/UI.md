@@ -103,6 +103,14 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Elements:** New Element has Bible verse and Bible reference. The reference has a Text style group "Reference": Book name (Full "Johannes 3:16" / Short "Joh 3:16") and Show the translation, per placement.
 - **About → Licences** lists the bundled Bible texts with their sources and rights.
 
+## Implemented (feedback batch A)
+- **Canvas editor:** Done and Esc no longer crash (FB-01).
+- **Elements tab:** every tile has the same size and wraps to the next row; long names end in "…" with the full name on hover (FB-02).
+- **Screen columns:** each column keeps its own width (drag the handle on its right; saved per screen in `workspace.json`). Screen, scene and layer names are cut off at the column width, with the full name on hover (FB-03).
+- **Scenes:** right-click → **Duplicate** ("<name> copy" below it, with every screen's layers) and Colour → **None** (FB-04, FB-06). **Drag a scene** up or down in any column; a blue line shows where it lands, and every column follows (FB-07).
+- **Layers:** **drag a layer** to restack it on that screen; the top of the list is the front (FB-07). This also works in the canvas editor's layer list.
+- **Inspector:** hidden when nothing is selected; × closes it and clears the selection; selecting a layer or element brings it back. **Inspector** in the status bar and **⌥⌘I** show or hide it (FB-05).
+
 ## Mockups
 The interactive design canvas is a private Claude artifact: https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (slug `773b8a8f-55a1-4dd7-b9c1-184c6ee15214`). Its sources are copied to `mockups/canvas/`, and the design language is in `mockups/README.md`. It has these boards:
 1. **Main** (interactive): toolbar, four screen columns (LED wall, Side screen, Stage, Livestream) with Live/Preview monitors, scene list and layer stack. It also has the Studio/Direct toggle with per-screen override, Transition All, an excluded scene, an inspector with inherited/overridden properties, and the lyrics dock driving the Current/Next components.
@@ -115,5 +123,5 @@ The interactive design canvas is a private Claude artifact: https://claude.ai/ar
 All texts in the mockups are public domain (e.g. *Amazing Grace*, SV/KJV/WEB).
 
 ## Feedback log
-Record Samuel's mockup feedback here, with dates, and the changes it leads to.
-- *(none yet)*
+Record Samuel's mockup feedback here, with dates, and the changes it leads to. Feedback on the app itself arrives on Trello (list "Bugs, Changes and Wishes"; PLAN.md "Feedback").
+- **2026-12-13, first app test (FB-01–FB-10):** crash on Done in the canvas editor, squished element tiles, linked column widths and long names shifting the layout, no way to clear a scene colour, the inspector takes room when nothing is selected, no Duplicate, no drag-and-drop reordering, plus wishes: scene sections, a + per scene with built-in fixed items and copy/paste, and slides as stacks of components. Batch A is built (see "Implemented (feedback batch A)").

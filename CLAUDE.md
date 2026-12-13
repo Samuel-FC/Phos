@@ -5,7 +5,7 @@ ProBS is a native **macOS 26+ app written entirely in Rust** that combines OBS (
 ## Start of every session
 1. Read **`docs/PROGRESS.md`**: current status, next steps and the session log.
 2. Read the doc that matches your task (doc map below). `docs/REQUIREMENTS.md` is the source of truth for scope.
-3. Check the Trello board (ids in `docs/TRACKING.md`), and move the card you work on.
+3. Check the Trello board (ids in `docs/TRACKING.md`), and move the card you work on. Read the **Bugs, Changes and Wishes** list, which is Samuel's inbox: classify and plan new cards as `docs/TRACKING.md` "Feedback inbox" describes, and keep the list.
 4. Before you stop, or when context runs low, **update `docs/PROGRESS.md`** (status, next steps, session log) and commit it.
 
 ## Doc map
