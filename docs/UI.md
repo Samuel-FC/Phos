@@ -119,6 +119,12 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Copy and paste (FB-09):** **⌘C** copies the selected layer; **⌘V** pastes it as the same element (same position, scaled to the canvas, size and style) into the scene of the column worked in last, or of the canvas editor; **⇧⌘V** pastes an independent copy ("<name> copy"). Both are undoable, and also in the layer's right-click menu and the + menu. There is no Edit menu on purpose (it would take ⌘C/⌘V from text fields).
 - **Elements tab (FB-09):** chips All · Text · Image · Video · Audio · Slideshow · Colour · Timer, and a search field.
 
+## Implemented (M6: API and control)
+- **Settings → Remote control:** the port (Apply restarts the API), **Require token** (off by default) with the token, Copy and New Token, a link to the API docs, and the **web remote's address** on this Mac's network with Copy and Open (with the token on, both carry it, so the link connects at once).
+- **API docs** at `http://<Mac>:7070/api/docs`: every route and command, with Send/Run buttons.
+- **Web remote** at `http://<Mac>:7070/remote/` (or just `http://<Mac>:7070`), as in the mockup's Remote board: scenes (tap to cue; red LIVE, green PREVIEW), Transition All, lyrics Prev/Next/Clear and the selected song's slides to tap, Bible Prev/Next/Clear, timers Start/Stop/Reset, saved stage messages and a typed one. One column on a phone; two on an iPad (scenes, timers and messages left; lyrics and Bible right). It asks for the token when one is required, shows refusals at the bottom, and reconnects by itself (at once when a phone wakes).
+- **Companion module:** import `companion-probs-<version>.tgz` from the release on Companion's Modules page, add a ProBS connection, and drag the presets onto a page (`integrations/companion-module-probs/companion/HELP.md`).
+
 ## Mockups
 The interactive design canvas is a private Claude artifact: https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (slug `773b8a8f-55a1-4dd7-b9c1-184c6ee15214`). Its sources are copied to `mockups/canvas/`, and the design language is in `mockups/README.md`. It has these boards:
 1. **Main** (interactive): toolbar, four screen columns (LED wall, Side screen, Stage, Livestream) with Live/Preview monitors, scene list and layer stack. It also has the Studio/Direct toggle with per-screen override, Transition All, an excluded scene, an inspector with inherited/overridden properties, and the lyrics dock driving the Current/Next components.

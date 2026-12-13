@@ -134,7 +134,7 @@ Each task below is one Trello card. Card names are prefixed with the ID, e.g. `M
 | M6-01 | Full REST coverage and OpenAPI docs | API & Control | Every Command is reachable. Docs at `/api/docs`. |
 | M6-02 | WebSocket events, auth token and mDNS | API & Control | Bearer token, `_probs._tcp` advertising, command acks. |
 | M6-03 | Screen thumbnail endpoint | API & Control | JPEG at a requested width, rate-limited. |
-| M6-04 | Bitfocus Companion module | API & Control | Actions, feedbacks (scene live = red), variables (current lyric, timers) and presets. Published to Companion. |
+| M6-04 | Bitfocus Companion module | API & Control | Actions, feedbacks (scene live = red), variables (current lyric, timers) and presets. Each release attaches the module package to import; submitting it to Bitfocus waits for Samuel's OK (2026-12-13). |
 | M6-05 | Web remote (Leptos) | API & Control | Phone and iPad layout for scenes, Transition All, lyrics next/prev/clear, timers and messages. |
 
 ### M7 · Pro I/O
@@ -175,6 +175,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-09 | Scene items: + per scene, built-in fixed items, copy/paste, library filters | Components | B | See the Trello card for the decisions. |
 | FB-11 | Snap to the safe-area borders | UI/UX | B | With Safe areas and Snap on, layers snap to the action-safe and title-safe borders too. |
 | FB-10 | Slideshow redesign: slides as stacks of components | Inputs & Media | C (after M6) | Design questions first (on the card), then build. |
+| FB-12 | UI simplifications | UI/UX | (Samuel decides) | Screen info and stats into the screen's Settings; link and gear icons; an on/off dot before the screen name; To Black/To Logo and Engage Outputs out of the toolbar; Studio/Direct into a new Settings → View tab. Plan on the card. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
