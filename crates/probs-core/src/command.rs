@@ -99,8 +99,21 @@ pub enum Command {
         name: Option<String>,
         #[serde(default)]
         color: Option<Rgba>,
+        /// Removes the colour (`{"clear_color": true}`); wins over `color`.
+        #[serde(default)]
+        clear_color: bool,
         #[serde(default)]
         hotkey: Option<String>,
+    },
+    /// Copies a scene to "<name> copy" right below it. On every screen the
+    /// copy gets that screen's layers (same elements, new placements) and
+    /// whether the screen excludes the scene; the hotkey is not copied.
+    #[serde(rename = "scene.duplicate")]
+    SceneDuplicate {
+        scene: Ref,
+        /// The copy's name; defaults to "<name> copy".
+        #[serde(default)]
+        name: Option<String>,
     },
     #[serde(rename = "scene.delete")]
     SceneDelete { scene: Ref },

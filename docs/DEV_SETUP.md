@@ -102,6 +102,13 @@ cd /tmp/probs-ui && for f in *.bmp; do sips -s format png "$f" --out "${f%.bmp}.
 ```
 This is how a Claude session checks the UI: a terminal cannot take screenshots without the Screen Recording permission. The native menu bar and window frame are not in these images; check those in the running app.
 
+### Checking the app from a Linux cloud session (no Mac attached)
+`probs-app` only builds on macOS. A cloud Claude session can still type-check it, run clippy and render the UI snapshots on a software Vulkan driver, with a throwaway copy that is never committed:
+1. `apt-get install -y libgtk-3-dev libxdo-dev mesa-vulkan-drivers libvulkan1`.
+2. Copy the repo without `target/` and `.git/` to a scratch folder. In the copy: add `features = ["gtk3"]` to `rfd` in the root `Cargo.toml`; add stub `audio`, `displays`, `image` (returns a solid picture) and `video` modules under `#[cfg(not(target_os = "macos"))]` to `probs-platform-macos`, plus a non-macOS dependency on `probs-media` and `raw-window-handle`; and replace `MonitorHandleExtMacOS::native_id` in `outputs.rs` with a stub.
+3. In the copy, run `CARGO_TARGET_DIR=<repo>/target cargo test -p probs-app` (with `PROBS_UI_SNAPSHOT_DIR` for images) and `cargo clippy -p probs-app --all-targets -- -D warnings`.
+CI's macOS job remains the real check.
+
 ### Running a second copy next to an installed ProBS
 An installed ProBS holds the API port 7070, and both would share `~/Library/Application Support/ProBS`. A dev copy can use its own port and a throwaway home folder (settings, recovery, `outputs.json` and logs all go there):
 ```bash

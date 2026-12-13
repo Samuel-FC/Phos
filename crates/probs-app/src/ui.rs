@@ -65,13 +65,21 @@ pub(crate) fn show(
         .workspace
         .as_mut()
         .and_then(|w| w.current_notice().map(str::to_owned));
-    status_bar(
+    let inspector = state
+        .workspace
+        .as_ref()
+        .map(crate::workspace::Workspace::inspector_shown);
+    let toggle_inspector = status_bar(
         ui,
         info,
         updates,
         notice.as_deref(),
         state.api_status.as_deref(),
+        inspector,
     );
+    if toggle_inspector && let Some(workspace) = &mut state.workspace {
+        workspace.toggle_inspector_now();
+    }
     match &mut state.workspace {
         Some(workspace) => workspace.show(ui),
         None => placeholder(ui, info),
@@ -130,7 +138,9 @@ fn status_bar(
     updates: &mut UpdateController,
     notice: Option<&str>,
     api: Option<&str>,
-) {
+    inspector: Option<bool>,
+) -> bool {
+    let mut toggle_inspector = false;
     egui::Panel::bottom("status-bar")
         .resizable(false)
         .frame(
@@ -157,6 +167,17 @@ fn status_bar(
                             .font(fonts::mono(11.0)),
                     );
                     ui.label(RichText::new(&info.gpu).color(palette::TEXT_DIM).small());
+                    // Show or hide the inspector (FB-05); also ⌥⌘I.
+                    if let Some(shown) = inspector {
+                        let toggle = egui::Button::selectable(
+                            shown,
+                            RichText::new(t("inspector-toggle")).small(),
+                        );
+                        toggle_inspector = ui
+                            .add(toggle)
+                            .on_hover_text(t("inspector-toggle-hint"))
+                            .clicked();
+                    }
                     if let Some(api) = api {
                         ui.label(RichText::new(api).color(palette::TEXT_DIM).small());
                     }
@@ -177,6 +198,7 @@ fn status_bar(
                 });
             });
         });
+    toggle_inspector
 }
 
 /// A small filled circle. Drawn rather than typed: the UI font has no "●".
