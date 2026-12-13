@@ -56,6 +56,7 @@ fn from_json(text: &str, path: &Path) -> Result<Project, PersistError> {
     migrate(&mut value, found);
     let mut project: Project = serde_json::from_value(value).map_err(format)?;
     project.schema_version = SCHEMA_VERSION;
+    project.tidy();
     Ok(project)
 }
 

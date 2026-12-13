@@ -187,11 +187,12 @@ impl Engine {
     }
 
     fn start_with(
-        project: Project,
+        mut project: Project,
         path: Option<PathBuf>,
         edited: bool,
         config: EngineConfig,
     ) -> Self {
+        project.tidy();
         let (tx, rx) = crossbeam_channel::unbounded();
         let outputs = config
             .outputs_file
