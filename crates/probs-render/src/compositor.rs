@@ -480,6 +480,19 @@ impl Compositor {
         }
     }
 
+    /// Forgets a texture that another thread may still draw, such as a
+    /// render target the UI shows as a monitor or in the canvas editor.
+    /// Unlike [`Self::remove`] it does not destroy the texture: wgpu frees
+    /// it once the last bind group and submission using it are gone. The
+    /// UI can submit a frame that samples it after the render thread has
+    /// moved on, and a destroyed texture in a submission is a validation
+    /// error, which panics (the crash when closing the canvas editor).
+    pub fn release(&mut self, id: TexId) {
+        if id != self.white {
+            self.textures.remove(&id);
+        }
+    }
+
     pub fn size(&self, id: TexId) -> Option<[u32; 2]> {
         self.textures
             .get(&id)

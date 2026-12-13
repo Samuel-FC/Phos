@@ -12,8 +12,10 @@
   3. **In Progress**
   4. **Testing**: merged to `test` and in an rc build.
   5. **Done**: released, or verified on `main`.
+  6. **Bugs, Changes and Wishes**: Samuel's inbox. He adds a card whenever he finds a bug or has an idea while using the app. **Keep this list, even when it is empty.**
 - **Category labels:** Foundation, Distribution & Updates, Core Model, Render Engine, Outputs, Inputs & Media, Audio, Components, Lyrics, Bible, API & Control, UI/UX, Docs.
 - **Milestone labels:** M0 to M8, plus Later.
+- **Feedback label** (light orange): cards that came from the Bugs, Changes and Wishes list.
 - **Card naming:** `<ID> · <title>`, with IDs as in `PLAN.md` (e.g. `M2-05 · Image source with ImageIO decode and live reload`).
 - **Card body:** goal, acceptance criteria and a link to the relevant doc section.
 
@@ -24,7 +26,15 @@
 - When it is released on `main`, or verified, move the card to **Done**.
 - When a milestone is finished, move the next milestone's cards from **Backlog** to **To Do**.
 
-## IDs (for API use by Claude)
+## Feedback inbox (Bugs, Changes and Wishes)
+At the start of every session, Claude reads this list. For each new card:
+1. Classify it as a bug, change, wish or redesign. Check whether it overlaps with a planned card (PLAN.md), and if so note that on both cards.
+2. Ask Samuel multiple-choice questions where the behaviour isn't clear, and record the answers in `REQUIREMENTS.md` "Later decisions".
+3. Give it the next `FB-xx` ID: rename it to `FB-xx · <title>`. Keep Samuel's text at the top of the description, and add the type, the batch or milestone it belongs to, the cause or plan, and the acceptance criteria. Add a row to PLAN.md "Feedback".
+4. Add the **Feedback** label and a category label, then move it to **To Do** (current batch) or **Backlog** (later), in the agreed order.
+5. Bugs that break a live service go first.
+
+
 For lists use the prefix `ari:cloud:trello::list/workspace/64f34bd9c99d62307e4314f1/`, and for labels `ari:cloud:trello::label/workspace/64f34bd9c99d62307e4314f1/`.
 
 | List | id |
@@ -34,6 +44,7 @@ For lists use the prefix `ari:cloud:trello::list/workspace/64f34bd9c99d62307e431
 | In Progress | `6b1c8919750e015f0af1ff5b` |
 | Testing | `6b1c891a209ec519dfefcae2` |
 | Done | `6b1c891ae1ff500cc6be8ab7` |
+| Bugs, Changes and Wishes | `6b1e565a0847f3ff057e772f` |
 
 | Label | Colour | id |
 |---|---|---|
@@ -60,6 +71,7 @@ For lists use the prefix `ari:cloud:trello::list/workspace/64f34bd9c99d62307e431
 | M7 Pro I/O | black | `6b1c8942afbbe87b8aaf6279` |
 | M8 Hardening & v1.0 | black | `6b1c8943feb028a3c9a87b68` |
 | Later (post-v1) | black | `6b1c894473b13c974cd518ee` |
+| Feedback | orange_light | `6b1eade8022167efbe8d1065` |
 
 Cards are named `<ID> · <title>`. To find one, search the board for its ID, e.g. `M2-05`.
 

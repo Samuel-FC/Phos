@@ -350,7 +350,7 @@ impl Loop {
                 let current = self.editor.as_ref().map(|e| (e.screen, e.scene));
                 if current != wanted {
                     if let Some((old, _)) = self.editor.take().and_then(|e| e.target) {
-                        self.renderer.compositor.remove(old);
+                        self.renderer.compositor.release(old);
                     }
                     *self
                         .editor_view
@@ -381,8 +381,8 @@ impl Loop {
         let mut changed = !gone.is_empty();
         for id in gone {
             if let Some(s) = self.screens.remove(&id) {
-                self.renderer.compositor.remove(s.program);
-                self.renderer.compositor.remove(s.preview);
+                self.renderer.compositor.release(s.program);
+                self.renderer.compositor.release(s.preview);
             }
         }
         for screen in &snap.project.screens {
@@ -391,8 +391,8 @@ impl Loop {
                 continue;
             }
             if let Some(old) = self.screens.remove(&screen.id) {
-                self.renderer.compositor.remove(old.program);
-                self.renderer.compositor.remove(old.preview);
+                self.renderer.compositor.release(old.program);
+                self.renderer.compositor.release(old.preview);
             }
             let program = self.renderer.compositor.render_target(size[0], size[1]);
             let preview = self.renderer.compositor.render_target(size[0], size[1]);
@@ -560,7 +560,7 @@ impl Loop {
             Some((target, current)) if current == size => target,
             old => {
                 if let Some((old, _)) = old {
-                    self.renderer.compositor.remove(old);
+                    self.renderer.compositor.release(old);
                 }
                 let target = self.renderer.compositor.render_target(size[0], size[1]);
                 editor.target = Some((target, size));
