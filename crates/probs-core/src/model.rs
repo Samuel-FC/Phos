@@ -12,7 +12,7 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SourceId, TimerId};
+use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SectionId, SourceId, TimerId};
 use crate::props::{PropValue, PropertyBag, Rgba, keys};
 
 /// The project file format version. Bump it with a migration in
@@ -25,7 +25,13 @@ pub struct Project {
     /// In column order.
     pub screens: Vec<Screen>,
     /// The global, ordered scene list. Every screen has an instance of each.
+    /// Kept grouped by section: scenes without one first, then each
+    /// section's scenes in section order ([`Project::order_scenes`]).
     pub scenes: Vec<SceneDef>,
+    /// Header rows of the scene list, in order, shared by every screen
+    /// (FB-08).
+    #[serde(default)]
+    pub sections: Vec<SceneSection>,
     /// Reusable elements, in library order.
     pub sources: IndexMap<SourceId, Source>,
     pub timers: IndexMap<TimerId, TimerDef>,
@@ -39,6 +45,7 @@ impl Default for Project {
             schema_version: SCHEMA_VERSION,
             screens: Vec::new(),
             scenes: Vec::new(),
+            sections: Vec::new(),
             sources: IndexMap::new(),
             timers: IndexMap::new(),
             messages: IndexMap::new(),
@@ -69,6 +76,90 @@ impl Project {
 
     pub fn scene(&self, id: SceneId) -> Option<&SceneDef> {
         self.scenes.iter().find(|s| s.id == id)
+    }
+
+    pub fn section(&self, id: SectionId) -> Option<&SceneSection> {
+        self.sections.iter().find(|s| s.id == id)
+    }
+
+    /// The scenes of a section in order (`None`: the scenes above the first
+    /// header).
+    pub fn scenes_in(&self, section: Option<SectionId>) -> impl Iterator<Item = &SceneDef> {
+        self.scenes.iter().filter(move |s| s.section == section)
+    }
+
+    /// Keeps the scene list grouped: scenes without a section first, then
+    /// each section's scenes in section order, each group in its own order.
+    /// A scene whose section is gone has none.
+    pub fn order_scenes(&mut self) {
+        let rank = |sections: &[SceneSection], id: SectionId| {
+            sections.iter().position(|s| s.id == id).map(|i| i + 1)
+        };
+        for scene in &mut self.scenes {
+            if let Some(id) = scene.section
+                && rank(&self.sections, id).is_none()
+            {
+                scene.section = None;
+            }
+        }
+        let sections = &self.sections;
+        self.scenes
+            .sort_by_key(|s| s.section.and_then(|id| rank(sections, id)).unwrap_or(0));
+    }
+
+    /// The built-in element of a kind such as Bible verse (FB-09), if it
+    /// exists yet.
+    pub fn builtin(&self, kind: &SourceKind) -> Option<SourceId> {
+        self.sources
+            .values()
+            .find(|s| s.kind.same_kind(kind))
+            .map(|s| s.id)
+    }
+
+    /// Repairs what older files or versions may hold: more than one of a
+    /// built-in element (merged into the first, each placement keeping its
+    /// look) and a scene list out of section order. Run on every project
+    /// that is loaded or started.
+    pub fn tidy(&mut self) {
+        self.merge_builtins();
+        self.order_scenes();
+    }
+
+    fn merge_builtins(&mut self) {
+        let mut kept: Vec<(SourceKind, SourceId)> = Vec::new();
+        let mut merges = Vec::new();
+        for source in self.sources.values().filter(|s| s.kind.is_builtin()) {
+            match kept.iter().find(|(kind, _)| kind.same_kind(&source.kind)) {
+                Some((_, keep)) => merges.push((source.id, *keep)),
+                None => kept.push((source.kind.clone(), source.id)),
+            }
+        }
+        for (duplicate, keep) in merges {
+            let Some(old) = self.sources.shift_remove(&duplicate) else {
+                continue;
+            };
+            let defaults = self
+                .sources
+                .get(&keep)
+                .map(|s| s.props.clone())
+                .unwrap_or_default();
+            let items = self
+                .screens
+                .iter_mut()
+                .flat_map(|s| s.instances.values_mut())
+                .flat_map(|i| i.items.iter_mut())
+                .filter(|i| i.source == duplicate);
+            for item in items {
+                item.source = keep;
+                // What the duplicate's own defaults gave this placement
+                // becomes an override, so it looks the same.
+                for (key, value) in &old.props.0 {
+                    if defaults.get(key) != Some(value) && !item.overrides.contains(key) {
+                        item.overrides.set(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
     }
 
     /// The item with `id`, and the screen and scene it is in.
@@ -318,6 +409,9 @@ pub struct SceneDef {
     /// A keyboard shortcut such as "F1"; handled by the app.
     #[serde(default)]
     pub hotkey: Option<String>,
+    /// The section it is in (`None`: above the first header).
+    #[serde(default)]
+    pub section: Option<SectionId>,
 }
 
 impl SceneDef {
@@ -327,6 +421,31 @@ impl SceneDef {
             name: name.into(),
             color: None,
             hotkey: None,
+            section: None,
+        }
+    }
+}
+
+/// A header row in the scene list (FB-08). The scenes below it, up to the
+/// next header, are in it. Shared by every screen, collapsed state included.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SceneSection {
+    pub id: SectionId,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<Rgba>,
+    /// Its scenes are hidden in every column.
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+impl SceneSection {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            id: SectionId::new(),
+            name: name.into(),
+            color: None,
+            collapsed: false,
         }
     }
 }
@@ -530,6 +649,27 @@ fn default_true() -> bool {
 }
 
 impl SourceKind {
+    /// Built-in elements exist once per project (FB-09): each shows one
+    /// thing (the lyrics, the verse, the clock, the stage message), so more
+    /// than one would only differ in style, which is set per placement.
+    /// They are placed with + in a scene, not kept in the library.
+    pub fn is_builtin(&self) -> bool {
+        matches!(
+            self,
+            Self::Clock
+                | Self::StageMessage
+                | Self::LyricsCurrent
+                | Self::LyricsNext
+                | Self::BibleVerse
+                | Self::BibleReference
+        )
+    }
+
+    /// Whether both are the same kind, whatever their settings.
+    pub fn same_kind(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
     /// A short label for the element library.
     pub fn label(&self) -> &'static str {
         match self {

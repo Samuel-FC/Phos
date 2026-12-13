@@ -165,7 +165,7 @@ impl CanvasEditor {
         {
             let pointer = view.to_canvas(pos);
             let reach = (self.snapping && !modifiers.command).then_some(SNAP / scale);
-            let guides = Guides::new(canvas, items, drag.item);
+            let guides = Guides::new(canvas, items, drag.item, self.safe_areas);
             let (t, snapped) = match drag.handle {
                 Handle::Move => {
                     let delta = (pointer - drag.start).round();
@@ -484,18 +484,25 @@ fn normalise(degrees: f32) -> f32 {
     if d > 180.0 { d - 360.0 } else { d }
 }
 
-/// Lines a moving layer snaps to: the canvas edges and centre, and the
-/// edges and centres of the other visible layers.
+/// Lines a moving layer snaps to: the canvas edges and centre, the
+/// safe-area borders while they show (FB-11), and the edges and centres of
+/// the other visible layers.
 struct Guides {
     x: Vec<f32>,
     y: Vec<f32>,
 }
 
 impl Guides {
-    fn new(canvas: [u32; 2], items: &[SceneItem], moving: ItemId) -> Self {
+    fn new(canvas: [u32; 2], items: &[SceneItem], moving: ItemId, safe_areas: bool) -> Self {
         let (w, h) = (canvas[0] as f32, canvas[1] as f32);
         let mut x = vec![0.0, w / 2.0, w];
         let mut y = vec![0.0, h / 2.0, h];
+        if safe_areas {
+            for inset in SAFE_AREAS {
+                x.extend([w * inset, w * (1.0 - inset)]);
+                y.extend([h * inset, h * (1.0 - inset)]);
+            }
+        }
         for item in items.iter().filter(|i| i.visible && i.id != moving) {
             let b = bounds(&item.transform);
             x.extend([b.min.x, b.center().x, b.max.x]);
@@ -690,6 +697,33 @@ mod tests {
         // Snapping off (⌘): unchanged.
         let (t, g) = snap_move(rect(506.0, 1.0, 100.0, 100.0), &guides, None);
         assert_eq!((t.x, t.y, g), (506.0, 1.0, (None, None)));
+    }
+
+    #[test]
+    fn safe_area_borders_are_guides_while_shown() {
+        let item = layer(rect(0.0, 0.0, 10.0, 10.0));
+        let hidden = Guides::new([1920, 1080], &[], item.id, false);
+        assert_eq!(hidden.x, [0.0, 960.0, 1920.0]);
+        let shown = Guides::new([1920, 1080], &[], item.id, true);
+        // Action safe 3.5 % and title safe 5 % in from each edge.
+        for x in [67.2, 1852.8, 96.0, 1824.0] {
+            assert!(
+                shown.x.iter().any(|g| (g - x).abs() < 0.01),
+                "{x} in {:?}",
+                shown.x
+            );
+        }
+        for y in [37.8, 1042.2, 54.0, 1026.0] {
+            assert!(
+                shown.y.iter().any(|g| (g - y).abs() < 0.01),
+                "{y} in {:?}",
+                shown.y
+            );
+        }
+        // A title dragged 4 px past title safe lands on it.
+        let (t, g) = snap_move(rect(100.0, 50.0, 400.0, 100.0), &shown, Some(8.0));
+        assert_eq!((t.x, t.y), (96.0, 54.0));
+        assert_eq!(g, (Some(96.0), Some(54.0)));
     }
 
     #[test]

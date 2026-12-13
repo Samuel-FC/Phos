@@ -85,12 +85,18 @@ pub enum Command {
     ScreenMove { screen: Ref, index: usize },
 
     // ── Scenes ─────────────────────────────────────────────────────────
-    /// Adds a scene at the end of the list, on every screen.
+    /// Adds a scene on every screen: right below `after` (in its section),
+    /// at the end of `section`, or else at the end of the list (in the last
+    /// section).
     #[serde(rename = "scene.create")]
     SceneCreate {
         name: String,
         #[serde(default)]
         color: Option<Rgba>,
+        #[serde(default)]
+        after: Option<Ref>,
+        #[serde(default)]
+        section: Option<Ref>,
     },
     #[serde(rename = "scene.update")]
     SceneUpdate {
@@ -117,8 +123,51 @@ pub enum Command {
     },
     #[serde(rename = "scene.delete")]
     SceneDelete { scene: Ref },
+    /// Moves a scene to `index` within its section (0 = first). With
+    /// `section` it moves into that section; with `"no_section": true` to
+    /// the scenes above the first header.
     #[serde(rename = "scene.move")]
-    SceneMove { scene: Ref, index: usize },
+    SceneMove {
+        scene: Ref,
+        index: usize,
+        #[serde(default)]
+        section: Option<Ref>,
+        #[serde(default)]
+        no_section: bool,
+    },
+    // ── Scene sections (FB-08) ─────────────────────────────────────────
+    /// Adds a section header. With `scene`, the header goes right above that
+    /// scene: it and the scenes below it in its section move into the new
+    /// one. Without, an empty section at the end.
+    #[serde(rename = "section.create")]
+    SectionCreate {
+        name: String,
+        #[serde(default)]
+        color: Option<Rgba>,
+        #[serde(default)]
+        scene: Option<Ref>,
+    },
+    #[serde(rename = "section.update")]
+    SectionUpdate {
+        section: Ref,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        color: Option<Rgba>,
+        /// Removes the colour; wins over `color`.
+        #[serde(default)]
+        clear_color: bool,
+    },
+    /// Removes a header; its scenes join the section above it.
+    #[serde(rename = "section.delete")]
+    SectionDelete { section: Ref },
+    /// Moves a section, with its scenes, to `index` among the sections.
+    #[serde(rename = "section.move")]
+    SectionMove { section: Ref, index: usize },
+    /// Folds a section's scenes away (or opens them) in every column.
+    #[serde(rename = "section.set_collapsed")]
+    SectionSetCollapsed { section: Ref, collapsed: bool },
+
     /// Makes one screen ignore (or stop ignoring) a scene.
     #[serde(rename = "scene.set_excluded")]
     SceneSetExcluded {
@@ -352,6 +401,38 @@ pub enum Command {
         locked: Option<bool>,
         #[serde(default)]
         blend: Option<BlendMode>,
+    },
+    /// Makes a new element of `kind` and places it on top of a scene on a
+    /// screen (the + in a scene's layers). A built-in kind (Bible verse,
+    /// lyrics, clock, stage message) places the one built-in element
+    /// instead. Without `transform` it fills the canvas. Replies with the
+    /// new item's id.
+    #[serde(rename = "item.create")]
+    ItemCreate {
+        screen: Ref,
+        scene: Ref,
+        kind: SourceKind,
+        /// The element's name; defaults to the kind ("Text").
+        #[serde(default)]
+        name: Option<String>,
+        /// Extra properties on top of the kind's defaults.
+        #[serde(default)]
+        props: Option<PropertyBag>,
+        #[serde(default)]
+        transform: Option<Transform>,
+    },
+    /// Places a copy of a layer on top of a scene on a screen (paste): the
+    /// same element, with the layer's position and size (scaled to that
+    /// screen's canvas), opacity, blend and style. With `independent` it
+    /// shows a new copy of the element instead ("<name> copy"), except for
+    /// built-in elements. Replies with the new item's id.
+    #[serde(rename = "item.copy")]
+    ItemCopy {
+        item: ItemId,
+        screen: Ref,
+        scene: Ref,
+        #[serde(default)]
+        independent: bool,
     },
     /// Moves an item within its layer stack (0 = bottom).
     #[serde(rename = "item.move")]

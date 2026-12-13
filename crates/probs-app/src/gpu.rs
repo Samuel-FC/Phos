@@ -784,6 +784,13 @@ mod tests {
                 serde_json::json!({"type":"source.create","name":name,"kind":{"type":"text"}}),
             );
         }
+        // Sections (FB-08): one open with a colour, one collapsed holding
+        // the live scene's neighbour, so its header shows dots and a count.
+        commands.extend([
+            serde_json::json!({"type":"section.create","name":"Worship set","color":"#6fdc9f","scene":"Worship"}),
+            serde_json::json!({"type":"section.create","name":"After the service","scene":long}),
+            serde_json::json!({"type":"section.set_collapsed","section":"After the service","collapsed":true}),
+        ]);
         for command in commands {
             let command: probs_core::Command = serde_json::from_value(command).unwrap();
             h.execute(command, probs_core::Origin::Ui).unwrap();

@@ -56,6 +56,11 @@ id_type!(
     SceneId
 );
 id_type!(
+    /// A section of the scene list: a header row with a title and colour
+    /// (FB-08).
+    SectionId
+);
+id_type!(
     /// A reusable element (OBS "source"): image, video, text, lyrics, camera…
     SourceId
 );

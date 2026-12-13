@@ -91,7 +91,8 @@ docs/
 struct Project {
     schema_version: u32,
     screens: Vec<Screen>,                 // column order in UI
-    scenes: Vec<SceneDef>,                // global ordered list
+    scenes: Vec<SceneDef>,                // global ordered list, grouped by section
+    sections: Vec<SceneSection>,          // header rows of the scene list (FB-08)
     sources: IndexMap<SourceId, Source>,  // reusable elements (OBS "sources")
     timers: IndexMap<TimerId, TimerDef>,
     messages: IndexMap<MessageId, StageMessage>,
@@ -108,7 +109,8 @@ struct Screen {
     audio_route: AudioRoute,
 }
 
-struct SceneDef { id, name, color, hotkey: Option<..> }
+struct SceneDef { id, name, color, hotkey: Option<..>, section: Option<SectionId> }
+struct SceneSection { id, name, color: Option<Rgba>, collapsed: bool }   // shared by every screen
 struct SceneInstance { excluded: bool, items: Vec<SceneItem> }   // items bottom→top = z-order
 
 struct SceneItem {
@@ -126,6 +128,11 @@ enum SourceKind {
     Camera{device_uid}, DeckLinkIn{device, port}, NdiIn{name}, ScreenCapture{target},
 }
 ```
+
+**As built (feedback batch B): sections and built-in elements.**
+- *Sections (FB-08).* A section is a header row: every scene below it, up to the next header, is in it; scenes above the first header have none. The model stores membership (`SceneDef.section`) plus the section order, and `Project::order_scenes` keeps `scenes` grouped (no section first, then each section's scenes in section order), after every command and on load. Commands: `section.create {name, color?, scene?}` (with `scene`, the header goes right above it and takes it and the scenes below it in its section), `section.update`, `section.delete` (its scenes join the section above), `section.move` (with its scenes), `section.set_collapsed` (shared by every column, saved, undoable like any edit). `scene.move {scene, index, section?, no_section?}` counts `index` within the scene's (new) section; `scene.create` takes `after` (right below a scene, in its section) or `section` (at its end), else it goes last.
+- *Built-in elements (FB-09).* `SourceKind::is_builtin`: Current and Next lyrics, Bible verse and reference, Clock and Stage message each show one thing, so a project has at most one of each (style is per placement anyway). They live in `sources` like any element, are made on first use and hidden from the library. `source.create` of a built-in kind returns the one there is, `source.delete` refuses them, and `source.update` refuses to make a second one. `Project::tidy` (on load and engine start) merges duplicates from older files into the first: each placement of a duplicate gets the duplicate's differing defaults as overrides, so it looks the same.
+- *Placing and pasting (FB-09).* `item.create {screen, scene, kind, name?, props?, transform?}` makes an element and places it in one step (one undo step); for a built-in kind it places the built-in one. `item.copy {item, screen, scene, independent?}` pastes a layer: the same element with its transform (scaled to the target canvas), opacity, blend and overrides, or with `independent` a new copy of the element ("<name> copy"; built-ins stay shared).
 
 **Several outputs per screen.** A screen can feed several sinks at once, e.g. two projectors, or DeckLink plus NDI. The physical binding (display UUID, DeckLink port) is stored per Mac in settings, keyed by screen id (ADR-009), so the project file stays portable.
 
@@ -149,7 +156,8 @@ Live state is autosaved every few seconds for crash recovery.
 
 - `enum Command` covers **every** mutation and action. It is serde-tagged (`{"type":"scene.take", …}`) and has a JSON Schema via `schemars`. Examples:
   - `scene.create`, `scene.cue`, `scene.take`, `screen.transition`, `transition.all`
-  - `item.add`, `item.update_transform`, `item.set_override`, `item.reset_override`, `item.reorder`
+  - `item.add`, `item.create`, `item.copy`, `item.update_transform`, `item.set_override`, `item.reset_override`, `item.reorder`
+  - `section.create`, `section.update`, `section.delete`, `section.move`, `section.set_collapsed`
   - `source.create`, `source.update`
   - `lyrics.show_slide`, `lyrics.next`, `lyrics.prev`, `lyrics.clear`
   - `bible.show`, `timer.start`, `timer.reset`, `message.show`, `output.engage`
