@@ -322,6 +322,12 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 - **Docs:** OpenAPI JSON at `/api/openapi.json` and a docs UI at `/api/docs`.
 - **Hosting and discovery:** the web remote is served at `/remote`. mDNS advertises `_probs._tcp`.
 - **MCP (later):** each Command variant becomes a tool, and the state becomes a resource (rmcp, stdio and HTTP transports).
+- **As built (M6-01):**
+  - `GET /api/v1/status` serves `probs_core::status::Status`, a compact view for remotes: screens with program/preview/panic, scenes and sections in list order, the selected song's slides in arrangement order with the position on air, the passage's slides, timers as shown ("4:59"), messages and which is on air. Remotes and Companion read this rather than the whole snapshot, so slide order and timer text are worked out in one place.
+  - Lists: `/screens`, `/scenes`, `/sections`, `/sources`, `/timers`, `/messages`, `/lyrics`, `/bible` (from the snapshot), `/songs?q=&limit=` and `/bibles` (from the libraries).
+  - Shortcuts, one command each: scenes take/cue, `/transition`, `/screens/{s}/{transition|clear|restore}`, `/screens/{s}/panic/{black|logo}`, `/lyrics/{next|previous|prev|clear}`, `/lyrics/slides/{n}`, `/songs/{s}/select`, `/bible/show` (body `{reference, translation?}`), `/bible/{next|previous|prev|clear}`, `/bible/slides/{n}`, `/timers/{t}/{start|stop|reset}`, `/messages/{m}/show`, `/messages/hide`, `/undo`, `/redo`. Unknown routes answer a JSON 404.
+  - The libraries (and later thumbnails) reach the API through the `probs_api::ApiHost` trait, which the app implements (`api_host.rs`), so `probs-api` depends only on `probs-core`. Host calls run on `spawn_blocking`.
+  - `openapi.rs` builds the OpenAPI 3.1 document once at start: schemas from schemars (`definitions_path = /components/schemas`), routes from the `ENDPOINTS` table. `/api/docs` is a self-contained page (`docs.html`, no CDN) that renders it, with a Send/Run button per route and per command and a token field. The docs and `openapi.json` need no token; everything under `/api/v1` does when one is set. A test calls every documented route and checks that every `$ref` resolves.
 
 ## 12. Persistence
 

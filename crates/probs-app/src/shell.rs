@@ -143,7 +143,13 @@ impl App {
 
         // PROBS_API_BIND (e.g. 127.0.0.1:7071) runs a second copy beside an
         // installed one, for development. The port moves to Settings in M8.
-        let mut config = ApiConfig::default();
+        let mut config = ApiConfig {
+            host: Arc::new(crate::api_host::AppHost {
+                songs: library.clone(),
+                bibles: bibles.clone(),
+            }),
+            ..ApiConfig::default()
+        };
         if let Some(bind) = std::env::var("PROBS_API_BIND")
             .ok()
             .and_then(|b| b.parse().ok())

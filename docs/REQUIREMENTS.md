@@ -114,6 +114,9 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-13 | FB-11: what does snapping use when the safe areas are shown? | **The safe-area borders too** (action safe and title safe), on top of the canvas edges and centre and the other layers. |
 | 2026-12-13 | With sections, where does **+ Scene** put a new scene? | **Right below the scene the column shows**, so it joins that section. A section header's menu has **New scene here** (at the end of that section). |
 | 2026-12-13 | How do batch B and M6 ship? | Batch B (FB-05 fix, FB-08, FB-09, FB-11) goes to **test as an rc**, and M6 starts without waiting for that test. **M6 go-ahead with merge permission for test and main** (as for M1–M5). |
+| 2026-12-13 | M6: how is the API protected? | **Token off by default.** Settings gets the API port and a **Require token** switch with a generated token to copy into Companion and the web remote. |
+| 2026-12-13 | M6: how far does the Companion module go? | **Build and package it** in the repo; Samuel loads it into Companion as a developer module. Submitting it to Bitfocus comes later, after use. The church runs **Companion 5.0.1**. |
+| 2026-12-13 | M6: what does the web remote have? | Scenes, Transition All, lyrics next/prev/clear, timers and messages (plan), plus **Bible next/prev/clear** and the **current song's slide list** to tap. No thumbnails or panic buttons in the remote. |
 
 ## 3. Derived functional rules
 

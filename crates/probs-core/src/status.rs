@@ -1,0 +1,337 @@
+//! A compact view of the state for remotes (M6): the web remote and the
+//! Companion module read this instead of the whole [`Snapshot`], so the
+//! slide order, Bible references and timer texts are worked out in one
+//! place, here. The API serves it at `GET /api/v1/status` and pushes it to
+//! WebSocket clients that ask for it.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::bible::RefStyle;
+use crate::command::Presenting;
+use crate::engine::Snapshot;
+use crate::ids::{MessageId, SceneId, ScreenId, SectionId, SongId, TimerId};
+use crate::live::Panic;
+use crate::model::{Mode, SceneSection, TimerKind};
+use crate::props::Rgba;
+use crate::timers::{self, TimerFormat};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Status {
+    /// The snapshot revision this was made from.
+    pub revision: u64,
+    /// Screens in column order, with what is live and cued on each.
+    pub screens: Vec<ScreenStatus>,
+    /// Scenes in list order (grouped by section).
+    pub scenes: Vec<SceneStatus>,
+    pub sections: Vec<SceneSection>,
+    pub lyrics: LyricsStatus,
+    pub bible: BibleStatus,
+    pub timers: Vec<TimerStatus>,
+    pub messages: Vec<MessageStatus>,
+    /// The stage message on air, as written (timer names not filled in).
+    pub message: Option<String>,
+    /// What the arrow keys (and "next"/"previous" in remotes) step through.
+    pub presenting: Presenting,
+    /// Whether any output of this Mac is on air.
+    pub outputs_engaged: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScreenStatus {
+    pub id: ScreenId,
+    pub name: String,
+    pub linked: bool,
+    pub mode: Mode,
+    pub program: Option<SceneId>,
+    pub preview: Option<SceneId>,
+    /// A panic button is active (black or logo instead of the program).
+    pub panic: Option<Panic>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SceneStatus {
+    pub id: SceneId,
+    pub name: String,
+    pub color: Option<Rgba>,
+    pub section: Option<SectionId>,
+    pub hotkey: Option<String>,
+}
+
+/// The song the operator works with, its slides in the order they are
+/// shown, and where it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LyricsStatus {
+    pub song: Option<SongSummary>,
+    pub arrangement: Option<String>,
+    /// Labelled with their section ("Chorus").
+    pub slides: Vec<SlideStatus>,
+    /// The slide of this song shown last (`None`: not started).
+    pub position: Option<usize>,
+    /// Lyrics are on screen.
+    pub on_air: bool,
+    /// What the Current and Next lyrics elements show now.
+    pub current: Option<String>,
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SongSummary {
+    pub id: SongId,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SlideStatus {
+    /// The section ("Verse 1") or the verses' reference ("Johannes 3:16").
+    pub label: String,
+    pub text: String,
+}
+
+/// The passage the operator works with, its slides, and where it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BibleStatus {
+    /// "Johannes 3:16-18".
+    pub passage: Option<String>,
+    /// Its translation's abbreviation.
+    pub translation: Option<String>,
+    pub slides: Vec<SlideStatus>,
+    pub position: Option<usize>,
+    pub on_air: bool,
+    /// The verse text and reference on screen now.
+    pub current: Option<String>,
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TimerStatus {
+    pub id: TimerId,
+    pub name: String,
+    /// As a timer element shows it by default ("4:59", "-0:12").
+    pub text: String,
+    pub running: bool,
+    /// A countdown at or past zero.
+    pub ended: bool,
+    /// "countdown", "countdown_to" or "stopwatch".
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageStatus {
+    pub id: MessageId,
+    pub name: String,
+    pub text: String,
+    pub on_air: bool,
+}
+
+/// The status at `now_ms` ([`crate::clock::now_ms`]), `wall_ms` being the
+/// local time of day.
+pub fn status(snapshot: &Snapshot, now_ms: u64, wall_ms: u64) -> Status {
+    let project = &snapshot.project;
+    let live = &snapshot.live;
+    let screens = project
+        .screens
+        .iter()
+        .map(|screen| {
+            let state = live.screen(screen.id);
+            ScreenStatus {
+                id: screen.id,
+                name: screen.name.clone(),
+                linked: screen.linked,
+                mode: project.mode_of(screen),
+                program: state.program,
+                preview: state.preview,
+                panic: state.panic,
+            }
+        })
+        .collect();
+    let scenes = project
+        .scenes
+        .iter()
+        .map(|scene| SceneStatus {
+            id: scene.id,
+            name: scene.name.clone(),
+            color: scene.color,
+            section: scene.section,
+            hotkey: scene.hotkey.clone(),
+        })
+        .collect();
+    let timers = project
+        .timers
+        .values()
+        .map(|timer| {
+            let state = live.timers.get(&timer.id).copied().unwrap_or_default();
+            let reading = timers::read(timer, &state, now_ms, wall_ms);
+            TimerStatus {
+                id: timer.id,
+                name: timer.name.clone(),
+                text: TimerFormat::Auto.write(reading.seconds()),
+                running: reading.running,
+                ended: reading.ended,
+                kind: match timer.kind {
+                    TimerKind::Countdown { .. } => "countdown",
+                    TimerKind::CountdownTo { .. } => "countdown_to",
+                    TimerKind::Stopwatch => "stopwatch",
+                }
+                .into(),
+            }
+        })
+        .collect();
+    let current_message = live.message.current.as_ref();
+    let messages = project
+        .messages
+        .values()
+        .map(|message| MessageStatus {
+            id: message.id,
+            name: message.name.clone(),
+            text: message.text.clone(),
+            on_air: matches!(
+                current_message,
+                Some(timers::MessageContent::Saved { message: id }) if *id == message.id
+            ),
+        })
+        .collect();
+    Status {
+        revision: snapshot.revision,
+        screens,
+        scenes,
+        sections: project.sections.clone(),
+        lyrics: lyrics(snapshot),
+        bible: bible(snapshot),
+        timers,
+        messages,
+        message: current_message
+            .and_then(|m| m.text(project))
+            .map(str::to_owned),
+        presenting: live.presenting,
+        outputs_engaged: snapshot.outputs.any_engaged(project, live),
+    }
+}
+
+fn lyrics(snapshot: &Snapshot) -> LyricsStatus {
+    let lyrics = &snapshot.live.lyrics;
+    let text = lyrics.text();
+    let mut status = LyricsStatus {
+        on_air: lyrics.on_air,
+        current: text.current,
+        next: text.next,
+        ..LyricsStatus::default()
+    };
+    if let Some((deck, position)) = lyrics.deck() {
+        status.slides = deck
+            .order()
+            .into_iter()
+            .map(|at| SlideStatus {
+                label: deck
+                    .song
+                    .sections
+                    .get(at.section)
+                    .map(|s| s.label.clone())
+                    .unwrap_or_default(),
+                text: deck.song.slide(at).to_owned(),
+            })
+            .collect();
+        status.song = Some(SongSummary {
+            id: deck.song.id,
+            title: deck.song.title.clone(),
+        });
+        status.arrangement = deck.arrangement;
+        status.position = position;
+        status.on_air = lyrics.on_air && position.is_some();
+    }
+    status
+}
+
+fn bible(snapshot: &Snapshot) -> BibleStatus {
+    let bible = &snapshot.live.bible;
+    let on_screen = bible.on_screen();
+    let mut status = BibleStatus {
+        on_air: on_screen.is_some(),
+        current: on_screen.as_ref().map(|s| s.text()),
+        reference: on_screen.as_ref().map(|s| s.reference(RefStyle::default())),
+        ..BibleStatus::default()
+    };
+    if let Some((passage, position)) = bible.deck() {
+        status.slides = passage
+            .slides(bible.split)
+            .into_iter()
+            .map(|verses| SlideStatus {
+                label: passage.reference(verses, RefStyle::default()),
+                text: passage.text(verses),
+            })
+            .collect();
+        status.passage = Some(passage.title());
+        status.translation = Some(passage.translation.abbrev.clone());
+        status.position = position;
+        status.on_air = bible.on_air && position.is_some();
+    }
+    status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::{Command, Origin};
+    use crate::engine::{Engine, EngineConfig};
+    use crate::model::Project;
+
+    #[test]
+    fn the_status_names_what_is_on_air_and_what_comes() {
+        let engine = Engine::start(Project::default(), None, EngineConfig::default());
+        let handle = engine.handle();
+        for json in [
+            r#"{"type":"screen.create","name":"Wall"}"#,
+            r#"{"type":"scene.create","name":"Welcome"}"#,
+            r#"{"type":"scene.create","name":"Worship"}"#,
+            r#"{"type":"section.create","name":"Songs","scene":"Worship"}"#,
+            r#"{"type":"scene.take","scene":"Welcome"}"#,
+            r#"{"type":"scene.cue","scene":"Worship"}"#,
+            r#"{"type":"timer.create","name":"Walk-in","kind":{"type":"countdown","seconds":300}}"#,
+            r#"{"type":"message.create","name":"Car","text":"Car AB-12"}"#,
+            r#"{"type":"message.show","message":"Car"}"#,
+            r#"{"type":"song.create","song":{"title":"Morning Light","sections":[
+                {"label":"Verse 1","slides":["One","Two"]},{"label":"Chorus","slides":["Sing"]}],
+                "arrangements":[{"name":"Default","sections":["Verse 1","Chorus","Verse 1"]}],
+                "arrangement":"Default"}}"#,
+            r#"{"type":"lyrics.select_song","song":"Morning Light"}"#,
+            r#"{"type":"lyrics.show_slide","position":2}"#,
+        ] {
+            let command: Command = serde_json::from_str(json).unwrap();
+            handle.execute(command, Origin::Api).unwrap();
+        }
+        let snapshot = handle.snapshot();
+        let status = status(&snapshot, 0, 0);
+        let wall = &status.screens[0];
+        let name = |id: Option<SceneId>| {
+            status
+                .scenes
+                .iter()
+                .find(|s| Some(s.id) == id)
+                .map(|s| s.name.clone())
+        };
+        assert_eq!(name(wall.program).as_deref(), Some("Welcome"));
+        assert_eq!(name(wall.preview).as_deref(), Some("Worship"));
+        assert_eq!(status.scenes[1].section, Some(status.sections[0].id));
+        assert_eq!(status.timers[0].text, "5:00");
+        assert_eq!(status.message.as_deref(), Some("Car AB-12"));
+        assert!(status.messages[0].on_air);
+        // The arrangement's order, with repeats, labelled by section.
+        let labels: Vec<&str> = status
+            .lyrics
+            .slides
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            ["Verse 1", "Verse 1", "Chorus", "Verse 1", "Verse 1"]
+        );
+        assert_eq!(status.lyrics.position, Some(2));
+        assert!(status.lyrics.on_air);
+        assert_eq!(status.lyrics.current.as_deref(), Some("Sing"));
+        assert_eq!(status.lyrics.next.as_deref(), Some("One"));
+        assert_eq!(status.bible, BibleStatus::default());
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["lyrics"]["song"]["title"], "Morning Light");
+    }
+}

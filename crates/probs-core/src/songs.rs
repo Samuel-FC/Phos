@@ -344,7 +344,7 @@ impl LyricsLive {
 
     /// The song `next`/`previous` work on, and where it is now (`None`:
     /// not started).
-    fn deck(&self) -> Option<(SongInUse, Option<usize>)> {
+    pub(crate) fn deck(&self) -> Option<(SongInUse, Option<usize>)> {
         let shown = self.shown.as_ref().map(|s| {
             (
                 SongInUse {

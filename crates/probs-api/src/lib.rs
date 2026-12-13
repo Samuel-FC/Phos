@@ -6,12 +6,17 @@
 //! engine through a channel and forwards engine `Event`s to WebSocket clients,
 //! so anything the UI can do, the API can do.
 //!
-//! Implemented so far (M1-12): `GET /api/v1/state`, `POST /api/v1/command`,
-//! `GET /api/v1/ws`, `GET /api/v1/schema/command`, the scene and transition
-//! shortcuts, and the optional bearer token.
+//! Implemented: `GET /api/v1/state` and `/status`, the lists, `POST
+//! /api/v1/command`, the shortcuts in [`rest`], `GET /api/v1/ws`, the OpenAPI
+//! document at `/api/openapi.json` with a docs page at `/api/docs`, and the
+//! optional bearer token.
 //!
 //! Design: `docs/ARCHITECTURE.md` §11.
 
+mod openapi;
+mod rest;
+
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,15 +24,18 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
-use probs_core::{Command, CommandError, EngineHandle, Event, Origin, Ref};
-use serde::Deserialize;
+use probs_core::bible::Translation;
+use probs_core::ids::{ScreenId, SongId};
+use probs_core::{Command, CommandError, EngineHandle, Event, Origin};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
@@ -40,6 +48,8 @@ pub struct ApiConfig {
     /// When set, every request needs `Authorization: Bearer <token>`
     /// (WebSocket clients may pass `?token=` instead).
     pub token: Option<String>,
+    /// What the API reads besides the engine: the libraries, thumbnails.
+    pub host: Arc<dyn ApiHost>,
 }
 
 impl Default for ApiConfig {
@@ -47,8 +57,43 @@ impl Default for ApiConfig {
         Self {
             bind: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
             token: None,
+            host: Arc::new(NoHost),
         }
     }
+}
+
+/// What the app gives the API besides the engine: this Mac's libraries and
+/// what the screens show. Calls may block; the API makes them off its
+/// async threads.
+pub trait ApiHost: Send + Sync + fmt::Debug {
+    /// Songs matching `query` (every song by title when empty), best first.
+    fn songs(&self, _query: &str, _limit: usize) -> Result<Vec<SongListing>, String> {
+        Ok(Vec::new())
+    }
+
+    /// The Bible translations, bundled ones first.
+    fn bibles(&self) -> Result<Vec<Translation>, String> {
+        Ok(Vec::new())
+    }
+
+    /// A JPEG of what `screen` shows now, `width` pixels wide (M6-03).
+    fn thumbnail(&self, _screen: ScreenId, _width: u32) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// A host without libraries or thumbnails (tests).
+#[derive(Debug, Default)]
+pub struct NoHost;
+
+impl ApiHost for NoHost {}
+
+/// A song in the library, as `GET /api/v1/songs` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SongListing {
+    pub id: SongId,
+    pub title: String,
+    pub authors: String,
 }
 
 #[derive(Clone)]
@@ -56,6 +101,9 @@ struct AppState {
     engine: EngineHandle,
     events: broadcast::Sender<Event>,
     token: Option<Arc<str>>,
+    host: Arc<dyn ApiHost>,
+    /// The OpenAPI document, made once.
+    openapi: Arc<Value>,
 }
 
 /// A running API server; dropping it stops the server.
@@ -102,6 +150,8 @@ impl ApiServer {
             engine,
             events,
             token: config.token.map(Arc::from),
+            host: config.host,
+            openapi: Arc::new(openapi::document(probs_core::VERSION)),
         };
         let app = router(state);
         let (shutdown, stopped) = oneshot::channel::<()>();
@@ -145,16 +195,78 @@ impl Drop for ApiServer {
 }
 
 fn router(state: AppState) -> Router {
-    Router::new()
+    let api = Router::new()
         .route("/api/v1/state", get(get_state))
+        .route("/api/v1/status", get(rest::get_status))
+        .route("/api/v1/screens", get(rest::screens))
+        .route("/api/v1/scenes", get(rest::scenes))
+        .route("/api/v1/sections", get(rest::sections))
+        .route("/api/v1/sources", get(rest::sources))
+        .route("/api/v1/timers", get(rest::timers))
+        .route("/api/v1/messages", get(rest::messages))
+        .route("/api/v1/lyrics", get(rest::lyrics))
+        .route("/api/v1/songs", get(rest::songs))
+        .route("/api/v1/bible", get(rest::bible))
+        .route("/api/v1/bibles", get(rest::bibles))
         .route("/api/v1/command", post(post_command))
         .route("/api/v1/schema/command", get(command_schema))
-        .route("/api/v1/scenes/{scene}/take", post(take_scene))
-        .route("/api/v1/scenes/{scene}/cue", post(cue_scene))
-        .route("/api/v1/transition", post(transition_all))
+        .route("/api/v1/scenes/{scene}/take", post(rest::take_scene))
+        .route("/api/v1/scenes/{scene}/cue", post(rest::cue_scene))
+        .route("/api/v1/transition", post(rest::transition_all))
+        .route(
+            "/api/v1/screens/{screen}/{action}",
+            post(rest::screen_action),
+        )
+        .route(
+            "/api/v1/screens/{screen}/panic/{to}",
+            post(rest::screen_panic),
+        )
+        .route("/api/v1/lyrics/{action}", post(rest::lyrics_action))
+        .route("/api/v1/lyrics/slides/{position}", post(rest::lyrics_slide))
+        .route("/api/v1/songs/{song}/select", post(rest::select_song))
+        .route("/api/v1/bible/show", post(rest::bible_show))
+        .route("/api/v1/bible/{action}", post(rest::bible_action))
+        .route("/api/v1/bible/slides/{position}", post(rest::bible_slide))
+        .route("/api/v1/timers/{timer}/{action}", post(rest::timer_action))
+        .route("/api/v1/messages/hide", post(rest::hide_message))
+        .route(
+            "/api/v1/messages/{message}/{action}",
+            post(rest::message_action),
+        )
+        .route("/api/v1/undo", post(rest::undo))
+        .route("/api/v1/redo", post(rest::redo))
         .route("/api/v1/ws", get(websocket))
-        .layer(middleware::from_fn_with_state(state.clone(), authorize))
-        .with_state(state)
+        .fallback(|| async { rest::not_found("no such API route; see /api/docs") })
+        .layer(middleware::from_fn_with_state(state.clone(), authorize));
+    // The documentation holds no secrets, so it needs no token.
+    let docs = Router::new()
+        .route("/api/openapi.json", get(openapi_json))
+        .route("/api/docs", get(docs_page))
+        .route(
+            "/api",
+            get(|| async { axum::response::Redirect::temporary("/api/docs") }),
+        );
+    docs.merge(api).with_state(state)
+}
+
+async fn openapi_json(State(state): State<AppState>) -> Response {
+    Json(&*state.openapi).into_response()
+}
+
+async fn docs_page() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        include_str!("docs.html"),
+    )
+        .into_response()
+}
+
+pub(crate) fn bad_request(message: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"ok": false, "error": "bad_command", "message": message})),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -236,45 +348,8 @@ fn error_response(error: &CommandError) -> Response {
 async fn post_command(State(state): State<AppState>, body: axum::body::Bytes) -> Response {
     match serde_json::from_slice::<Command>(&body) {
         Ok(command) => run(&state, command).await,
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"ok": false, "error": "bad_command", "message": e.to_string()})),
-        )
-            .into_response(),
+        Err(e) => bad_request(&e.to_string()),
     }
-}
-
-#[derive(Deserialize, Default)]
-struct ScreenQuery {
-    screen: Option<String>,
-}
-
-async fn take_scene(
-    State(state): State<AppState>,
-    Path(scene): Path<String>,
-    Query(q): Query<ScreenQuery>,
-) -> Response {
-    let command = Command::SceneTake {
-        scene: Some(Ref(scene)),
-        screen: q.screen.map(Ref),
-    };
-    run(&state, command).await
-}
-
-async fn cue_scene(
-    State(state): State<AppState>,
-    Path(scene): Path<String>,
-    Query(q): Query<ScreenQuery>,
-) -> Response {
-    let command = Command::SceneCue {
-        scene: Ref(scene),
-        screen: q.screen.map(Ref),
-    };
-    run(&state, command).await
-}
-
-async fn transition_all(State(state): State<AppState>) -> Response {
-    run(&state, Command::TransitionAll).await
 }
 
 async fn websocket(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> Response {

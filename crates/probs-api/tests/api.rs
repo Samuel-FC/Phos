@@ -15,6 +15,7 @@ fn start(token: Option<&str>) -> (Engine, ApiServer) {
     let config = ApiConfig {
         bind: SocketAddr::from(([127, 0, 0, 1], 0)),
         token: token.map(str::to_owned),
+        ..ApiConfig::default()
     };
     let server = ApiServer::start(engine.handle(), config).expect("binds");
     (engine, server)
@@ -87,6 +88,127 @@ fn the_token_is_enforced() {
         .call()
         .unwrap();
     assert_eq!(ok.status().as_u16(), 200);
+}
+
+fn get(addr: SocketAddr, path: &str, token: Option<&str>) -> (u16, Value) {
+    let mut request = agent().get(&format!("http://{addr}{path}"));
+    if let Some(token) = token {
+        request = request.header("Authorization", &format!("Bearer {token}"));
+    }
+    let mut response = request.call().unwrap();
+    let status = response.status().as_u16();
+    let text = response.body_mut().read_to_string().unwrap();
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
+/// Every route in the OpenAPI document answers (M6-01), with names for
+/// the path parameters, and every `$ref` in it points at a schema.
+#[test]
+fn every_documented_route_answers() {
+    let (_engine, server) = start(None);
+    let addr = server.addr();
+    for command in [
+        json!({"type": "screen.create", "name": "Wall"}),
+        json!({"type": "scene.create", "name": "Welcome"}),
+        json!({"type": "scene.create", "name": "Worship"}),
+        json!({"type": "timer.create", "name": "Walk-in", "kind": {"type": "countdown", "seconds": 300}}),
+        json!({"type": "message.create", "name": "Car", "text": "Car AB-12"}),
+        json!({"type": "song.create", "song": {"title": "Morning", "sections": [{"label": "Verse 1", "slides": ["One", "Two"]}]}}),
+    ] {
+        let (status, reply) = post(addr, "/api/v1/command", &command);
+        assert_eq!(status, 200, "{command}: {reply}");
+    }
+    let (status, doc) = get(addr, "/api/openapi.json", None);
+    assert_eq!(status, 200);
+    assert_eq!(doc["openapi"], "3.1.0");
+
+    let mut refs = Vec::new();
+    collect_refs(&doc, &mut refs);
+    for r in &refs {
+        let name = r.strip_prefix("#/components/schemas/").expect(r);
+        assert!(
+            doc["components"]["schemas"][name].is_object(),
+            "{r} is missing"
+        );
+    }
+    let commands = &doc["components"]["schemas"]["Command"]["oneOf"];
+    assert!(
+        commands.as_array().is_some_and(|c| c.len() > 80),
+        "{commands}"
+    );
+
+    let paths = doc["paths"].as_object().unwrap();
+    assert!(paths.len() > 30);
+    for (path, item) in paths {
+        if path.ends_with("/ws") {
+            continue;
+        }
+        let concrete = path
+            .replace("{scene}", "Welcome")
+            .replace("{screen}", "Wall")
+            .replace("{timer}", "walk-in")
+            .replace("{message}", "Car")
+            .replace("{song}", "Morning")
+            .replace("{position}", "0");
+        for (method, op) in item.as_object().unwrap() {
+            let (status, reply) = if method == "get" {
+                get(addr, &concrete, None)
+            } else {
+                let body = op["requestBody"]["content"]["application/json"]["example"].clone();
+                let body = if body.is_null() { json!({}) } else { body };
+                post(addr, &concrete, &body)
+            };
+            // 422: refused for now (no Bible translations in tests), but
+            // the route and the names were right.
+            assert!(
+                status == 200 || status == 422,
+                "{method} {concrete}: {status} {reply}"
+            );
+        }
+    }
+    let (status, reply) = post(addr, "/api/v1/timers/walk-in/explode", &json!({}));
+    assert_eq!(status, 404, "{reply}");
+    let (status, reply) = get(addr, "/api/v1/nothing", None);
+    assert_eq!(status, 404);
+    assert_eq!(reply["error"], "not_found");
+
+    // The shortcuts did what they say.
+    let (_, status) = get(addr, "/api/v1/status", None);
+    assert_eq!(status["timers"][0]["name"], "Walk-in");
+    assert_eq!(status["lyrics"]["song"]["title"], "Morning");
+}
+
+fn collect_refs(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map {
+                match (key.as_str(), v) {
+                    ("$ref", Value::String(r)) => out.push(r.clone()),
+                    _ => collect_refs(v, out),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| collect_refs(v, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn the_docs_need_no_token() {
+    let (_engine, server) = start(Some("s3cret"));
+    let addr = server.addr();
+    let (status, page) = get(addr, "/api/docs", None);
+    assert_eq!(status, 200);
+    assert!(
+        page.as_str()
+            .is_some_and(|p| p.contains("<title>ProBS API</title>"))
+    );
+    assert_eq!(get(addr, "/api/openapi.json", None).0, 200);
+    assert_eq!(get(addr, "/api/v1/status", None).0, 401);
+    assert_eq!(get(addr, "/api/v1/status", Some("s3cret")).0, 200);
 }
 
 #[test]
