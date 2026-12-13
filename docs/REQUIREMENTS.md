@@ -110,6 +110,10 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-13 | How do fixed items (Bible verse/reference, Current/Next lyrics, Clock) work? | **Built in, exactly one each**, hidden from the library and placed with +. The style stays per placement. |
 | 2026-12-13 | What does ⌘C/⌘V of a layer paste? | **The same element** with the copied position, size and style. **⌘⇧V** "Paste as copy" makes an independent element. |
 | 2026-12-13 | When does a closed inspector come back? | **On the next selection** (or with the toggle / ⌥⌘I). With nothing selected it is hidden. |
+| 2026-12-13 | FB-05 follow-up: how does a selected layer or element get deselected on the main screen? | **Clicking an empty spot** (in the screen columns or the Elements tab) clears the selection, so the inspector closes, as in the canvas editor. |
+| 2026-12-13 | FB-11: what does snapping use when the safe areas are shown? | **The safe-area borders too** (action safe and title safe), on top of the canvas edges and centre and the other layers. |
+| 2026-12-13 | With sections, where does **+ Scene** put a new scene? | **Right below the scene the column shows**, so it joins that section. A section header's menu has **New scene here** (at the end of that section). |
+| 2026-12-13 | How do batch B and M6 ship? | Batch B (FB-05 fix, FB-08, FB-09, FB-11) goes to **test as an rc**, and M6 starts without waiting for that test. **M6 go-ahead with merge permission for test and main** (as for M1–M5). |
 
 ## 3. Derived functional rules
 
