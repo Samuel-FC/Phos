@@ -259,3 +259,73 @@ async fn websocket_session(url: String) {
         }
     }
 }
+
+/// A status subscriber gets the status at once, after changes, and while a
+/// timer runs (M6-02).
+#[test]
+fn status_subscribers_follow_changes_and_timers() {
+    let (_engine, server) = start(None);
+    let url = format!("ws://{}/api/v1/ws", server.addr());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let send = async |ws: &mut _, value: Value| {
+                let ws: &mut tokio_tungstenite::WebSocketStream<_> = ws;
+                ws.send(Message::Text(value.to_string().into())).await.unwrap();
+            };
+            send(&mut ws, json!({"id": 1, "subscribe": ["status"]})).await;
+            send(&mut ws, json!({"id": 2, "subscribe": ["nonsense"]})).await;
+            send(&mut ws, json!({"id": 3, "command": {"type": "timer.create", "name": "Walk-in", "kind": {"type": "countdown", "seconds": 300}}})).await;
+            send(&mut ws, json!({"id": 4, "command": {"type": "timer.start", "timer": "Walk-in"}})).await;
+            let mut texts = Vec::new();
+            let mut acks = std::collections::BTreeMap::new();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            // Until the timer has been seen counting down by itself.
+            while !texts.iter().any(|t: &String| t == "4:59") {
+                let message = tokio::time::timeout_at(deadline, ws.next())
+                    .await
+                    .expect("the timer ticks within 5 s")
+                    .unwrap()
+                    .unwrap();
+                let Message::Text(text) = message else { continue };
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if let Some(id) = value["id"].as_i64() {
+                    acks.insert(id, value["ok"].as_bool().unwrap());
+                } else if value["event"] == "status"
+                    && let Some(t) = value["status"]["timers"][0]["text"].as_str()
+                {
+                    texts.push(t.to_owned());
+                }
+            }
+            assert_eq!(acks.get(&1), Some(&true));
+            assert_eq!(acks.get(&2), Some(&false));
+            // In the order sent: the timer existed when it was started.
+            assert_eq!(acks.get(&3), Some(&true));
+            assert_eq!(acks.get(&4), Some(&true));
+            assert_eq!(texts[0], "5:00");
+            // Sent only when it changed.
+            let fives = texts.iter().filter(|t| *t == "5:00").count();
+            assert!(fives <= 2, "{texts:?}");
+        });
+}
+
+/// Stopping the server does not wait for open WebSockets (Companion stays
+/// connected), which would hang a restart or quitting.
+#[test]
+fn stopping_does_not_wait_for_websockets() {
+    let (_engine, server) = start(None);
+    let url = format!("ws://{}/api/v1/ws", server.addr());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _ws = runtime
+        .block_on(tokio_tungstenite::connect_async(url))
+        .unwrap();
+    let started = std::time::Instant::now();
+    drop(server);
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}

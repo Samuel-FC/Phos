@@ -13,6 +13,7 @@
 //!
 //! Design: `docs/ARCHITECTURE.md` §11.
 
+mod mdns;
 mod openapi;
 mod rest;
 
@@ -42,6 +43,9 @@ use tokio::sync::{broadcast, oneshot};
 /// The default port. 4455 is avoided because OBS WebSocket uses it.
 pub const DEFAULT_PORT: u16 = 7070;
 
+/// How long open connections get to finish when the server stops.
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
+
 #[derive(Clone, Debug)]
 pub struct ApiConfig {
     pub bind: SocketAddr,
@@ -50,6 +54,8 @@ pub struct ApiConfig {
     pub token: Option<String>,
     /// What the API reads besides the engine: the libraries, thumbnails.
     pub host: Arc<dyn ApiHost>,
+    /// Advertise `_probs._tcp` over mDNS (the app does; tests do not).
+    pub advertise: bool,
 }
 
 impl Default for ApiConfig {
@@ -58,6 +64,7 @@ impl Default for ApiConfig {
             bind: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
             token: None,
             host: Arc::new(NoHost),
+            advertise: false,
         }
     }
 }
@@ -112,6 +119,7 @@ pub struct ApiServer {
     shutdown: Option<oneshot::Sender<()>>,
     stop_bridge: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    advert: Option<mdns::Advert>,
 }
 
 impl ApiServer {
@@ -146,6 +154,11 @@ impl ApiServer {
                 }
             })?;
 
+        let advert = if config.advertise {
+            mdns::Advert::start(addr.port(), config.token.is_some())
+        } else {
+            None
+        };
         let state = AppState {
             engine,
             events,
@@ -159,13 +172,29 @@ impl ApiServer {
             .name("probs-api".into())
             .spawn(move || {
                 runtime.block_on(async move {
-                    let serve = axum::serve(listener, app).with_graceful_shutdown(async {
-                        let _ = stopped.await;
+                    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+                    let mut graceful = stop_tx.subscribe();
+                    let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
+                        let _ = graceful.changed().await;
                     });
-                    if let Err(e) = serve.await {
-                        tracing::warn!(error = %e, "the API server stopped");
+                    tokio::spawn(async move {
+                        let _ = stopped.await;
+                        let _ = stop_tx.send(true);
+                    });
+                    // Open WebSockets (Companion, remotes) would keep a
+                    // graceful shutdown waiting forever: give them a moment.
+                    let deadline = async move {
+                        let _ = stop_rx.changed().await;
+                        tokio::time::sleep(SHUTDOWN_GRACE).await;
+                    };
+                    tokio::select! {
+                        served = serve => if let Err(e) = served {
+                            tracing::warn!(error = %e, "the API server stopped");
+                        },
+                        () = deadline => {}
                     }
                 });
+                runtime.shutdown_timeout(SHUTDOWN_GRACE);
             })?;
         tracing::info!(%addr, "API listening");
         Ok(Self {
@@ -173,6 +202,7 @@ impl ApiServer {
             shutdown: Some(shutdown),
             stop_bridge,
             thread: Some(thread),
+            advert,
         })
     }
 
@@ -184,6 +214,7 @@ impl ApiServer {
 
 impl Drop for ApiServer {
     fn drop(&mut self) {
+        self.advert = None;
         self.stop_bridge.store(true, Ordering::Relaxed);
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
@@ -356,13 +387,47 @@ async fn websocket(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> 
     upgrade.on_upgrade(move |socket| client(socket, state))
 }
 
+/// How often a status subscriber is checked for changes that come without
+/// an event (a running timer's text).
+const STATUS_TICK: Duration = Duration::from_millis(250);
+
+/// What a WebSocket client sends: a command, or a (un)subscription.
+#[derive(Deserialize)]
+struct Incoming {
+    #[serde(default)]
+    id: Value,
+    #[serde(default)]
+    command: Option<Value>,
+    #[serde(default)]
+    subscribe: Option<Vec<String>>,
+    #[serde(default)]
+    unsubscribe: Option<Vec<String>>,
+}
+
 /// A WebSocket client: receives every engine event, and may send
-/// `{"id": …, "command": {…}}` to get `{"id": …, "ok": …}` back.
+/// `{"id": …, "command": {…}}` to get `{"id": …, "ok": …}` back, or
+/// `{"subscribe": ["status"]}` to get `{"event": "status", "status": …}`
+/// now and whenever it changes (timers included).
 async fn client(socket: WebSocket, state: AppState) {
     let (mut sink, mut stream) = socket.split();
     let mut events = state.events.subscribe();
     let (replies, mut outgoing) = tokio::sync::mpsc::channel::<Value>(32);
-    let hello = json!({"event": "hello", "revision": state.engine.snapshot().revision});
+    // One client's commands run in the order sent ("create", then "start").
+    let (queue, mut queued) = tokio::sync::mpsc::channel::<(Value, Value)>(64);
+    let engine = state.engine.clone();
+    let worker = tokio::spawn(async move {
+        while let Some((id, command)) = queued.recv().await {
+            let reply = ws_command(engine.clone(), id, command).await;
+            if replies.send(reply).await.is_err() {
+                break;
+            }
+        }
+    });
+    let hello = json!({
+        "event": "hello",
+        "revision": state.engine.snapshot().revision,
+        "version": probs_core::VERSION,
+    });
     if sink
         .send(Message::Text(hello.to_string().into()))
         .await
@@ -370,55 +435,96 @@ async fn client(socket: WebSocket, state: AppState) {
     {
         return;
     }
+    let mut wants_status = false;
+    let mut last_status: Option<probs_core::status::Status> = None;
+    let mut tick = tokio::time::interval(STATUS_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        let mut send_status = false;
         tokio::select! {
             event = events.recv() => match event {
                 Ok(event) => {
                     let text = serde_json::to_string(&event).unwrap_or_default();
                     if sink.send(Message::Text(text.into())).await.is_err() { break; }
+                    send_status = wants_status;
                 }
                 Err(broadcast::error::RecvError::Lagged(missed)) => {
                     let lagged = json!({"event": "lagged", "missed": missed});
                     if sink.send(Message::Text(lagged.to_string().into())).await.is_err() { break; }
+                    send_status = wants_status;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            _ = tick.tick(), if wants_status => send_status = true,
             reply = outgoing.recv() => {
                 let Some(reply) = reply else { break };
                 if sink.send(Message::Text(reply.to_string().into())).await.is_err() { break; }
             }
             message = stream.next() => match message {
                 Some(Ok(Message::Text(text))) => {
-                    let engine = state.engine.clone();
-                    let replies = replies.clone();
-                    tokio::spawn(async move {
-                        let reply = ws_command(engine, &text).await;
-                        let _ = replies.send(reply).await;
-                    });
+                    let incoming: Incoming = match serde_json::from_str(&text) {
+                        Ok(incoming) => incoming,
+                        Err(e) => {
+                            let reply = json!({"ok": false, "error": "bad_command", "message": e.to_string()});
+                            if sink.send(Message::Text(reply.to_string().into())).await.is_err() { break; }
+                            continue;
+                        }
+                    };
+                    let id = incoming.id.clone();
+                    if let Some(command) = incoming.command {
+                        if queue.send((id, command)).await.is_err() { break; }
+                        continue;
+                    }
+                    let topics = |list: &Option<Vec<String>>| list.iter().flatten().cloned().collect::<Vec<_>>();
+                    let (on, off) = (topics(&incoming.subscribe), topics(&incoming.unsubscribe));
+                    let unknown: Vec<&String> = on.iter().chain(&off).filter(|t| *t != "status").collect();
+                    let reply = if !unknown.is_empty() {
+                        json!({"id": id, "ok": false, "error": "bad_command", "message": format!("no topic {unknown:?}; there is \"status\"")})
+                    } else if on.is_empty() && off.is_empty() {
+                        json!({"id": id, "ok": false, "error": "bad_command", "message": "send a command, subscribe or unsubscribe"})
+                    } else {
+                        if !off.is_empty() {
+                            wants_status = false;
+                        }
+                        if !on.is_empty() {
+                            wants_status = true;
+                            last_status = None;
+                            send_status = true;
+                        }
+                        json!({"id": id, "ok": true})
+                    };
+                    if sink.send(Message::Text(reply.to_string().into())).await.is_err() { break; }
                 }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => {}
             },
         }
+        if send_status {
+            let status = rest::current(&state);
+            if last_status.as_ref() != Some(&status) {
+                let message = json!({"event": "status", "status": &status});
+                if sink
+                    .send(Message::Text(message.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                last_status = Some(status);
+            }
+        }
     }
+    worker.abort();
 }
 
-async fn ws_command(engine: EngineHandle, text: &str) -> Value {
-    #[derive(Deserialize)]
-    struct Request {
-        #[serde(default)]
-        id: Value,
-        command: Command,
-    }
-    let request: Request = match serde_json::from_str(text) {
-        Ok(r) => r,
+async fn ws_command(engine: EngineHandle, id: Value, command: Value) -> Value {
+    let command: Command = match serde_json::from_value(command) {
+        Ok(command) => command,
         Err(e) => {
-            return json!({"ok": false, "error": "bad_command", "message": e.to_string()});
+            return json!({"id": id, "ok": false, "error": "bad_command", "message": e.to_string()});
         }
     };
-    let id = request.id;
-    let result =
-        tokio::task::spawn_blocking(move || engine.execute(request.command, Origin::Api)).await;
+    let result = tokio::task::spawn_blocking(move || engine.execute(command, Origin::Api)).await;
     match result {
         Ok(Ok(reply)) => json!({"id": id, "ok": true, "created": reply.created}),
         Ok(Err(error)) => {

@@ -207,7 +207,9 @@ function render(doc) {
     $("pre", {}, '{"event": "hello", "revision": 42}\n{"event": "changed", "revision": 43, "command": "scene.take", "origin": "api"}\n{"event": "failed", "command": "scene.take", "origin": "ui", "error": {…}}\n{"event": "timer_ended", "timer": "…", "name": "Walk-in"}'),
     $("p", {}, "Send a command with an id of your choosing; the answer carries the same id:"),
     $("pre", {}, '→ {"id": 1, "command": {"type": "lyrics.next"}}\n← {"id": 1, "ok": true, "created": null}'),
-    $("p", {}, "After ", $("strong", {}, "changed"), ", read ", $("code", {}, "/api/v1/status"), " (or the whole ", $("code", {}, "/api/v1/state"), ") for the result."));
+    $("p", {}, "Commands from one connection run in the order they were sent. After ", $("strong", {}, "changed"), ", read ", $("code", {}, "/api/v1/status"), " (or the whole ", $("code", {}, "/api/v1/state"), ") for the result, or subscribe to the status: it arrives at once, after every change, and while a timer runs (only when it changed):"),
+    $("pre", {}, '→ {"id": 2, "subscribe": ["status"]}\n← {"id": 2, "ok": true}\n← {"event": "status", "status": {"screens": […], "lyrics": {…}, "timers": [{"name": "Walk-in", "text": "4:59", …}], …}}\n→ {"unsubscribe": ["status"]}'),
+    $("p", {}, "On the local network ProBS advertises itself over Bonjour as ", $("code", {}, "_probs._tcp"), ", with the TXT keys ", $("code", {}, "version"), ", ", $("code", {}, "api"), " and ", $("code", {}, "token"), " (", $("code", {}, "required"), " or ", $("code", {}, "none"), ")."));
 
   document.getElementById("filter").addEventListener("input", e => {
     const q = e.target.value.toLowerCase();

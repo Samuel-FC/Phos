@@ -15,7 +15,7 @@ use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Theme, Window, WindowId};
 
-use probs_api::{ApiConfig, ApiServer};
+use probs_api::{ApiConfig, ApiHost, ApiServer};
 use probs_core::ids::{SceneId, ScreenId};
 use probs_core::model::Project;
 use probs_core::persist::{self, Recovery};
@@ -69,6 +69,8 @@ struct App {
     /// The engine; taken on exit so it saves recovery data before the process ends.
     engine: Option<Engine>,
     api: Option<ApiServer>,
+    /// What the API reads besides the engine, kept to restart it.
+    api_host: Arc<dyn ApiHost>,
     /// When egui wants the next repaint, if it asked for one in the future.
     next_repaint: Option<Instant>,
     /// An error that stopped the app, returned from [`run`].
@@ -141,33 +143,13 @@ impl App {
                 }
             });
 
-        // PROBS_API_BIND (e.g. 127.0.0.1:7071) runs a second copy beside an
-        // installed one, for development. The port moves to Settings in M8.
-        let mut config = ApiConfig {
-            host: Arc::new(crate::api_host::AppHost {
-                songs: library.clone(),
-                bibles: bibles.clone(),
-            }),
-            ..ApiConfig::default()
-        };
-        if let Some(bind) = std::env::var("PROBS_API_BIND")
-            .ok()
-            .and_then(|b| b.parse().ok())
-        {
-            config.bind = bind;
-        }
-        let api = match ApiServer::start(handle.clone(), config.clone()) {
-            Ok(api) => Some(api),
-            Err(e) => {
-                tracing::warn!(bind = %config.bind, error = %e, "the API could not start");
-                None
-            }
-        };
-        let mut ui = ui::UiState::new();
-        ui.api_status = Some(match &api {
-            Some(api) => tf("api-listening", &[("port", &api.addr().port())]),
-            None => t("api-off").to_owned(),
+        let settings = Settings::load();
+        let api_host: Arc<dyn ApiHost> = Arc::new(crate::api_host::AppHost {
+            songs: library.clone(),
+            bibles: bibles.clone(),
         });
+        let mut ui = ui::UiState::new();
+        let api = start_api(&handle, &api_host, &settings.api, &mut ui);
         let mut workspace = Workspace::new(handle, prefs, library, bibles);
         workspace.dialog = notice;
         ui.workspace = Some(workspace);
@@ -177,11 +159,12 @@ impl App {
             window: None,
             engine: Some(engine),
             api,
+            api_host,
             ui,
             updates: UpdateController::new(
                 semver::Version::parse(probs_core::VERSION)
                     .unwrap_or_else(|_| semver::Version::new(0, 0, 0)),
-                Settings::load(),
+                settings,
             ),
             next_repaint: None,
             fatal: None,
@@ -423,6 +406,14 @@ impl App {
             .run_ui(raw_input, |root| ui::show(root, ui_state, info, updates));
         w.egui_state
             .handle_platform_output(&w.window, output.platform_output);
+        if std::mem::take(&mut self.ui.api.restart)
+            && let Some(engine) = &self.engine
+        {
+            // The old server lets go of the port first.
+            self.api = None;
+            let settings = &self.updates.settings.api;
+            self.api = start_api(&engine.handle(), &self.api_host, settings, &mut self.ui);
+        }
         if let (Some(render), Some(workspace)) = (&w.render, &self.ui.workspace) {
             let wanted = workspace.editor_target();
             if wanted != w.editor_sent {
@@ -694,4 +685,40 @@ fn start_engine(prefs: &WorkspacePrefs, config: EngineConfig) -> (Engine, Option
         }
     }
     (Engine::start(Project::starter(), None, config), None)
+}
+
+/// Starts the API with this Mac's settings, and says how it went in the
+/// status bar and Settings. `PROBS_API_BIND` (e.g. 127.0.0.1:7071) runs a
+/// second copy beside an installed one, for development.
+fn start_api(
+    engine: &probs_core::EngineHandle,
+    host: &Arc<dyn ApiHost>,
+    settings: &crate::settings::ApiSettings,
+    ui: &mut ui::UiState,
+) -> Option<ApiServer> {
+    let bind = std::env::var("PROBS_API_BIND")
+        .ok()
+        .and_then(|b| b.parse().ok())
+        .unwrap_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], settings.port)));
+    let config = ApiConfig {
+        bind,
+        token: settings.token(),
+        host: Arc::clone(host),
+        advertise: true,
+    };
+    match ApiServer::start(engine.clone(), config) {
+        Ok(api) => {
+            ui.api_status = Some(tf("api-listening", &[("port", &api.addr().port())]));
+            ui.api.addr = Some(api.addr());
+            ui.api.error = None;
+            Some(api)
+        }
+        Err(e) => {
+            tracing::warn!(%bind, error = %e, "the API could not start");
+            ui.api_status = Some(t("api-off").to_owned());
+            ui.api.addr = None;
+            ui.api.error = Some(tf("api-failed", &[("port", &bind.port()), ("error", &e)]));
+            None
+        }
+    }
 }

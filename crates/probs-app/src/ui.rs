@@ -41,6 +41,8 @@ pub(crate) struct UiState {
     pub(crate) workspace: Option<crate::workspace::Workspace>,
     /// What the status bar says about the API, e.g. "API on port 7070".
     pub(crate) api_status: Option<String>,
+    /// Settings → Remote control.
+    pub(crate) api: crate::api_ui::ApiView,
 }
 
 impl UiState {
@@ -95,19 +97,27 @@ pub(crate) fn show(
         state.licences_open = crate::licences::dialog(ui.ctx());
     }
     if state.settings_open {
-        state.settings_open = settings_dialog(ui.ctx(), updates);
+        state.settings_open = settings_dialog(ui.ctx(), updates, &mut state.api);
     }
     update_dialog::dialog(ui.ctx(), updates, state.outputs_engaged);
 }
 
 /// The Settings dialog (ProBS → Settings…). Returns whether it stays open.
-fn settings_dialog(ctx: &egui::Context, updates: &mut UpdateController) -> bool {
+fn settings_dialog(
+    ctx: &egui::Context,
+    updates: &mut UpdateController,
+    api: &mut crate::api_ui::ApiView,
+) -> bool {
     let mut keep_open = true;
     let response = egui::Modal::new(egui::Id::unique("probs.settings")).show(ctx, |ui| {
         ui.set_width(520.0);
         ui.heading(t("settings"));
         ui.add_space(10.0);
         update_dialog::settings_section(ui, updates);
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(6.0);
+        crate::api_ui::section(ui, updates, api);
         #[cfg(target_os = "macos")]
         {
             ui.add_space(14.0);

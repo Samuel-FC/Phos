@@ -305,7 +305,7 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
     get(
         "/api/v1/ws",
         "Events",
-        "WebSocket: pushes engine events, takes {\"id\", \"command\"} and answers with an ack carrying the same id. See the docs page.",
+        "WebSocket: pushes engine events, takes {\"id\", \"command\"} and answers with an ack carrying the same id, in order. {\"subscribe\": [\"status\"]} pushes the Status whenever it changes. See the docs page.",
         Answer::Other("WebSocket upgrade"),
     ),
 ];
