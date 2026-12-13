@@ -175,7 +175,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-09 | Scene items: + per scene, built-in fixed items, copy/paste, library filters | Components | B | See the Trello card for the decisions. |
 | FB-11 | Snap to the safe-area borders | UI/UX | B | With Safe areas and Snap on, layers snap to the action-safe and title-safe borders too. |
 | FB-10 | Slideshow redesign: slides as stacks of components | Inputs & Media | C (after M6) | Design questions first (on the card), then build. |
-| FB-12 | UI simplifications | UI/UX | (Samuel decides) | Screen info and stats into the screen's Settings; link and gear icons; an on/off dot before the screen name; To Black/To Logo and Engage Outputs out of the toolbar; Studio/Direct into a new Settings → View tab. Plan on the card. |
+| FB-12 | UI simplifications | UI/UX | D (after M6, before FB-10) | Screen info and stats into the screen's Settings; link and gear icons; an on/off dot before the screen name; To Black/To Logo and Engage Outputs out of the toolbar; Studio/Direct into a new Settings → View tab. Plan on the card. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

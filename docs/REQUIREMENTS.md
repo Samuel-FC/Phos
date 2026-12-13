@@ -117,6 +117,10 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-13 | M6: how is the API protected? | **Token off by default.** Settings gets the API port and a **Require token** switch with a generated token to copy into Companion and the web remote. |
 | 2026-12-13 | M6: how far does the Companion module go? | **Build and package it** in the repo; Samuel loads it into Companion as a developer module. Submitting it to Bitfocus comes later, after use. The church runs **Companion 5.0.1**. |
 | 2026-12-13 | M6: what does the web remote have? | Scenes, Transition All, lyrics next/prev/clear, timers and messages (plan), plus **Bible next/prev/clear** and the **current song's slide list** to tap. No thumbnails or panic buttons in the remote. |
+| 2026-12-13 | FB-12 (UI simplifications): when? | **Next, before FB-10**, built on dev and released to test as an rc (like batches A and B). |
+| 2026-12-13 | FB-12: does panic leave the API too? | **App UI only.** To Black/To Logo leave the toolbar and screen columns; the API, Companion and the per-screen logo keep panic. A screen in panic still shows BLACK/LOGO and a **Restore** button in the app. |
+| 2026-12-13 | FB-12: per-screen Studio/Direct? | **Keep it.** Settings → View sets the mode for all screens; a screen's own Settings can still override it. |
+| 2026-12-13 | FB-12: one action for all outputs? | **Menu item only:** no toolbar button; the menu bar's **Outputs** menu keeps Engage All Outputs (⌘1) and Disengage All Outputs (⌘.). Each screen's dot toggles that screen. |
 
 ## 3. Derived functional rules
 

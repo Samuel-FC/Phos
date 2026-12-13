@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use egui::RichText;
 
-use crate::fonts;
 use crate::i18n::{t, tf};
 use crate::settings::ApiSettings;
 use crate::theme::palette;
@@ -34,8 +33,6 @@ const LAN_REFRESH: Duration = Duration::from_secs(5);
 
 pub(crate) fn section(ui: &mut egui::Ui, updates: &mut UpdateController, view: &mut ApiView) {
     let saved = updates.settings.api.clone();
-    ui.label(RichText::new(t("remote-control")).font(fonts::semibold(15.0)));
-    ui.add_space(4.0);
     if let Some(addr) = view.addr {
         ui.horizontal_wrapped(|ui| {
             ui.label(
