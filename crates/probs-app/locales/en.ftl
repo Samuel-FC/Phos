@@ -60,6 +60,16 @@ move-down = Move Down
 exclude-here = Exclude on This Screen
 include-here = Include on This Screen
 delete-scene = Delete Scene
+move-to-section = Move to Section
+no-section = No Section
+new-section-here = New Section Here
+new-section-here-hint = Puts a section header above this scene: it and the scenes below it join the new section
+add-section = + Section
+add-section-hint = Adds a section header at the end of the list. Drag scenes below it.
+section-default-name = Section { $n }
+new-scene-here = New Scene Here
+delete-section = Delete Section
+delete-section-hint = Removes the header only: its scenes join the section above
 
 ## Layers
 layers = LAYERS
@@ -72,6 +82,11 @@ bring-forward = Bring Forward
 send-backward = Send Backward
 copy-layers-to = Copy Layers to Screen
 remove-layer = Remove Layer
+add-layer-hint = Make a new element here, or place a built-in or library one
+from-library = From Library
+copy-layer = Copy
+paste-layer = Paste
+paste-layer-copy = Paste as Copy
 remove = Remove
 
 ## Inspector
@@ -101,9 +116,12 @@ tab-timers = Timers & Messages
 tab-audio = Audio
 tab-media-later = The media browser arrives in M3.
 tab-audio-later = Audio routing arrives in M6.
-elements-hint = Drag an element onto a layer stack to place it.
+elements-hint = Drag an element onto a layer stack to place it. Lyrics, Bible, clock and stage message are built in: place them with + in a scene.
 new-element = + New Element
-no-elements = No elements yet. Use “+ New Element”.
+no-elements = No elements yet. Use “+ New Element”, or + in a scene’s layers.
+no-elements-match = No elements match.
+filter-all = All
+search-elements = Search
 delete-element = Delete Element
 delete-element-hint = Also removes it from every scene
 kind-colour = Colour
