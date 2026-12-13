@@ -18,31 +18,16 @@ pub fn run(mut args: Args) -> Result<()> {
     let check = args.flag("--check");
     args.finish()?;
 
+    // The app, then the web remote it serves to browsers (M6-05), which is
+    // built for WebAssembly from its own crate.
     let root = root();
-    let out = Command::new("cargo")
-        .current_dir(&root)
-        .args([
-            "about",
-            "generate",
-            "--manifest-path",
-            "crates/probs-app/Cargo.toml",
-            "--config",
-            "about.toml",
-            // Only the crate sources on disk: the same output on every machine.
-            "--offline",
-            "--locked",
-            "--fail",
-            "packaging/notices.hbs",
-        ])
-        .output()
-        .context("could not run cargo-about: install it with `brew install cargo-about`")?;
-    if !out.status.success() {
-        bail!(
-            "cargo about failed:\n{}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    let generated = normalize(&String::from_utf8(out.stdout)?);
+    let app = generate("crates/probs-app/Cargo.toml", None, "packaging/notices.hbs")?;
+    let remote = generate(
+        "web-remote/Cargo.toml",
+        Some("wasm32-unknown-unknown"),
+        "packaging/notices-remote.hbs",
+    )?;
+    let generated = normalize(&format!("{app}\n{remote}"));
     let path = root.join(OUTPUT);
     let current = std::fs::read_to_string(&path).unwrap_or_default();
 
@@ -58,6 +43,37 @@ pub fn run(mut args: Args) -> Result<()> {
         println!("wrote {OUTPUT}");
     }
     Ok(())
+}
+
+/// Runs cargo-about for one crate and returns the text it renders.
+fn generate(manifest: &str, target: Option<&str>, template: &str) -> Result<String> {
+    let mut about = Command::new("cargo");
+    about.current_dir(root()).args([
+        "about",
+        "generate",
+        "--manifest-path",
+        manifest,
+        "--config",
+        "about.toml",
+        // Only the crate sources on disk: the same output on every machine.
+        "--offline",
+        "--locked",
+        "--fail",
+    ]);
+    if let Some(target) = target {
+        about.args(["--target", target]);
+    }
+    let out = about
+        .arg(template)
+        .output()
+        .context("could not run cargo-about: install it with `brew install cargo-about`")?;
+    if !out.status.success() {
+        bail!(
+            "cargo about failed for {manifest}:\n{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(out.stdout)?)
 }
 
 /// Unix line endings and no trailing spaces, whatever the crates ship.

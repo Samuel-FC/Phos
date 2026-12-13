@@ -765,6 +765,52 @@ mod tests {
         };
         show(&mut workspace, &mut new_updates(), "workspace");
 
+        // Long names and many elements (FB-02, FB-03): the columns keep
+        // their width, names are cut off, every element tile has the same
+        // size; selecting an element shows the inspector again (FB-05).
+        let long = "Announcements, church family news and the offering before the sermon";
+        let mut commands = vec![
+            serde_json::json!({"type":"scene.create","name":long}),
+            serde_json::json!({"type":"scene.duplicate","scene":"Worship"}),
+            serde_json::json!({"type":"item.add","screen":"LED wall","scene":"Welcome","source":"Lyrics"}),
+        ];
+        for n in 1..=14 {
+            let name = if n % 3 == 0 {
+                format!("{long} {n}")
+            } else {
+                format!("Element {n}")
+            };
+            commands.push(
+                serde_json::json!({"type":"source.create","name":name,"kind":{"type":"text"}}),
+            );
+        }
+        // Sections (FB-08): one open with a colour, one collapsed holding
+        // the live scene's neighbour, so its header shows dots and a count.
+        commands.extend([
+            serde_json::json!({"type":"section.create","name":"Worship set","color":"#6fdc9f","scene":"Worship"}),
+            serde_json::json!({"type":"section.create","name":"After the service","scene":long}),
+            serde_json::json!({"type":"section.set_collapsed","section":"After the service","collapsed":true}),
+        ]);
+        for command in commands {
+            let command: probs_core::Command = serde_json::from_value(command).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let lyrics = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Lyrics")
+            .unwrap()
+            .id;
+        if let Some(w) = &mut workspace.workspace {
+            w.select_source_for_test(lyrics);
+        }
+        show(&mut workspace, &mut new_updates(), "workspace-long-names");
+        if let Some(w) = &mut workspace.workspace {
+            w.clear_selection_for_test();
+        }
+
         // The canvas editor on the Side screen's Welcome scene, logo selected.
         let snap = h.snapshot();
         let side = snap
@@ -808,6 +854,24 @@ mod tests {
             w.edit_for_test(side.id, welcome, logo_item);
         }
         show(&mut workspace, &mut new_updates(), "canvas-editor");
+
+        // FB-01: Done closes the editor, and the render thread lets go of the
+        // editor's canvas before the UI paints its last frame with it. That
+        // frame must still paint: destroying the texture made the submission
+        // a wgpu validation error, and the app crashed on Done.
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::Editor(None))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while render.editor.lock().unwrap().is_some() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            render.editor.lock().unwrap().is_none(),
+            "the editor stopped"
+        );
+        show(&mut workspace, &mut new_updates(), "canvas-editor-closing");
 
         // A slideshow of two images, selected: its inspector.
         let command: probs_core::Command = serde_json::from_value(serde_json::json!({
@@ -936,7 +1000,10 @@ mod tests {
             settings_open: true,
             ..Default::default()
         };
+        settings.api.addr = Some(std::net::SocketAddr::from(([0, 0, 0, 0], 7070)));
         let mut checked = new_updates();
+        checked.settings.api.require_token = true;
+        checked.settings.api.token = "5f0c2e9a8b7d4c13a6e1f0b2d3c4e5f6".into();
         checked.phase = Phase::UpToDate;
         checked.last_checked = std::time::Instant::now().checked_sub(Duration::from_secs(180));
         show(&mut settings, &mut checked, "settings");

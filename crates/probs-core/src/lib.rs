@@ -22,6 +22,7 @@ pub mod outputs;
 pub mod persist;
 pub mod props;
 pub mod songs;
+pub mod status;
 pub mod timers;
 
 pub use apply::{CommandError, Reply};

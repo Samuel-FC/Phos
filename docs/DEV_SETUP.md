@@ -61,6 +61,13 @@ brew install cargo-nextest minisign cargo-about actionlint
 | `cargo-about` | Regenerating the third-party licences after a dependency change: `cargo xtask notices` (CI runs `--check`). |
 | `actionlint` | Linting `.github/workflows/*.yml` before pushing. |
 
+Two more for the integrations (M6):
+```bash
+cargo install trunk --version 0.22.2 --locked   # builds the web remote (CI pins the same version)
+brew install node                               # the Companion module (TypeScript); Node 22 or newer
+```
+`rust-toolchain.toml` lists the `wasm32-unknown-unknown` target, so rustup installs it with the pinned toolchain. trunk downloads the matching `wasm-bindgen` and `wasm-opt` on its first build.
+
 Versions and release notes come from `cargo xtask release-version` and `release-notes`, so `git-cliff` is no longer needed (ADR-015).
 
 These Homebrew packages come prebuilt and do **not** install Homebrew's `rust`, which would clash with rustup.
@@ -84,7 +91,8 @@ cargo nextest run --workspace                         # tests
 cargo clippy --workspace --all-targets -- -D warnings # lints, as CI runs them
 cargo fmt --all                                       # format
 cargo xtask                                           # list the build tasks
-cargo xtask bundle                                    # build and sign target/dist/ProBS.app
+cargo xtask remote                                    # build the web remote into web-remote/dist
+cargo xtask bundle                                    # web remote, then build and sign target/dist/ProBS.app
 cargo xtask dist --version 0.1.0-rc.1 --unsigned      # dmg, zip, SHA256SUMS (CI signs)
 cargo xtask notices                                   # regenerate the third-party licences
 cargo xtask icon                                      # re-render the app icon from its SVG
@@ -92,6 +100,8 @@ cargo xtask icon                                      # re-render the app icon f
 `cargo xtask` is an alias (`.cargo/config.toml`) for `cargo run --package xtask --`, so flags after `xtask` go to the task, not to cargo.
 
 The first debug build compiles dependencies with optimisations (ARCHITECTURE §3, Profiles), so it is slower than later builds.
+
+**Web remote:** run `cargo xtask remote` once before `cargo run`, and again after changing `web-remote/`; a debug app reads `web-remote/dist` from disk on every request, so reloading the page shows the new build without restarting ProBS. Without it, `/remote` says how to build it. Open it at `http://127.0.0.1:7070/remote/` (or the address in Settings → Remote control). **Companion module:** `cd integrations/companion-module-probs && npm ci && npm test`; see its README.
 
 ### Seeing the UI without a screen
 A test renders the real UI offscreen on the GPU. Set `PROBS_UI_SNAPSHOT_DIR` to also save each state as an image (main window, About, Licences, Settings, every state of the update dialog, the update badge):
@@ -101,6 +111,13 @@ PROBS_UI_SNAPSHOT_DIR=/tmp/probs-ui cargo test -p probs-app renders_the_ui -- --
 cd /tmp/probs-ui && for f in *.bmp; do sips -s format png "$f" --out "${f%.bmp}.png"; done
 ```
 This is how a Claude session checks the UI: a terminal cannot take screenshots without the Screen Recording permission. The native menu bar and window frame are not in these images; check those in the running app.
+
+### Checking the app from a Linux cloud session (no Mac attached)
+`probs-app` only builds on macOS. A cloud Claude session can still type-check it, run clippy and render the UI snapshots on a software Vulkan driver, with a throwaway copy that is never committed:
+1. `apt-get install -y libgtk-3-dev libxdo-dev mesa-vulkan-drivers libvulkan1`.
+2. Copy the repo without `target/` and `.git/` to a scratch folder. In the copy: add `features = ["gtk3"]` to `rfd` in the root `Cargo.toml`; add stub `audio`, `displays`, `image` (returns a solid picture) and `video` modules under `#[cfg(not(target_os = "macos"))]` to `probs-platform-macos`, plus a non-macOS dependency on `probs-media` and `raw-window-handle`; and replace `MonitorHandleExtMacOS::native_id` in `outputs.rs` with a stub.
+3. In the copy, run `CARGO_TARGET_DIR=<repo>/target cargo test -p probs-app` (with `PROBS_UI_SNAPSHOT_DIR` for images) and `cargo clippy -p probs-app --all-targets -- -D warnings`.
+CI's macOS job remains the real check.
 
 ### Running a second copy next to an installed ProBS
 An installed ProBS holds the API port 7070, and both would share `~/Library/Application Support/ProBS`. A dev copy can use its own port and a throwaway home folder (settings, recovery, `outputs.json` and logs all go there):
@@ -115,8 +132,6 @@ curl -s -X POST 127.0.0.1:7071/api/v1/command -H 'content-type: application/json
 | When | What | Why |
 |---|---|---|
 | M0-07 | Self-signed signing certificate | One-time setup **together with Samuel**; see RELEASING.md. Secrets go only into GitHub Secrets and a password manager, never into the repo or the chat. |
-| M6-04 | Node.js LTS (`brew install node`) | The Bitfocus Companion module is TypeScript. |
-| M6-05 | `trunk` and the `wasm32-unknown-unknown` target | Building the Leptos web remote. |
 | M7 | Blackmagic **Desktop Video** (driver) and the **DeckLink SDK** headers | DeckLink in and out. The SDK is downloaded from Blackmagic; it is not stored in the repo. |
 | M7 | **NDI runtime** (NDI Tools) | NDI in and out, loaded at runtime. |
 

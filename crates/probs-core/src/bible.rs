@@ -294,7 +294,7 @@ impl BibleLive {
     }
 
     /// The passage `next`/`previous` step through, and where it is.
-    fn deck(&self) -> Option<(Arc<Passage>, Option<usize>)> {
+    pub(crate) fn deck(&self) -> Option<(Arc<Passage>, Option<usize>)> {
         let shown = self
             .shown
             .as_ref()

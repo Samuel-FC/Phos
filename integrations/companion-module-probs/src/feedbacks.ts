@@ -1,0 +1,123 @@
+// Feedbacks: a button lights up when what it controls is on air. They read
+// the last status ProBS sent, so they cost nothing to check.
+
+import type { CompanionFeedbackDefinitions } from '@companion-module/base'
+import { sceneField, screenField } from './actions.js'
+import type ProbsInstance from './main.js'
+import type { ModuleSchema } from './main.js'
+import { matches, sceneOn, type Status } from './state.js'
+
+/** The app's own colours: red is on air, green is cued. */
+export const LIVE = 0xc62a2f
+export const CUED = 0x1f8a4c
+export const ACTIVE = 0x2f6fdb
+export const WARN = 0xd98c00
+const WHITE = 0xffffff
+
+const str = (options: Record<string, unknown>, key: string): string => String(options[key] ?? '').trim()
+
+export function feedbackDefinitions(self: ProbsInstance, status: Status): CompanionFeedbackDefinitions<ModuleSchema['feedbacks']> {
+	const now = () => self.status
+	const timer = {
+		id: 'timer',
+		type: 'dropdown' as const,
+		label: 'Timer',
+		choices: status.timers.map((t) => ({ id: t.id, label: t.name })),
+		default: status.timers[0]?.id ?? '',
+		allowCustom: true,
+	}
+	const findTimer = (wanted: string) => now().timers.find((t) => matches(t, wanted))
+	return {
+		scene_live: {
+			type: 'boolean',
+			name: 'Scene is on air',
+			description: 'Red while the scene is on program (on the screen chosen, or on any).',
+			defaultStyle: { bgcolor: LIVE, color: WHITE },
+			options: [sceneField(status), screenField(status, 'Any screen')],
+			callback: ({ options }) => sceneOn(now(), str(options, 'scene'), str(options, 'screen'), 'program'),
+		},
+		scene_cued: {
+			type: 'boolean',
+			name: 'Scene is cued',
+			description: 'Green while the scene is in preview (Studio mode).',
+			defaultStyle: { bgcolor: CUED, color: WHITE },
+			options: [sceneField(status), screenField(status, 'Any screen')],
+			callback: ({ options }) => sceneOn(now(), str(options, 'scene'), str(options, 'screen'), 'preview'),
+		},
+		lyrics_on_air: {
+			type: 'boolean',
+			name: 'Lyrics are on screen',
+			defaultStyle: { bgcolor: ACTIVE, color: WHITE },
+			options: [],
+			callback: () => now().lyrics.on_air,
+		},
+		lyrics_slide: {
+			type: 'boolean',
+			name: 'Lyrics: this slide is on screen',
+			defaultStyle: { bgcolor: LIVE, color: WHITE },
+			options: [{ id: 'position', type: 'number', label: 'Slide (1 is the first)', default: 1, min: 1, max: 999 }],
+			callback: ({ options }) => {
+				const lyrics = now().lyrics
+				return lyrics.on_air && lyrics.position === Number(options.position ?? 0) - 1
+			},
+		},
+		bible_on_air: {
+			type: 'boolean',
+			name: 'Bible verses are on screen',
+			defaultStyle: { bgcolor: ACTIVE, color: WHITE },
+			options: [],
+			callback: () => now().bible.on_air,
+		},
+		timer_running: {
+			type: 'boolean',
+			name: 'Timer is running',
+			defaultStyle: { bgcolor: CUED, color: WHITE },
+			options: [timer],
+			callback: ({ options }) => findTimer(str(options, 'timer'))?.running ?? false,
+		},
+		timer_ended: {
+			type: 'boolean',
+			name: 'Timer has reached zero',
+			defaultStyle: { bgcolor: LIVE, color: WHITE },
+			options: [timer],
+			callback: ({ options }) => findTimer(str(options, 'timer'))?.ended ?? false,
+		},
+		message_on_air: {
+			type: 'boolean',
+			name: 'Stage message is on screen',
+			defaultStyle: { bgcolor: WARN, color: WHITE },
+			options: [
+				{
+					id: 'message',
+					type: 'dropdown',
+					label: 'Message',
+					choices: [{ id: '', label: 'Any message' }, ...status.messages.map((m) => ({ id: m.id, label: m.name }))],
+					default: '',
+					allowCustom: true,
+				},
+			],
+			callback: ({ options }) => {
+				const wanted = str(options, 'message')
+				if (!wanted) return now().message !== null
+				return now().messages.some((m) => matches(m, wanted) && m.on_air)
+			},
+		},
+		panic: {
+			type: 'boolean',
+			name: 'Panic is active',
+			defaultStyle: { bgcolor: LIVE, color: WHITE },
+			options: [screenField(status, 'Any screen')],
+			callback: ({ options }) => {
+				const wanted = str(options, 'screen')
+				return now().screens.some((s) => (wanted === '' || matches(s, wanted)) && s.panic !== null)
+			},
+		},
+		outputs_engaged: {
+			type: 'boolean',
+			name: 'Outputs are on air',
+			defaultStyle: { bgcolor: LIVE, color: WHITE },
+			options: [],
+			callback: () => now().outputs_engaged,
+		},
+	}
+}

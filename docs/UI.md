@@ -103,6 +103,28 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Elements:** New Element has Bible verse and Bible reference. The reference has a Text style group "Reference": Book name (Full "Johannes 3:16" / Short "Joh 3:16") and Show the translation, per placement.
 - **About → Licences** lists the bundled Bible texts with their sources and rights.
 
+## Implemented (feedback batch A)
+- **Canvas editor:** Done and Esc no longer crash (FB-01).
+- **Elements tab:** every tile has the same size and wraps to the next row; long names end in "…" with the full name on hover (FB-02).
+- **Screen columns:** each column keeps its own width (drag the handle on its right; saved per screen in `workspace.json`). Screen, scene and layer names are cut off at the column width, with the full name on hover (FB-03).
+- **Scenes:** right-click → **Duplicate** ("<name> copy" below it, with every screen's layers) and Colour → **None** (FB-04, FB-06). **Drag a scene** up or down in any column; a blue line shows where it lands, and every column follows (FB-07).
+- **Layers:** **drag a layer** to restack it on that screen; the top of the list is the front (FB-07). This also works in the canvas editor's layer list.
+- **Inspector:** hidden when nothing is selected; × closes it and clears the selection; selecting a layer or element brings it back. **Inspector** in the status bar and **⌥⌘I** show or hide it (FB-05).
+
+## Implemented (feedback batch B)
+- **Selection:** a click on an empty spot of the screen columns (or of the Elements tab) clears the selection, so the inspector closes, as in the canvas editor (FB-05 follow-up).
+- **Canvas editor:** with **Safe areas** and **Snap** on, layers also snap to the action-safe and title-safe borders, with the guide line shown (FB-11).
+- **Sections (FB-08):** **+ Section** under a scene list adds a header at the end (and asks for its name); a scene's right-click → **New Section Here** puts a header right above it. A header shows its colour, ▸/▾, title and scene count. Click it to fold its scenes away in every column; while folded, a red or green dot says one of its scenes is live or in preview on that screen. Right-click a header: Rename, Colour (with None), **New Scene Here**, Delete Section (the scenes stay and join the section above). Drag a header to move the section with its scenes; drag a scene onto another section's rows or onto a header to move it there (just below a header: first in it; just above: last in the section before). A scene's right-click also has **Move to Section ▸**. **+ Scene** now puts the new scene right below the scene the column shows, in its section.
+- **Scene items (FB-09):** the **+** next to LAYERS makes a new element and places it in that scene at once: Text, Colour, Image…, Video…, Audio…, Slideshow from Folder…/Images…, Timer ▸, and the built-in ones. **From Library ▸** places an existing element. **Built-in elements**: Current and Next lyrics, Bible verse and reference, Clock and Stage message exist once per project, are no longer in the Elements tab or under + New Element, and are placed with +; their style stays per placement. Older projects with more than one of them are merged on opening, each placement keeping its look.
+- **Copy and paste (FB-09):** **⌘C** copies the selected layer; **⌘V** pastes it as the same element (same position, scaled to the canvas, size and style) into the scene of the column worked in last, or of the canvas editor; **⇧⌘V** pastes an independent copy ("<name> copy"). Both are undoable, and also in the layer's right-click menu and the + menu. There is no Edit menu on purpose (it would take ⌘C/⌘V from text fields).
+- **Elements tab (FB-09):** chips All · Text · Image · Video · Audio · Slideshow · Colour · Timer, and a search field.
+
+## Implemented (M6: API and control)
+- **Settings → Remote control:** the port (Apply restarts the API), **Require token** (off by default) with the token, Copy and New Token, a link to the API docs, and the **web remote's address** on this Mac's network with Copy and Open (with the token on, both carry it, so the link connects at once).
+- **API docs** at `http://<Mac>:7070/api/docs`: every route and command, with Send/Run buttons.
+- **Web remote** at `http://<Mac>:7070/remote/` (or just `http://<Mac>:7070`), as in the mockup's Remote board: scenes (tap to cue; red LIVE, green PREVIEW), Transition All, lyrics Prev/Next/Clear and the selected song's slides to tap, Bible Prev/Next/Clear, timers Start/Stop/Reset, saved stage messages and a typed one. One column on a phone; two on an iPad (scenes, timers and messages left; lyrics and Bible right). It asks for the token when one is required, shows refusals at the bottom, and reconnects by itself (at once when a phone wakes).
+- **Companion module:** import `companion-probs-<version>.tgz` from the release on Companion's Modules page, add a ProBS connection, and drag the presets onto a page (`integrations/companion-module-probs/companion/HELP.md`).
+
 ## Mockups
 The interactive design canvas is a private Claude artifact: https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (slug `773b8a8f-55a1-4dd7-b9c1-184c6ee15214`). Its sources are copied to `mockups/canvas/`, and the design language is in `mockups/README.md`. It has these boards:
 1. **Main** (interactive): toolbar, four screen columns (LED wall, Side screen, Stage, Livestream) with Live/Preview monitors, scene list and layer stack. It also has the Studio/Direct toggle with per-screen override, Transition All, an excluded scene, an inspector with inherited/overridden properties, and the lyrics dock driving the Current/Next components.
@@ -115,5 +137,6 @@ The interactive design canvas is a private Claude artifact: https://claude.ai/ar
 All texts in the mockups are public domain (e.g. *Amazing Grace*, SV/KJV/WEB).
 
 ## Feedback log
-Record Samuel's mockup feedback here, with dates, and the changes it leads to.
-- *(none yet)*
+Record Samuel's mockup feedback here, with dates, and the changes it leads to. Feedback on the app itself arrives on Trello (list "Bugs, Changes and Wishes"; PLAN.md "Feedback").
+- **2026-12-13, first app test (FB-01–FB-10):** crash on Done in the canvas editor, squished element tiles, linked column widths and long names shifting the layout, no way to clear a scene colour, the inspector takes room when nothing is selected, no Duplicate, no drag-and-drop reordering, plus wishes: scene sections, a + per scene with built-in fixed items and copy/paste, and slides as stacks of components. Batch A is built (see "Implemented (feedback batch A)").
+- **2026-12-13, test of v0.6.1-rc.1:** FB-01–FB-07 work. FB-05 follow-up: a click on an empty spot of the main screen should deselect, as in the canvas editor. New wish FB-11: snap to the safe-area borders. Built in batch B with FB-08 and FB-09 (see "Implemented (feedback batch B)").

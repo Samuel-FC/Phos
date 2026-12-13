@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock;
 use crate::command::{Command, Ref};
-use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SourceId, TimerId};
+use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SectionId, SourceId, TimerId};
 use crate::live::LiveState;
 use crate::model::{
-    Mode, Project, SceneDef, SceneInstance, SceneItem, Screen, Size, Source, SourceKind,
-    StageMessage, TimerDef, TimerKind, Transform,
+    Mode, Project, SceneDef, SceneInstance, SceneItem, SceneSection, Screen, Size, Source,
+    SourceKind, StageMessage, TimerDef, TimerKind, Transform,
 };
 use crate::timers::{self, MessageContent, TimerAction};
 
@@ -147,20 +147,39 @@ pub fn apply(
             Reply::default()
         }
 
-        Command::SceneCreate { name, color } => {
+        Command::SceneCreate {
+            name,
+            color,
+            after,
+            section,
+        } => {
             let mut scene = SceneDef::new(non_empty(name)?);
             scene.color = *color;
+            // At the end of its section unless right below `after`; the
+            // list is put back in section order below.
+            let mut index = project.scenes.len();
+            if let Some(after) = after {
+                let after = resolve_scene(project, after)?;
+                let at = scene_index(project, after)?;
+                scene.section = project.scenes[at].section;
+                index = at + 1;
+            } else if let Some(section) = section {
+                scene.section = Some(resolve_section(project, section)?);
+            } else {
+                scene.section = project.sections.last().map(|s| s.id);
+            }
             let id = scene.id;
             for screen in &mut project.screens {
                 screen.instances.insert(id, SceneInstance::default());
             }
-            project.scenes.push(scene);
+            project.scenes.insert(index, scene);
             Reply::created(id)
         }
         Command::SceneUpdate {
             scene,
             name,
             color,
+            clear_color,
             hotkey,
         } => {
             let id = resolve_scene(project, scene)?;
@@ -173,13 +192,57 @@ pub fn apply(
             if let Some(name) = name {
                 s.name = name;
             }
-            if let Some(color) = color {
+            if *clear_color {
+                s.color = None;
+            } else if let Some(color) = color {
                 s.color = Some(*color);
             }
             if let Some(hotkey) = hotkey {
                 s.hotkey = (!hotkey.is_empty()).then(|| hotkey.clone());
             }
             Reply::default()
+        }
+        Command::SceneDuplicate { scene, name } => {
+            let id = resolve_scene(project, scene)?;
+            let index = project
+                .scenes
+                .iter()
+                .position(|s| s.id == id)
+                .ok_or_else(|| CommandError::not_found("scene", id))?;
+            let original = &project.scenes[index];
+            let name = match name {
+                Some(name) => non_empty(name)?,
+                None => copy_name(&original.name, |n| {
+                    project
+                        .scenes
+                        .iter()
+                        .any(|s| s.name.eq_ignore_ascii_case(n))
+                }),
+            };
+            let mut copy = SceneDef::new(name);
+            copy.color = original.color;
+            copy.section = original.section;
+            let new_id = copy.id;
+            for screen in &mut project.screens {
+                let instance = screen
+                    .instances
+                    .get(&id)
+                    .map(|i| SceneInstance {
+                        excluded: i.excluded,
+                        items: i
+                            .items
+                            .iter()
+                            .map(|item| SceneItem {
+                                id: ItemId::new(),
+                                ..item.clone()
+                            })
+                            .collect(),
+                    })
+                    .unwrap_or_default();
+                screen.instances.insert(new_id, instance);
+            }
+            project.scenes.insert(index + 1, copy);
+            Reply::created(new_id)
         }
         Command::SceneDelete { scene } => {
             let id = resolve_scene(project, scene)?;
@@ -190,9 +253,100 @@ pub fn apply(
             live.retain_valid(project);
             Reply::default()
         }
-        Command::SceneMove { scene, index } => {
+        Command::SceneMove {
+            scene,
+            index,
+            section,
+            no_section,
+        } => {
             let id = resolve_scene(project, scene)?;
-            move_to(&mut project.scenes, |s| s.id == id, *index);
+            let target = if *no_section {
+                None
+            } else if let Some(section) = section {
+                Some(resolve_section(project, section)?)
+            } else {
+                project.scene(id).and_then(|s| s.section)
+            };
+            let mut moving = project.scenes.remove(scene_index(project, id)?);
+            moving.section = target;
+            // Before the `index`th scene of the group, or after its last
+            // (or anywhere when the group is empty: sorted below).
+            let group: Vec<usize> = (0..project.scenes.len())
+                .filter(|&i| project.scenes[i].section == target)
+                .collect();
+            let at = match (group.get(*index), group.last()) {
+                (Some(&i), _) => i,
+                (None, Some(&last)) => last + 1,
+                (None, None) => project.scenes.len(),
+            };
+            project.scenes.insert(at, moving);
+            Reply::default()
+        }
+
+        Command::SectionCreate { name, color, scene } => {
+            let mut section = SceneSection::new(non_empty(name)?);
+            section.color = *color;
+            let id = section.id;
+            match scene {
+                Some(scene) => {
+                    let scene = resolve_scene(project, scene)?;
+                    let at = scene_index(project, scene)?;
+                    let old = project.scenes[at].section;
+                    let index = match old {
+                        Some(old) => section_index(project, old)? + 1,
+                        None => 0,
+                    };
+                    project.sections.insert(index, section);
+                    for s in project.scenes[at..]
+                        .iter_mut()
+                        .take_while(|s| s.section == old)
+                    {
+                        s.section = Some(id);
+                    }
+                }
+                None => project.sections.push(section),
+            }
+            Reply::created(id)
+        }
+        Command::SectionUpdate {
+            section,
+            name,
+            color,
+            clear_color,
+        } => {
+            let id = resolve_section(project, section)?;
+            let name = name.as_deref().map(non_empty).transpose()?;
+            let index = section_index(project, id)?;
+            let s = &mut project.sections[index];
+            if let Some(name) = name {
+                s.name = name;
+            }
+            if *clear_color {
+                s.color = None;
+            } else if let Some(color) = color {
+                s.color = Some(*color);
+            }
+            Reply::default()
+        }
+        Command::SectionDelete { section } => {
+            let id = resolve_section(project, section)?;
+            let index = section_index(project, id)?;
+            let above = index.checked_sub(1).map(|i| project.sections[i].id);
+            project.sections.remove(index);
+            for scene in project.scenes.iter_mut().filter(|s| s.section == Some(id)) {
+                scene.section = above;
+            }
+            Reply::default()
+        }
+        Command::SectionMove { section, index } => {
+            let id = resolve_section(project, section)?;
+            move_to(&mut project.sections, |s| s.id == id, *index);
+            Reply::default()
+        }
+        Command::SectionSetCollapsed { section, collapsed } => {
+            let id = resolve_section(project, section)?;
+            let index = section_index(project, id)?;
+            project.sections[index].collapsed = *collapsed;
             Reply::default()
         }
         Command::SceneSetExcluded {
@@ -511,6 +665,12 @@ pub fn apply(
             Reply::default()
         }
 
+        // A built-in element exists once: "creating" one gives the one there
+        // is (made now if needed), so older scripts keep working.
+        Command::SourceCreate { name, kind, props } if kind.is_builtin() => {
+            let id = builtin(project, kind, Some(&non_empty(name)?));
+            Reply::created(id)
+        }
         Command::SourceCreate { name, kind, props } => {
             let mut source = Source::new(non_empty(name)?, kind.clone());
             if let Some(props) = props {
@@ -523,6 +683,15 @@ pub fn apply(
         Command::SourceUpdate { source, name, kind } => {
             let id = resolve_source(project, source)?;
             let name = name.as_deref().map(non_empty).transpose()?;
+            if let Some(kind) = kind
+                && kind.is_builtin()
+                && project.builtin(kind).is_some_and(|other| other != id)
+            {
+                return Err(CommandError::invalid(format!(
+                    "the project already has its {} element",
+                    kind.label()
+                )));
+            }
             let s = source_mut(project, id)?;
             if let Some(name) = name {
                 s.name = name;
@@ -546,6 +715,15 @@ pub fn apply(
         }
         Command::SourceDelete { source } => {
             let id = resolve_source(project, source)?;
+            if project
+                .sources
+                .get(&id)
+                .is_some_and(|s| s.kind.is_builtin())
+            {
+                return Err(CommandError::invalid(
+                    "a built-in element cannot be deleted; remove its layers instead",
+                ));
+            }
             project.sources.shift_remove(&id);
             for screen in &mut project.screens {
                 for instance in screen.instances.values_mut() {
@@ -568,6 +746,80 @@ pub fn apply(
             let item = SceneItem::new(source, transform.unwrap_or(Transform::fill(s.canvas)));
             let id = item.id;
             s.instances.entry(scene).or_default().items.push(item);
+            Reply::created(id)
+        }
+        Command::ItemCreate {
+            screen,
+            scene,
+            kind,
+            name,
+            props,
+            transform,
+        } => {
+            let screen = resolve_screen(project, screen)?;
+            let scene = resolve_scene(project, scene)?;
+            let name = name.as_deref().map(non_empty).transpose()?;
+            let source = if kind.is_builtin() {
+                builtin(project, kind, None)
+            } else {
+                let mut source = Source::new(
+                    name.unwrap_or_else(|| kind.label().to_owned()),
+                    kind.clone(),
+                );
+                if let Some(props) = props {
+                    source.props = source.props.merged(props);
+                }
+                let id = source.id;
+                project.sources.insert(id, source);
+                id
+            };
+            let s = screen_mut(project, screen)?;
+            let item = SceneItem::new(source, transform.unwrap_or(Transform::fill(s.canvas)));
+            let id = item.id;
+            s.instances.entry(scene).or_default().items.push(item);
+            Reply::created(id)
+        }
+        Command::ItemCopy {
+            item,
+            screen,
+            scene,
+            independent,
+        } => {
+            let (from, _, original) = project
+                .item(*item)
+                .ok_or_else(|| CommandError::not_found("item", item))?;
+            let original = original.clone();
+            let from_size = project.screen(from).map(|s| s.canvas);
+            let screen = resolve_screen(project, screen)?;
+            let scene = resolve_scene(project, scene)?;
+            let mut copy = SceneItem {
+                id: ItemId::new(),
+                ..original
+            };
+            if *independent
+                && let Some(element) = project.sources.get(&copy.source)
+                && !element.kind.is_builtin()
+            {
+                let name = copy_name(&element.name, |n| {
+                    project
+                        .sources
+                        .values()
+                        .any(|s| s.name.eq_ignore_ascii_case(n))
+                });
+                let element = Source {
+                    id: SourceId::new(),
+                    name,
+                    ..element.clone()
+                };
+                copy.source = element.id;
+                project.sources.insert(element.id, element);
+            }
+            let target = screen_mut(project, screen)?;
+            if let Some(from_size) = from_size {
+                copy.transform = copy.transform.scaled(from_size, target.canvas);
+            }
+            let id = copy.id;
+            target.instances.entry(scene).or_default().items.push(copy);
             Reply::created(id)
         }
         Command::ItemUpdate {
@@ -700,6 +952,7 @@ pub fn apply(
             ));
         }
     };
+    project.order_scenes();
     let media_after = crate::live::media_on_air(project, live);
     if media_after != media_before {
         live.follow_media(&media_before, &media_after);
@@ -764,6 +1017,42 @@ pub fn resolve_scene(project: &Project, r: &Ref) -> Result<SceneId, CommandError
         r,
         project.scenes.iter().map(|s| (s.id, s.name.clone())),
     )
+}
+
+pub fn resolve_section(project: &Project, r: &Ref) -> Result<SectionId, CommandError> {
+    resolve(
+        "section",
+        r,
+        project.sections.iter().map(|s| (s.id, s.name.clone())),
+    )
+}
+
+fn scene_index(project: &Project, id: SceneId) -> Result<usize, CommandError> {
+    project
+        .scenes
+        .iter()
+        .position(|s| s.id == id)
+        .ok_or_else(|| CommandError::not_found("scene", id))
+}
+
+fn section_index(project: &Project, id: SectionId) -> Result<usize, CommandError> {
+    project
+        .sections
+        .iter()
+        .position(|s| s.id == id)
+        .ok_or_else(|| CommandError::not_found("section", id))
+}
+
+/// The built-in element of `kind`, made (named `name`, or after its kind)
+/// when the project has none yet.
+fn builtin(project: &mut Project, kind: &SourceKind, name: Option<&str>) -> SourceId {
+    if let Some(id) = project.builtin(kind) {
+        return id;
+    }
+    let source = Source::new(name.unwrap_or(kind.label()), kind.clone());
+    let id = source.id;
+    project.sources.insert(id, source);
+    id
 }
 
 pub fn resolve_source(project: &Project, r: &Ref) -> Result<SourceId, CommandError> {
@@ -838,6 +1127,18 @@ fn check_size(size: Size) -> Result<(), CommandError> {
         )));
     }
     Ok(())
+}
+
+/// "<name> copy", or "<name> copy 2", 3, … when that name is taken.
+fn copy_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let first = format!("{name} copy");
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| format!("{name} copy {n}"))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or(first)
 }
 
 /// Moves the element matching `is` to `index` (clamped to the end).
@@ -1071,12 +1372,329 @@ mod tests {
     }
 
     #[test]
+    fn scene_colour_can_be_cleared() {
+        let mut f = Fixture::new();
+        f.ok(r##"{"type":"scene.create","name":"Welcome","color":"#c82828"}"##);
+        assert!(f.project.scenes[0].color.is_some());
+        f.ok(r#"{"type":"scene.update","scene":"Welcome","name":"Hello"}"#);
+        assert!(f.project.scenes[0].color.is_some(), "left out = unchanged");
+        f.ok(r#"{"type":"scene.update","scene":"Hello","clear_color":true}"#);
+        assert_eq!(f.project.scenes[0].color, None);
+    }
+
+    #[test]
+    fn duplicate_copies_every_screens_layers() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"screen.create","name":"Side"}"#);
+        f.ok(r##"{"type":"scene.create","name":"Intro","color":"#010203"}"##);
+        f.ok(r#"{"type":"scene.create","name":"Sermon"}"#);
+        f.ok(r#"{"type":"scene.update","scene":"Intro","hotkey":"F1"}"#);
+        f.ok(r#"{"type":"source.create","name":"Logo","kind":{"type":"color"}}"#);
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Intro","source":"Logo"}"#);
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Intro","source":"Logo"}"#);
+        f.ok(r#"{"type":"scene.set_excluded","screen":"Side","scene":"Intro","excluded":true}"#);
+        let intro = f.project.scenes[0].id;
+
+        let copy: SceneId = f
+            .ok(r#"{"type":"scene.duplicate","scene":"Intro"}"#)
+            .and_then(|id| id.parse().ok())
+            .expect("created");
+        let names: Vec<&str> = f.project.scenes.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Intro", "Intro copy", "Sermon"], "right below");
+        let scene = &f.project.scenes[1];
+        assert_eq!(scene.color, f.project.scenes[0].color);
+        assert_eq!(scene.hotkey, None, "hotkeys stay unique");
+
+        let [wall, side] = [0, 1].map(|i| &f.project.screens[i]);
+        let (old, new) = (&wall.instances[&intro].items, &wall.instances[&copy].items);
+        assert_eq!(new.len(), 2);
+        for (a, b) in old.iter().zip(new) {
+            assert_ne!(a.id, b.id, "new placements");
+            assert_eq!(a.source, b.source, "same elements");
+            assert_eq!(a.transform, b.transform);
+        }
+        assert!(side.instances[&copy].excluded);
+
+        f.ok(r#"{"type":"scene.duplicate","scene":"Intro"}"#);
+        assert_eq!(f.project.scenes[1].name, "Intro copy 2");
+    }
+
+    /// The scene names, with "# <section>" for each header, as the scene
+    /// list shows them.
+    fn scene_rows(project: &Project) -> Vec<String> {
+        let mut rows: Vec<String> = project.scenes_in(None).map(|s| s.name.clone()).collect();
+        for section in &project.sections {
+            rows.push(format!("# {}", section.name));
+            rows.extend(project.scenes_in(Some(section.id)).map(|s| s.name.clone()));
+        }
+        // The stored order matches the rows (headers aside).
+        let stored: Vec<&String> = project.scenes.iter().map(|s| &s.name).collect();
+        let shown: Vec<&String> = rows.iter().filter(|r| !r.starts_with('#')).collect();
+        assert_eq!(stored, shown, "scenes are kept in section order");
+        rows
+    }
+
+    #[test]
+    fn sections_group_scenes_like_header_rows() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        for name in ["Walk-in", "Welcome", "Song 1", "Song 2", "Sermon"] {
+            f.run(Command::SceneCreate {
+                name: name.into(),
+                color: None,
+                after: None,
+                section: None,
+            })
+            .unwrap();
+        }
+        // A header above "Song 1" takes it and the scenes below it.
+        f.ok(r#"{"type":"section.create","name":"Worship","scene":"Song 1"}"#);
+        // A header above "Sermon" splits it off again.
+        f.ok(r##"{"type":"section.create","name":"Word","color":"#8ab4f8","scene":"Sermon"}"##);
+        assert_eq!(
+            scene_rows(&f.project),
+            [
+                "Walk-in",
+                "Welcome",
+                "# Worship",
+                "Song 1",
+                "Song 2",
+                "# Word",
+                "Sermon"
+            ]
+        );
+        // A new scene lands in the last section; after a scene, right below it.
+        f.ok(r#"{"type":"scene.create","name":"Prayer"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Song 3","after":"Song 1"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Offering","section":"Worship"}"#);
+        assert_eq!(
+            scene_rows(&f.project),
+            [
+                "Walk-in",
+                "Welcome",
+                "# Worship",
+                "Song 1",
+                "Song 3",
+                "Song 2",
+                "Offering",
+                "# Word",
+                "Sermon",
+                "Prayer"
+            ]
+        );
+        // Moving: within the section, into another, and out of every section.
+        f.ok(r#"{"type":"scene.move","scene":"Offering","index":0}"#);
+        f.ok(r#"{"type":"scene.move","scene":"Prayer","index":0,"section":"Worship"}"#);
+        f.ok(r#"{"type":"scene.move","scene":"Sermon","index":99,"no_section":true}"#);
+        assert_eq!(
+            scene_rows(&f.project),
+            [
+                "Walk-in",
+                "Welcome",
+                "Sermon",
+                "# Worship",
+                "Prayer",
+                "Offering",
+                "Song 1",
+                "Song 3",
+                "Song 2",
+                "# Word"
+            ]
+        );
+        // Sections move with their scenes; collapsing and colours are saved.
+        f.ok(r#"{"type":"section.move","section":"Word","index":0}"#);
+        f.ok(r#"{"type":"scene.move","scene":"Sermon","index":0,"section":"Word"}"#);
+        f.ok(r#"{"type":"section.set_collapsed","section":"Worship","collapsed":true}"#);
+        f.ok(
+            r#"{"type":"section.update","section":"Word","name":"Sermon part","clear_color":true}"#,
+        );
+        assert_eq!(
+            scene_rows(&f.project),
+            [
+                "Walk-in",
+                "Welcome",
+                "# Sermon part",
+                "Sermon",
+                "# Worship",
+                "Prayer",
+                "Offering",
+                "Song 1",
+                "Song 3",
+                "Song 2"
+            ]
+        );
+        assert!(f.project.sections[1].collapsed);
+        assert_eq!(f.project.sections[0].color, None);
+        // Deleting a header: its scenes join the section above.
+        f.ok(r#"{"type":"section.delete","section":"Worship"}"#);
+        assert_eq!(
+            scene_rows(&f.project),
+            [
+                "Walk-in",
+                "Welcome",
+                "# Sermon part",
+                "Sermon",
+                "Prayer",
+                "Offering",
+                "Song 1",
+                "Song 3",
+                "Song 2"
+            ]
+        );
+        // A duplicate stays in the original's section.
+        f.ok(r#"{"type":"scene.duplicate","scene":"Walk-in"}"#);
+        assert_eq!(scene_rows(&f.project)[1], "Walk-in copy");
+        let json = serde_json::to_string(&f.project).unwrap();
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, f.project);
+    }
+
+    #[test]
+    fn built_in_elements_exist_once() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall","width":3840,"height":1080}"#);
+        f.ok(r#"{"type":"screen.create","name":"Stage"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Worship"}"#);
+        let first = f
+            .ok(r#"{"type":"item.create","screen":"Wall","scene":"Worship","kind":{"type":"lyrics_current"}}"#)
+            .unwrap();
+        let second = f
+            .ok(r#"{"type":"item.create","screen":"Stage","scene":"Worship","kind":{"type":"lyrics_current"}}"#)
+            .unwrap();
+        let source_of = |f: &Fixture, id: &str| {
+            let id: ItemId = id.parse().unwrap();
+            f.project.item(id).unwrap().2.source
+        };
+        assert_eq!(source_of(&f, &first), source_of(&f, &second));
+        assert_eq!(f.project.sources.len(), 1);
+        // source.create gives the one there is; it cannot be deleted, and
+        // no other element can become a second one.
+        let made = f
+            .ok(r#"{"type":"source.create","name":"Lyrics 2","kind":{"type":"lyrics_current"}}"#)
+            .unwrap();
+        assert_eq!(made, source_of(&f, &first).to_string());
+        assert!(
+            f.run(Command::SourceDelete {
+                source: Ref(made.clone())
+            })
+            .is_err()
+        );
+        f.ok(r#"{"type":"source.create","name":"Words","kind":{"type":"text"}}"#);
+        let to_lyrics: Command = serde_json::from_str(
+            r#"{"type":"source.update","source":"Words","kind":{"type":"lyrics_current"}}"#,
+        )
+        .unwrap();
+        assert!(f.run(to_lyrics).is_err());
+        f.ok(r#"{"type":"source.delete","source":"Words"}"#);
+        // Other kinds make a new element each time, named after the kind.
+        f.ok(r#"{"type":"item.create","screen":"Wall","scene":"Worship","kind":{"type":"text"}}"#);
+        f.ok(r#"{"type":"item.create","screen":"Wall","scene":"Worship","kind":{"type":"text"},"name":"Title"}"#);
+        let names: Vec<&str> = f
+            .project
+            .sources
+            .values()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(names, ["Lyrics (current)", "Text", "Title"]);
+    }
+
+    #[test]
+    fn duplicate_built_ins_merge_keeping_their_look() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Worship"}"#);
+        // Two Bible verse elements, as an older version allowed.
+        let mut first = Source::new("Verse", SourceKind::BibleVerse);
+        let mut second = Source::new("Verse stage", SourceKind::BibleVerse);
+        first.props.set(keys::FONT_SIZE, PropValue::Number(80.0));
+        second.props.set(keys::FONT_SIZE, PropValue::Number(40.0));
+        let (keep, gone) = (first.id, second.id);
+        f.project.sources.insert(keep, first);
+        f.project.sources.insert(gone, second);
+        let id = f
+            .ok(&format!(
+                r#"{{"type":"item.add","screen":"Wall","scene":"Worship","source":"{gone}"}}"#
+            ))
+            .unwrap();
+        f.project.tidy();
+        assert_eq!(f.project.sources.len(), 1);
+        let item = f.project.item(id.parse().unwrap()).unwrap().2;
+        assert_eq!(item.source, keep);
+        // It still shows at 40, now as its own override.
+        assert_eq!(
+            f.project.effective_props(item).get(keys::FONT_SIZE),
+            Some(&PropValue::Number(40.0))
+        );
+    }
+
+    #[test]
+    fn layers_copy_as_the_same_element_or_an_independent_one() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall","width":3840,"height":1080}"#);
+        f.ok(r#"{"type":"screen.create","name":"Stage"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Welcome"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Sermon"}"#);
+        f.ok(r#"{"type":"source.create","name":"Title","kind":{"type":"text"}}"#);
+        let item: ItemId = f
+            .ok(r#"{"type":"item.add","screen":"Wall","scene":"Welcome","source":"Title","transform":{"x":1920,"y":100,"width":1920,"height":200}}"#)
+            .unwrap()
+            .parse()
+            .unwrap();
+        f.run(Command::ItemSetOverride {
+            item,
+            key: keys::FONT_SIZE.into(),
+            value: PropValue::Number(90.0),
+        })
+        .unwrap();
+        // Same element, onto another screen (half as wide): scaled.
+        let pasted: ItemId = f
+            .run(Command::ItemCopy {
+                item,
+                screen: "Stage".into(),
+                scene: "Sermon".into(),
+                independent: false,
+            })
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        let (screen, scene, copy) = f.project.item(pasted).unwrap();
+        let original = f.project.item(item).unwrap().2.clone();
+        assert_eq!(f.project.screen(screen).unwrap().name, "Stage");
+        assert_eq!(f.project.scene(scene).unwrap().name, "Sermon");
+        assert_eq!(copy.source, original.source);
+        assert_eq!((copy.transform.x, copy.transform.width), (960.0, 960.0));
+        assert_eq!(copy.overrides, original.overrides);
+        // Independent: a new element, "Title copy".
+        let pasted: ItemId = f
+            .run(Command::ItemCopy {
+                item,
+                screen: "Wall".into(),
+                scene: "Welcome".into(),
+                independent: true,
+            })
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        let copy = f.project.item(pasted).unwrap().2;
+        assert_ne!(copy.source, original.source);
+        assert_eq!(f.project.sources[&copy.source].name, "Title copy");
+        assert_eq!(copy.transform, original.transform);
+    }
+
+    #[test]
     fn bad_input_is_refused() {
         let mut f = Fixture::new();
         assert!(
             f.run(Command::SceneCreate {
                 name: "  ".into(),
-                color: None
+                color: None,
+                after: None,
+                section: None,
             })
             .is_err()
         );

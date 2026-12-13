@@ -12,6 +12,10 @@ accepted = [
     "CC0-1.0",
     # webpki-roots: Mozilla's CA list as data (ureq bundles it; we verify with macOS).
     "CDLA-Permissive-2.0",
+    # jpeg-encoder (API thumbnails, M6-03) is partly derived from libjpeg; the
+    # FSF lists the IJG licence as GPL-compatible, and its text here is the
+    # acknowledgment it asks for.
+    "IJG",
     "ISC",
     "MIT",
     "MIT-0",

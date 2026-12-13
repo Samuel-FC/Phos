@@ -57,7 +57,7 @@ crates/
   probs-bible/          # Bible DB, importers, reference parser (NL/EN)
   probs-api/            # REST + WS + OpenAPI + auth + mDNS + thumbnails + web remote hosting
   probs-updater/        # GitHub release check, verify, install, relaunch
-web-remote/             # Leptos CSR app
+web-remote/             # Leptos CSR app (M6-05), built by `cargo xtask remote`
 integrations/companion-module-probs/   # Bitfocus Companion module (TypeScript)
 xtask/                  # cargo xtask {bundle, dist, sign, dmg, version}
 packaging/              # Info.plist template, AppIcon.icns, entitlements (if any)
@@ -91,7 +91,8 @@ docs/
 struct Project {
     schema_version: u32,
     screens: Vec<Screen>,                 // column order in UI
-    scenes: Vec<SceneDef>,                // global ordered list
+    scenes: Vec<SceneDef>,                // global ordered list, grouped by section
+    sections: Vec<SceneSection>,          // header rows of the scene list (FB-08)
     sources: IndexMap<SourceId, Source>,  // reusable elements (OBS "sources")
     timers: IndexMap<TimerId, TimerDef>,
     messages: IndexMap<MessageId, StageMessage>,
@@ -108,7 +109,8 @@ struct Screen {
     audio_route: AudioRoute,
 }
 
-struct SceneDef { id, name, color, hotkey: Option<..> }
+struct SceneDef { id, name, color, hotkey: Option<..>, section: Option<SectionId> }
+struct SceneSection { id, name, color: Option<Rgba>, collapsed: bool }   // shared by every screen
 struct SceneInstance { excluded: bool, items: Vec<SceneItem> }   // items bottom→top = z-order
 
 struct SceneItem {
@@ -126,6 +128,11 @@ enum SourceKind {
     Camera{device_uid}, DeckLinkIn{device, port}, NdiIn{name}, ScreenCapture{target},
 }
 ```
+
+**As built (feedback batch B): sections and built-in elements.**
+- *Sections (FB-08).* A section is a header row: every scene below it, up to the next header, is in it; scenes above the first header have none. The model stores membership (`SceneDef.section`) plus the section order, and `Project::order_scenes` keeps `scenes` grouped (no section first, then each section's scenes in section order), after every command and on load. Commands: `section.create {name, color?, scene?}` (with `scene`, the header goes right above it and takes it and the scenes below it in its section), `section.update`, `section.delete` (its scenes join the section above), `section.move` (with its scenes), `section.set_collapsed` (shared by every column, saved, undoable like any edit). `scene.move {scene, index, section?, no_section?}` counts `index` within the scene's (new) section; `scene.create` takes `after` (right below a scene, in its section) or `section` (at its end), else it goes last.
+- *Built-in elements (FB-09).* `SourceKind::is_builtin`: Current and Next lyrics, Bible verse and reference, Clock and Stage message each show one thing, so a project has at most one of each (style is per placement anyway). They live in `sources` like any element, are made on first use and hidden from the library. `source.create` of a built-in kind returns the one there is, `source.delete` refuses them, and `source.update` refuses to make a second one. `Project::tidy` (on load and engine start) merges duplicates from older files into the first: each placement of a duplicate gets the duplicate's differing defaults as overrides, so it looks the same.
+- *Placing and pasting (FB-09).* `item.create {screen, scene, kind, name?, props?, transform?}` makes an element and places it in one step (one undo step); for a built-in kind it places the built-in one. `item.copy {item, screen, scene, independent?}` pastes a layer: the same element with its transform (scaled to the target canvas), opacity, blend and overrides, or with `independent` a new copy of the element ("<name> copy"; built-ins stay shared).
 
 **Several outputs per screen.** A screen can feed several sinks at once, e.g. two projectors, or DeckLink plus NDI. The physical binding (display UUID, DeckLink port) is stored per Mac in settings, keyed by screen id (ADR-009), so the project file stays portable.
 
@@ -149,7 +156,8 @@ Live state is autosaved every few seconds for crash recovery.
 
 - `enum Command` covers **every** mutation and action. It is serde-tagged (`{"type":"scene.take", …}`) and has a JSON Schema via `schemars`. Examples:
   - `scene.create`, `scene.cue`, `scene.take`, `screen.transition`, `transition.all`
-  - `item.add`, `item.update_transform`, `item.set_override`, `item.reset_override`, `item.reorder`
+  - `item.add`, `item.create`, `item.copy`, `item.update_transform`, `item.set_override`, `item.reset_override`, `item.reorder`
+  - `section.create`, `section.update`, `section.delete`, `section.move`, `section.set_collapsed`
   - `source.create`, `source.update`
   - `lyrics.show_slide`, `lyrics.next`, `lyrics.prev`, `lyrics.clear`
   - `bible.show`, `timer.start`, `timer.reset`, `message.show`, `output.engage`
@@ -199,7 +207,7 @@ Audio RT thread: sources → per-screen bus → CoreAudio device / DeckLink & ND
 - **As built (M2):**
   - `probs-render::Compositor` draws layers (rotated quads with crop, opacity, Normal/Add/Multiply/Screen) onto `Rgba8UnormSrgb` canvases; textures hold straight alpha and the shader outputs premultiplied. Images get alpha-weighted mipmaps.
   - `Renderer` turns a scene into layers and a screen's program into pixels, including fade (exact additive crossfade), dip to colour, and the panic states. Text is shaped and rasterised by cosmic-text with system fonts (loaded on their own thread) and cached as textures.
-  - `thread::RenderThread` owns the renderer. Each screen has a deadline at its fps and is drawn only when it is due *and* something it shows changed (snapshot revision, a running transition, new images or fonts). The UI gets an `Rgba8Unorm` view of each canvas (egui treats samples as gamma-encoded) through `register_native_texture`. Output surfaces are presented right after their screen is drawn, letterboxed.
+  - `thread::RenderThread` owns the renderer. Each screen has a deadline at its fps and is drawn only when it is due *and* something it shows changed (snapshot revision, a running transition, new images or fonts). The UI gets an `Rgba8Unorm` view of each canvas (egui treats samples as gamma-encoded) through `register_native_texture`. Textures the UI shows (monitors, the canvas editor) are dropped with `Compositor::release`, never `destroy()`d: the UI may still submit a frame that samples one after the render thread moved on, and a destroyed texture in a submission is a wgpu validation error, which panics (FB-01). Output surfaces are presented right after their screen is drawn, letterboxed.
   - The canvas editor gets its own canvas: `RenderMessage::Editor(Some((screen, scene)))` makes the render thread draw that scene (no transition, no panic) into an extra target whenever the snapshot changes, shared as `RenderThread::editor`. The editor widget (`probs-app/src/canvas_editor.rs`) only returns actions; every move is an `item.update` command, and the engine merges a drag into one undo step.
   - Transitions are timed with `probs_core::clock::now_ms`, shared by the engine (start time) and the render thread.
   - Output windows are created on the main thread (`probs-app/src/outputs.rs`); their surfaces are handed to the render thread, and a window is dropped only after the render thread let go of its surface.
@@ -314,6 +322,18 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 - **Docs:** OpenAPI JSON at `/api/openapi.json` and a docs UI at `/api/docs`.
 - **Hosting and discovery:** the web remote is served at `/remote`. mDNS advertises `_probs._tcp`.
 - **MCP (later):** each Command variant becomes a tool, and the state becomes a resource (rmcp, stdio and HTTP transports).
+- **As built (M6-01):**
+  - `GET /api/v1/status` serves `probs_core::status::Status`, a compact view for remotes: screens with program/preview/panic, scenes and sections in list order, the selected song's slides in arrangement order with the position on air, the passage's slides, timers as shown ("4:59"), messages and which is on air. Remotes and Companion read this rather than the whole snapshot, so slide order and timer text are worked out in one place.
+  - Lists: `/screens`, `/scenes`, `/sections`, `/sources`, `/timers`, `/messages`, `/lyrics`, `/bible` (from the snapshot), `/songs?q=&limit=` and `/bibles` (from the libraries).
+  - Shortcuts, one command each: scenes take/cue, `/transition`, `/screens/{s}/{transition|clear|restore}`, `/screens/{s}/panic/{black|logo}`, `/lyrics/{next|previous|prev|clear}`, `/lyrics/slides/{n}`, `/songs/{s}/select`, `/bible/show` (body `{reference, translation?}`), `/bible/{next|previous|prev|clear}`, `/bible/slides/{n}`, `/timers/{t}/{start|stop|reset}`, `/messages/{m}/show`, `/messages/hide`, `/undo`, `/redo`. Unknown routes answer a JSON 404.
+  - The libraries (and later thumbnails) reach the API through the `probs_api::ApiHost` trait, which the app implements (`api_host.rs`), so `probs-api` depends only on `probs-core`. Host calls run on `spawn_blocking`.
+  - **M6-02:** a WebSocket client may send `{"subscribe": ["status"]}`; it then gets `{"event": "status", "status": …}` at once, after every engine event, and on a 250 ms check while anything changes by itself (a running timer), only when the status differs from the last one sent. One connection's commands run in order on a per-client worker, so "create, then start" works. Stopping the server gives open connections 500 ms, so a restart or quitting never waits for Companion to disconnect.
+  - **Port and token** are in Settings → Remote control (`settings.json` → `api`: `port`, `require_token`, `token`). The token is 32 hex digits from a v4 UUID, made when the switch first goes on and kept when it goes off. Changing any of them restarts the server. They are not reachable over the API: a remote must not change its own access. `PROBS_API_BIND` still overrides the address for development.
+  - **mDNS** (`mdns.rs`, crate `mdns-sd`): advertises `ProBS on <Mac name>` as `_probs._tcp` with TXT `version`, `api=/api/v1` and `token=required|none`. It uses its own host name `probs-<Mac name>.local.` so its records never clash with the Mac's own, which could make macOS rename the Mac. Failing to advertise only logs.
+  - **M6-03 thumbnails:** `GET /api/v1/screens/{s}/thumbnail.jpg` and `.png`, `?w=` 16–1280 (default 320), never larger than the screen. The app's `ApiHost` sends `RenderMessage::Thumbnail` to the render thread, which halves the program on the GPU until it is near the width (each 2:1 step averages four pixels, so text stays smooth), draws the last step at the exact size, copies it to a buffer and maps it **without waiting**: the loop polls it every 2 ms (`device.poll(Poll)`) and answers when it is ready, so outputs keep their pace. The host encodes it off the render thread (`jpeg-encoder`, quality 80, or `png`). The API shares a picture younger than 250 ms between requests for the same screen, width and format, and makes at most two at once.
+  - `openapi.rs` builds the OpenAPI 3.1 document once at start: schemas from schemars (`definitions_path = /components/schemas`), routes from the `ENDPOINTS` table. `/api/docs` is a self-contained page (`docs.html`, no CDN) that renders it, with a Send/Run button per route and per command and a token field. The docs and `openapi.json` need no token; everything under `/api/v1` does when one is set. A test calls every documented route and checks that every `$ref` resolves.
+  - **M6-04 Companion module** (`integrations/companion-module-probs/`, TypeScript, MIT, module API `@companion-module/base` 2.1 for Companion 5): one WebSocket per connection that sends `{"subscribe": ["status"]}` and runs every action as a command (`{id, command}`, answered by an ack; refusals go to the connection's log). Before opening the socket it asks `GET /status` over HTTP, because a refused WebSocket cannot say "wrong token" but a 401 can (status *Authentication failure*). It reconnects by itself (1 s doubling to 10 s). The config is a Bonjour picker for `_probs._tcp` (manifest `bonjourQueries`), or address and port, plus a `secret-text` token. Actions, feedbacks, variables and presets are built from the status and sent again only when screens, scenes, sections, timers or messages are added, removed or renamed (`definitionKey`); variables and `checkAllFeedbacks` follow every status. Dropdowns store ids (buttons survive renames) and `allowCustom` lets a name be typed. Presets: one button per scene in its colour, grouped by section, red on air and green cued; Transition All and Take per screen; lyrics/Bible stepping with the text on the button; timers counting on the button; messages; panic. `state.ts` holds the pure parts and has `node --test` tests; CI runs them and `companion-module-build`, and every release attaches `companion-probs-<version>.tgz`.
+  - **M6-05 web remote** (`web-remote/`, Leptos 0.8 CSR, crate `probs-web-remote`): `cargo xtask remote` runs `trunk build --release` with the size-tuned `wasm-release` profile (opt-level z, fat LTO: about 350 KB of wasm, 130 KB gzipped) into `web-remote/dist`; `cargo xtask bundle` runs it first. `probs-api/src/remote.rs` serves the folder with `rust-embed` at `/remote/` (embedded in release builds, read from disk in debug), `index.html` with `no-cache` and the hashed files as immutable; `/` redirects there. The files need no token. The page checks `GET /status` first (a 401 shows a token prompt; the token lives in `localStorage`, and a `#token=` link from Settings sets it and is taken out of the address bar), then subscribes over the WebSocket and sends every tap as a command; refusals show as a toast. It reconnects with backoff and at once when a phone wakes the page. It mirrors the `Status` types instead of compiling `probs-core` to WebAssembly. Phone: one column (scenes, Transition All, lyrics with the slides to tap, Bible, timers, messages); from 760 px two columns. Tapping a scene cues it (preview in Studio mode, on air in Direct mode). Settings → Remote control shows the remote's address on this Mac's network (`if-addrs`, Wi-Fi or Ethernet first) with Copy and Open, both with the token when one is required. The notices list the remote's crates in a second part (`cargo about --target wasm32-unknown-unknown`).
 
 ## 12. Persistence
 
@@ -322,7 +342,7 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
 - **Workspace view state:** `workspace.json` next to `settings.json` holds the last project, the column width and the dock layout.
 - **Song library (M4):** `~/Library/Application Support/ProBS/Songs.sqlite` (SQLite, WAL), per Mac (§10, ADR-018).
 - **Bible library (M5):** `~/Library/Application Support/ProBS/Bibles.sqlite` (SQLite, WAL), per Mac, with the bundled translations installed at launch (§10, ADR-019). `workspace.json` also remembers the translation used last.
-- **Settings:** `~/Library/Application Support/ProBS/settings.json` holds the update channel, the skipped update version and the automatic-check switch (M0), later the API port and token, recent projects, and the device mapping (screen → output assignment per machine, so a project opened on another Mac doesn't fight over devices).
+- **Settings:** `~/Library/Application Support/ProBS/settings.json` holds the update channel, the skipped update version and the automatic-check switch (M0), the API port, token switch and token (M6-02), later recent projects, and the device mapping (screen → output assignment per machine, so a project opened on another Mac doesn't fight over devices).
 
 ## 13. Platform and packaging (macOS)
 

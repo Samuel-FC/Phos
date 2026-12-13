@@ -50,6 +50,26 @@ jobs:
       - name: Third-party licences are up to date
         run: cargo fetch --locked && cargo xtask notices --check
 
+  companion:
+    name: Companion module
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: integrations/companion-module-probs
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: integrations/companion-module-probs/package-lock.json
+      - run: npm ci
+      - name: Type-check and test
+        run: npm test
+      - name: Package (the release attaches this)
+        run: npx companion-module-build
+
   macos:
     name: macOS
     runs-on: macos-26
@@ -61,8 +81,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (workspace)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy (web remote, WebAssembly)
+        run: cargo clippy -p probs-web-remote --target wasm32-unknown-unknown --locked -- -D warnings
       - name: Test (workspace)
         run: cargo test --workspace --locked
+      # The bundle builds the web remote first (M6-05). Pinned with
+      # `cargo install trunk --version` in docs/DEV_SETUP.md.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.2
       # Signs the smoke-test bundle the way release.yml does, with a throwaway
       # certificate, so a broken signing path fails here and not in a release.
       - name: Import a throwaway signing certificate

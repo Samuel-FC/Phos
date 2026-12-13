@@ -6,6 +6,8 @@
 //!
 //! Design: `docs/ARCHITECTURE.md` §6.
 
+mod api_host;
+mod api_ui;
 mod canvas_editor;
 mod fonts;
 mod gpu;

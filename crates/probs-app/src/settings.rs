@@ -1,6 +1,6 @@
 //! Per-Mac app preferences in `~/Library/Application Support/ProBS/settings.json`
-//! (ARCHITECTURE §12): for now the update channel, a skipped version and
-//! whether to check automatically.
+//! (ARCHITECTURE §12): the update channel, a skipped version, whether to
+//! check automatically, and the API's port and token (M6-02).
 //!
 //! These are preferences of this copy of the app, not project or live state.
 //! When the engine arrives (M1) they move behind a `settings.set` command like
@@ -22,6 +22,8 @@ pub(crate) struct Settings {
     pub(crate) skipped_version: Option<String>,
     /// Check about 30 seconds after launch (never while outputs are engaged).
     pub(crate) check_automatically: bool,
+    /// The control API (Companion, the web remote).
+    pub(crate) api: ApiSettings,
 }
 
 impl Default for Settings {
@@ -30,7 +32,44 @@ impl Default for Settings {
             update_channel: None,
             skipped_version: None,
             check_automatically: true,
+            api: ApiSettings::default(),
         }
+    }
+}
+
+/// The API's port and token. They are this Mac's, not the project's, and
+/// not reachable over the API itself: a remote must not change its own
+/// access.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ApiSettings {
+    pub(crate) port: u16,
+    /// Every request needs the token. Off by default (Samuel, 2026-12-13).
+    pub(crate) require_token: bool,
+    /// Made when the switch first goes on, and kept when it goes off, so
+    /// Companion keeps working after switching back.
+    pub(crate) token: String,
+}
+
+impl Default for ApiSettings {
+    fn default() -> Self {
+        Self {
+            port: probs_api::DEFAULT_PORT,
+            require_token: false,
+            token: String::new(),
+        }
+    }
+}
+
+impl ApiSettings {
+    /// A new random token: 32 hex digits (122 random bits).
+    pub(crate) fn new_token() -> String {
+        uuid::Uuid::new_v4().simple().to_string()
+    }
+
+    /// The token the server checks, if any.
+    pub(crate) fn token(&self) -> Option<String> {
+        (self.require_token && !self.token.is_empty()).then(|| self.token.clone())
     }
 }
 

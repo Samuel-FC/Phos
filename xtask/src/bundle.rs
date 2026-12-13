@@ -92,6 +92,9 @@ pub fn build(version: Option<&str>, profile: Profile, signer: &Signer) -> Result
         bail!("build metadata (`+…`) is not allowed in a ProBS version");
     }
 
+    // The web remote first: release builds of the API embed it.
+    crate::remote::build()?;
+
     // Compile, with the version baked into probs_core::VERSION.
     let mut cargo = util::cargo();
     cargo.args(["build", "--package", "probs-app"]);
