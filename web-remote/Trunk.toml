@@ -1,0 +1,8 @@
+# `cargo xtask remote` runs `trunk build --release` here; ProBS serves dist/
+# at /remote (crates/probs-api/src/remote.rs).
+[build]
+target = "index.html"
+dist = "dist"
+public_url = "/remote/"
+# Small over fast: [profile.wasm-release] in the workspace Cargo.toml.
+cargo_profile = "wasm-release"

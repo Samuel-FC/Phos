@@ -1000,7 +1000,10 @@ mod tests {
             settings_open: true,
             ..Default::default()
         };
+        settings.api.addr = Some(std::net::SocketAddr::from(([0, 0, 0, 0], 7070)));
         let mut checked = new_updates();
+        checked.settings.api.require_token = true;
+        checked.settings.api.token = "5f0c2e9a8b7d4c13a6e1f0b2d3c4e5f6".into();
         checked.phase = Phase::UpToDate;
         checked.last_checked = std::time::Instant::now().checked_sub(Duration::from_secs(180));
         show(&mut settings, &mut checked, "settings");

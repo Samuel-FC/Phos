@@ -61,6 +61,13 @@ brew install cargo-nextest minisign cargo-about actionlint
 | `cargo-about` | Regenerating the third-party licences after a dependency change: `cargo xtask notices` (CI runs `--check`). |
 | `actionlint` | Linting `.github/workflows/*.yml` before pushing. |
 
+Two more for the integrations (M6):
+```bash
+cargo install trunk --version 0.22.2 --locked   # builds the web remote (CI pins the same version)
+brew install node                               # the Companion module (TypeScript); Node 22 or newer
+```
+`rust-toolchain.toml` lists the `wasm32-unknown-unknown` target, so rustup installs it with the pinned toolchain. trunk downloads the matching `wasm-bindgen` and `wasm-opt` on its first build.
+
 Versions and release notes come from `cargo xtask release-version` and `release-notes`, so `git-cliff` is no longer needed (ADR-015).
 
 These Homebrew packages come prebuilt and do **not** install Homebrew's `rust`, which would clash with rustup.
@@ -84,7 +91,8 @@ cargo nextest run --workspace                         # tests
 cargo clippy --workspace --all-targets -- -D warnings # lints, as CI runs them
 cargo fmt --all                                       # format
 cargo xtask                                           # list the build tasks
-cargo xtask bundle                                    # build and sign target/dist/ProBS.app
+cargo xtask remote                                    # build the web remote into web-remote/dist
+cargo xtask bundle                                    # web remote, then build and sign target/dist/ProBS.app
 cargo xtask dist --version 0.1.0-rc.1 --unsigned      # dmg, zip, SHA256SUMS (CI signs)
 cargo xtask notices                                   # regenerate the third-party licences
 cargo xtask icon                                      # re-render the app icon from its SVG
@@ -92,6 +100,8 @@ cargo xtask icon                                      # re-render the app icon f
 `cargo xtask` is an alias (`.cargo/config.toml`) for `cargo run --package xtask --`, so flags after `xtask` go to the task, not to cargo.
 
 The first debug build compiles dependencies with optimisations (ARCHITECTURE §3, Profiles), so it is slower than later builds.
+
+**Web remote:** run `cargo xtask remote` once before `cargo run`, and again after changing `web-remote/`; a debug app reads `web-remote/dist` from disk on every request, so reloading the page shows the new build without restarting ProBS. Without it, `/remote` says how to build it. Open it at `http://127.0.0.1:7070/remote/` (or the address in Settings → Remote control). **Companion module:** `cd integrations/companion-module-probs && npm ci && npm test`; see its README.
 
 ### Seeing the UI without a screen
 A test renders the real UI offscreen on the GPU. Set `PROBS_UI_SNAPSHOT_DIR` to also save each state as an image (main window, About, Licences, Settings, every state of the update dialog, the update badge):
@@ -122,8 +132,6 @@ curl -s -X POST 127.0.0.1:7071/api/v1/command -H 'content-type: application/json
 | When | What | Why |
 |---|---|---|
 | M0-07 | Self-signed signing certificate | One-time setup **together with Samuel**; see RELEASING.md. Secrets go only into GitHub Secrets and a password manager, never into the repo or the chat. |
-| M6-04 | Node.js LTS (`brew install node`) | The Bitfocus Companion module is TypeScript. |
-| M6-05 | `trunk` and the `wasm32-unknown-unknown` target | Building the Leptos web remote. |
 | M7 | Blackmagic **Desktop Video** (driver) and the **DeckLink SDK** headers | DeckLink in and out. The SDK is downloaded from Blackmagic; it is not stored in the repo. |
 | M7 | **NDI runtime** (NDI Tools) | NDI in and out, loaded at runtime. |
 

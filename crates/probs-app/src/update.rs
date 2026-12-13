@@ -217,6 +217,12 @@ impl UpdateController {
         }
     }
 
+    /// Changes the API settings and saves them; the caller restarts the API.
+    pub(crate) fn set_api(&mut self, api: crate::settings::ApiSettings) {
+        self.settings.api = api;
+        self.save_settings();
+    }
+
     pub(crate) fn set_check_automatically(&mut self, on: bool) {
         self.settings.check_automatically = on;
         self.save_settings();

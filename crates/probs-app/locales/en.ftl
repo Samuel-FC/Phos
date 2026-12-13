@@ -137,6 +137,23 @@ kind-stage-message = Stage message
 ## API
 api-listening = API on port { $port }
 api-off = API off
+api-failed = The API could not start on port { $port }: { $error }. Another app may use this port; pick another below.
+remote-control = Remote control (API)
+api-settings-listening = Companion and the web remote connect to port { $port } of this Mac.
+api-open-docs = Open the API docs
+api-web-remote = Web remote:
+api-web-remote-open = Open
+api-web-remote-copy = Copies the link to send to a phone or iPad.
+api-web-remote-copy-token = Copies the link with the token, so it connects at once. Only send it to people who may control ProBS.
+api-web-remote-hint = On a phone or iPad on the same network, open this address. "Add to Home Screen" keeps it one tap away.
+api-port = Port
+apply = Apply
+copy = Copy
+api-require-token = Require token
+api-require-token-off = Off: anyone on this network can control ProBS. Turn it on when the network is shared with guests.
+api-require-token-on = Companion and the web remote need this token. A new token locks out everything that used the old one.
+api-new-token = New Token
+api-new-token-hint = Makes a new token. Companion and remotes need the new one.
 
 ## App shell, About, Settings, Licences, permissions and updates
 update-up-to-date = ProBS { $version } is up to date

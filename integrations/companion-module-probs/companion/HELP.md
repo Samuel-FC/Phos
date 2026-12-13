@@ -1,0 +1,42 @@
+# ProBS
+
+Controls [ProBS](https://github.com/Samuel-FC/ProBS): scenes on every screen, transitions, lyrics, Bible passages, timers and stage messages. Buttons light up when what they control is on air.
+
+## Connecting
+
+1. In ProBS, open **Settings → Remote control**. It shows the port (7070 unless changed).
+2. In Companion, add a **ProBS** connection. Pick the Mac under **ProBS on the network**, or choose *Manual* and type its address and port.
+3. If **Require token** is on in ProBS, copy the token into the connection's **Token** field.
+
+The connection status turns green once Companion has the first status from ProBS. If ProBS quits or the network drops, the module keeps trying to reconnect.
+
+## Presets
+
+Presets are built from the open ProBS project, and update when scenes, screens, timers or messages change:
+
+- **Scenes**: one button per scene, grouped like the scene list, in the scene's colour. Red while on air, green while cued.
+- **Transition**: Transition All, and a Take button per screen that shows the cued scene.
+- **Lyrics** and **Bible**: previous, next, clear, and a button that shows the text on screen (press for next).
+- **Timers**: start/stop with the time on the button (green while running, red at zero), and reset.
+- **Stage messages**: show each saved message, and hide.
+- **Panic**: black, logo, restore.
+
+## Actions
+
+Scene take and cue (on its linked screens or one screen), Transition All, take a screen's cued scene, clear, panic and restore; lyrics next/previous/clear, show slide number or section, select a song; Bible show passage, next/previous/clear, show slide number; timers start, stop, start-or-stop, reset, add time; stage messages show, show text, hide. **Any ProBS command (JSON)** sends any command from the ProBS API docs.
+
+Scenes, screens, timers and messages are stored by id, so buttons keep working after a rename. A name typed in a dropdown works too.
+
+## Feedbacks
+
+Scene on air, scene cued, lyrics on screen, a lyrics slide on screen, Bible on screen, timer running, timer at zero, stage message on screen, panic active, outputs on air.
+
+## Variables
+
+- `lyrics_current`, `lyrics_next`, `lyrics_song`, `lyrics_section`, `lyrics_position` ("3/12"), `lyrics_on_air`
+- `bible_text`, `bible_reference`, `bible_passage`, `bible_translation`, `bible_position`, `bible_on_air`
+- `message`, `presenting` (lyrics or bible), `outputs_engaged`
+- Per screen: `screen_<name>_program` and `screen_<name>_preview` (scene names)
+- Per timer: `timer_<name>` (the time as shown) and `timer_<name>_running`
+
+Names become lower case with underscores: the screen "LED Wall" gives `screen_led_wall_program`.

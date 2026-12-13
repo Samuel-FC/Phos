@@ -1,0 +1,14 @@
+Web remote
+==========
+
+The web remote that ProBS serves to phones and iPads (/remote) is built
+for WebAssembly with the crates below.
+{{#each licenses}}
+
+################################################################################
+## {{{name}}} ({{{id}}})
+## {{#each used_by}}{{{crate.name}}} {{{crate.version}}}{{#unless @last}}, {{/unless}}{{/each}}
+################################################################################
+
+{{{text}}}
+{{/each}}

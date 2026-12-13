@@ -53,6 +53,11 @@ jobs:
           MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
         run: .github/scripts/import-signing-cert.sh
 
+      # `cargo xtask dist` builds the web remote with trunk first (M6-05).
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.2
+
       - name: Build, sign and package
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -60,7 +65,33 @@ jobs:
           UPDATE_SIGNING_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}
         run: cargo xtask dist --version "$VERSION"
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: integrations/companion-module-probs/package-lock.json
+
+      # The Companion module (M6-04), versioned like the app; Samuel imports
+      # the .tgz on Companion's Modules page.
+      - name: Package the Companion module
+        working-directory: integrations/companion-module-probs
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npm ci
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm run build
+          mkdir -p ../../target/dist
+          out="../../target/dist/companion-probs-$VERSION"
+          if [ "$CHANNEL" = rc ]; then
+            npx companion-module-build --prerelease --output "$out"
+          else
+            npx companion-module-build --output "$out"
+          fi
+
       - name: Write the release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           {
             cargo xtask release-notes
@@ -69,6 +100,7 @@ jobs:
             printf 'macOS blocks the first launch because ProBS is not notarized: open System Settings → Privacy & Security and click **Open Anyway**. '
             printf 'Later updates install from inside ProBS (ProBS → Check for Updates…). '
             printf 'Details: https://github.com/%s#install\n' "$GITHUB_REPOSITORY"
+            printf '\n**Bitfocus Companion:** download %s and import it on the Modules page of Companion 5 or later.\n' "\`companion-probs-$VERSION.tgz\`"
           } > target/dist/notes.md
           cat target/dist/notes.md >> "$GITHUB_STEP_SUMMARY"
 
@@ -85,7 +117,8 @@ jobs:
             --title "ProBS $VERSION" \
             --notes-file target/dist/notes.md \
             "${kind[@]}" \
-            "$stem.dmg" "$stem.zip" "$stem.zip.minisig" target/dist/SHA256SUMS.txt
+            "$stem.dmg" "$stem.zip" "$stem.zip.minisig" target/dist/SHA256SUMS.txt \
+            "target/dist/companion-probs-$VERSION.tgz"
 
       - name: Remove the signing keychain
         if: always()

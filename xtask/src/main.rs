@@ -6,6 +6,7 @@ mod bundle;
 mod dist;
 mod icon;
 mod notices;
+mod remote;
 mod signing;
 mod util;
 mod version;
@@ -18,11 +19,12 @@ const HELP: &str = "\
 Usage: cargo xtask <task> [options]
 
 Tasks:
-  bundle [--version V] [--debug]   Build and sign target/dist/ProBS.app
+  bundle [--version V] [--debug]   Build the web remote, then build and sign target/dist/ProBS.app
   dist --version V [--unsigned]    Release artefacts: dmg, updater zip, .minisig, SHA256SUMS
   icon                             Render packaging/icon/AppIcon.svg into AppIcon.icns
   notices [--check]                Regenerate the third-party licences (needs cargo-about)
   release-version --channel C      Print the next version for channel rc or stable
+  remote                           Build the web remote into web-remote/dist (needs trunk)
   release-notes                    Print the release notes since the last stable tag
   setup-signing [--dry-run]        One-time: make the signing secrets, upload them to GitHub
                                    and leave a backup folder (default ~/Desktop/ProBS-signing-backup)
@@ -48,6 +50,7 @@ fn main() -> ExitCode {
         Some("dist") => dist::run(args),
         Some("icon") => icon::run(args),
         Some("notices") => notices::run(args),
+        Some("remote") => remote::run(args),
         Some("release-version") => version::run_version(args),
         Some("release-notes") => version::run_notes(args),
         Some("setup-signing") => signing::run(args),
