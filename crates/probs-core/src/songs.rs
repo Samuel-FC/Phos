@@ -502,9 +502,7 @@ pub fn apply_songs(
                 return Err(invalid(format!("a song with id {} exists", song.id)));
             }
             library.put(song).map_err(failed)?;
-            Ok(Reply {
-                created: Some(song.id.to_string()),
-            })
+            Ok(Reply::created(song.id))
         }
         Command::SongUpdate { song } => {
             song.check().map_err(invalid)?;

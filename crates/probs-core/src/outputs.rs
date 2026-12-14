@@ -124,12 +124,7 @@ pub fn apply_output(
                 screen,
                 target: target.clone(),
             });
-            Ok((
-                Reply {
-                    created: Some(id.to_string()),
-                },
-                true,
-            ))
+            Ok((Reply::created(id), true))
         }
         Command::OutputRemove { output } => {
             let before = outputs.bindings.len();

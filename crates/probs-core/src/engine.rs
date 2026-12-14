@@ -362,25 +362,33 @@ impl State {
             Effect::Document => {
                 let mut project = self.project.clone();
                 let mut live = self.live.clone();
-                let reply = if command.uses_playlist() {
-                    playlist::apply_edit(
-                        &mut project,
-                        self.library.as_ref(),
-                        self.bibles.as_ref(),
-                        &live.bible,
-                        command,
-                    )?
-                } else {
-                    apply(&mut project, &mut live, command)?
+                let reply = match command {
+                    // FB-18: every edit on the same copy, kept only when
+                    // all of them apply.
+                    Command::Batch { commands } => {
+                        let mut replies = Vec::with_capacity(commands.len());
+                        for command in commands {
+                            if command.effect() != Effect::Document
+                                || command.uses_songs()
+                                || command.uses_bible()
+                                || matches!(command, Command::Batch { .. })
+                            {
+                                return Err(CommandError::Invalid {
+                                    message: format!(
+                                        "{} cannot be part of a batch",
+                                        command.name()
+                                    ),
+                                });
+                            }
+                            replies.push(self.edit(&mut project, &mut live, command)?);
+                        }
+                        Reply {
+                            created: None,
+                            replies,
+                        }
+                    }
+                    _ => self.edit(&mut project, &mut live, command)?,
                 };
-                if command.uses_playlist() {
-                    playlist::resync(
-                        &project,
-                        self.bibles.as_ref(),
-                        &mut live.bible,
-                        clock::now_ms(),
-                    );
-                }
                 let key = merge_key(command);
                 let now = Instant::now();
                 let merges = matches!(
@@ -403,6 +411,32 @@ impl State {
                 Ok(reply)
             }
         }
+    }
+
+    /// Applies one project edit to `project` and `live` (copies).
+    fn edit(
+        &self,
+        project: &mut Project,
+        live: &mut LiveState,
+        command: &Command,
+    ) -> Result<Reply, CommandError> {
+        if !command.uses_playlist() {
+            return apply(project, live, command);
+        }
+        let reply = playlist::apply_edit(
+            project,
+            self.library.as_ref(),
+            self.bibles.as_ref(),
+            &live.bible,
+            command,
+        )?;
+        playlist::resync(
+            project,
+            self.bibles.as_ref(),
+            &mut live.bible,
+            clock::now_ms(),
+        );
+        Ok(reply)
     }
 
     fn mark_edited(&mut self) {
@@ -494,6 +528,12 @@ fn merge_key(command: &Command) -> Option<String> {
         }
         Command::ScreenUpdate { screen, .. } => Some(format!("screen.update {}", screen.0)),
         Command::ProjectUpdate { .. } => Some("project.update".into()),
+        // Dragging several layers at once (FB-18) merges like one.
+        Command::Batch { commands } if !commands.is_empty() => commands
+            .iter()
+            .map(merge_key)
+            .collect::<Option<Vec<_>>>()
+            .map(|keys| format!("batch {}", keys.join("|"))),
         _ => None,
     }
 }
@@ -648,6 +688,68 @@ mod tests {
             Ok(Event::Failed { .. })
         ));
         assert_eq!(h.snapshot().revision, 1, "a failure changes nothing");
+    }
+
+    /// FB-18: a batch applies all its edits as one undo step, or none.
+    #[test]
+    fn a_batch_is_one_undo_step_or_nothing() {
+        let engine = engine();
+        let h = engine.handle();
+        h.execute(cmd(r#"{"type":"screen.create","name":"Wall"}"#), Origin::Ui)
+            .unwrap();
+        let reply = h
+            .execute(
+                cmd(r#"{"type":"batch","commands":[
+                    {"type":"scene.create","name":"A"},
+                    {"type":"scene.create","name":"B"},
+                    {"type":"scene.create","name":"C"}]}"#),
+                Origin::Ui,
+            )
+            .unwrap();
+        assert_eq!(reply.replies.len(), 3);
+        assert!(reply.replies.iter().all(|r| r.created.is_some()));
+        assert_eq!(h.snapshot().project.scenes.len(), 3);
+
+        // One failing command (an unknown scene) keeps all three.
+        let revision = h.snapshot().revision;
+        let err = h.execute(
+            cmd(r#"{"type":"batch","commands":[
+                {"type":"scene.delete","scene":"A"},
+                {"type":"scene.delete","scene":"nope"}]}"#),
+            Origin::Ui,
+        );
+        assert!(err.is_err());
+        assert_eq!(h.snapshot().project.scenes.len(), 3);
+        assert_eq!(h.snapshot().revision, revision);
+
+        // Live commands do not belong in a batch.
+        assert!(
+            h.execute(
+                cmd(r#"{"type":"batch","commands":[{"type":"scene.take","scene":"A","screen":"Wall"}]}"#),
+                Origin::Ui,
+            )
+            .is_err()
+        );
+
+        h.execute(
+            cmd(r#"{"type":"batch","commands":[
+                {"type":"scene.delete","scene":"A"},
+                {"type":"scene.delete","scene":"B"}]}"#),
+            Origin::Ui,
+        )
+        .unwrap();
+        assert_eq!(h.snapshot().project.scenes.len(), 1);
+        h.execute(Command::Undo, Origin::Ui).unwrap();
+        assert_eq!(
+            h.snapshot().project.scenes.len(),
+            3,
+            "one undo brings both back"
+        );
+        h.execute(Command::Undo, Origin::Ui).unwrap();
+        assert!(
+            h.snapshot().project.scenes.is_empty(),
+            "the first batch was one step too"
+        );
     }
 
     /// FB-13: playlist edits are document edits (undo), steps are live.
