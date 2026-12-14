@@ -1,5 +1,5 @@
-//! Physical outputs (M2-07, M2-15): which displays (later DeckLink ports and
-//! NDI senders) show each screen.
+//! Physical outputs (M2-07, M2-15): which displays, sound devices, NDI
+//! senders and DeckLink connectors show each screen.
 //!
 //! Bindings are stored per Mac, not in the project (ADR-009, ADR-011): the
 //! same project opened at home and at church drives different hardware. A
@@ -41,12 +41,27 @@ pub enum OutputTarget {
         #[serde(default)]
         name: String,
     },
+    /// A DeckLink connector (M7-02): the screen over SDI or HDMI.
+    #[serde(rename = "decklink")]
+    DeckLink {
+        /// The connector's id on this Mac (persistent across restarts).
+        device: String,
+        /// Its name when chosen ("DeckLink 8K Pro (1)"), shown while it is
+        /// missing.
+        name: String,
+        /// The video mode's four-character code ("Hp50"); empty: the one
+        /// that fits the screen's canvas and frame rate.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        mode: String,
+    },
 }
 
 impl OutputTarget {
     pub fn name(&self) -> &str {
         match self {
-            Self::Display { name, .. } | Self::AudioDevice { name, .. } => name,
+            Self::Display { name, .. }
+            | Self::AudioDevice { name, .. }
+            | Self::DeckLink { name, .. } => name,
             Self::Ndi { name } if name.is_empty() => "NDI",
             Self::Ndi { name } => name,
         }
@@ -118,6 +133,15 @@ pub fn apply_output(
                     message: "this screen already uses that output".into(),
                 });
             }
+            if let OutputTarget::DeckLink { device, .. } = target
+                && outputs.bindings.iter().any(
+                    |b| matches!(&b.target, OutputTarget::DeckLink { device: d, .. } if d == device),
+                )
+            {
+                return Err(CommandError::Invalid {
+                    message: "that DeckLink connector is already an output".into(),
+                });
+            }
             let id = OutputId::new();
             outputs.bindings.push(OutputBinding {
                 id,
@@ -125,6 +149,21 @@ pub fn apply_output(
                 target: target.clone(),
             });
             Ok((Reply::created(id), true))
+        }
+        Command::OutputUpdate { output, target } => {
+            let binding = outputs
+                .bindings
+                .iter_mut()
+                .find(|b| b.id == *output)
+                .ok_or_else(|| not_found(output))?;
+            if std::mem::discriminant(&binding.target) != std::mem::discriminant(target) {
+                return Err(CommandError::Invalid {
+                    message: "an output keeps its kind: remove it and add another".into(),
+                });
+            }
+            let changed = binding.target != *target;
+            binding.target = target.clone();
+            Ok((Reply::default(), changed))
         }
         Command::OutputRemove { output } => {
             let before = outputs.bindings.len();
@@ -210,6 +249,55 @@ mod tests {
     ) -> Result<Option<String>, CommandError> {
         let command: Command = serde_json::from_str(json).expect("command");
         apply_output(outputs, project, live, &command).map(|(reply, _)| reply.created)
+    }
+
+    #[test]
+    fn a_decklink_connector_is_one_output_whose_mode_can_change() {
+        let (mut project, mut live, mut outputs) =
+            (Project::default(), LiveState::default(), Outputs::default());
+        for name in ["Wall", "Stage"] {
+            let json = format!(r#"{{"type":"screen.create","name":"{name}"}}"#);
+            run(&mut project, &mut live, &json);
+        }
+        let add = |screen: &str| {
+            format!(
+                r#"{{"type":"output.add","screen":"{screen}","target":{{"type":"decklink","device":"1234ABCD-0","name":"DeckLink 8K Pro (1)"}}}}"#
+            )
+        };
+        let id = output(&mut outputs, &project, &mut live, &add("Wall"))
+            .expect("added")
+            .expect("an id");
+        assert!(
+            output(&mut outputs, &project, &mut live, &add("Stage")).is_err(),
+            "one connector plays one screen"
+        );
+        let update = |target: &str| {
+            format!(r#"{{"type":"output.update","output":"{id}","target":{target}}}"#)
+        };
+        let mode = r#"{"type":"decklink","device":"1234ABCD-0","name":"DeckLink 8K Pro (1)","mode":"4k50"}"#;
+        output(&mut outputs, &project, &mut live, &update(mode)).expect("a mode");
+        assert!(matches!(
+            &outputs.bindings[0].target,
+            OutputTarget::DeckLink { mode, .. } if mode == "4k50"
+        ));
+        assert!(
+            output(
+                &mut outputs,
+                &project,
+                &mut live,
+                &update(r#"{"type":"ndi"}"#)
+            )
+            .is_err(),
+            "an output keeps its kind"
+        );
+        // The screen's mode is the default, and isn't written out.
+        let json = serde_json::to_string(&OutputTarget::DeckLink {
+            device: "d".into(),
+            name: "n".into(),
+            mode: String::new(),
+        })
+        .expect("json");
+        assert_eq!(json, r#"{"type":"decklink","device":"d","name":"n"}"#);
     }
 
     #[test]

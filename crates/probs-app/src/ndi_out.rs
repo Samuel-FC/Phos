@@ -170,6 +170,7 @@ impl NdiOutputs {
             output,
             screen: key.screen,
             sink,
+            size: None,
         });
         let (name, rate) = (key.name.clone(), key.rate.ratio());
         let bus = Bus::new();

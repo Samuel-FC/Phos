@@ -20,6 +20,7 @@ probs-core.workspace = true
 probs-lyrics.workspace = true
 probs-media.workspace = true
 probs-ndi-sys.workspace = true
+probs-decklink-sys.workspace = true
 probs-platform-macos.workspace = true
 probs-render.workspace = true
 probs-updater.workspace = true

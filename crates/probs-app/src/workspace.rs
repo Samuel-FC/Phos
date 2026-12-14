@@ -33,6 +33,7 @@ use probs_render::thread::ScreenStats;
 use serde::{Deserialize, Serialize};
 
 use crate::canvas_editor::{CanvasEditor, EditorAction};
+use crate::decklink::{self, DeckLinkOutStatus, Driver};
 use crate::fonts;
 use crate::i18n::{t, tf};
 use crate::inputs::{Devices, InputStatus};
@@ -259,7 +260,10 @@ pub(crate) struct Workspace {
     pub(crate) input_status: HashMap<SourceId, InputStatus>,
     /// How each engaged NDI output is doing.
     pub(crate) ndi_status: HashMap<OutputId, NdiOutStatus>,
-    /// The cameras, windows and NDI sources the pickers offer.
+    /// How each engaged DeckLink output is doing.
+    pub(crate) decklink_status: HashMap<OutputId, DeckLinkOutStatus>,
+    /// The cameras, windows, NDI sources and DeckLink connectors the
+    /// pickers offer.
     pub(crate) devices: Arc<Devices>,
     /// Whether the NDI Runtime is installed.
     pub(crate) ndi_installed: bool,
@@ -321,6 +325,7 @@ impl Workspace {
             audio_devices: Vec::new(),
             input_status: HashMap::new(),
             ndi_status: HashMap::new(),
+            decklink_status: HashMap::new(),
             devices: Arc::default(),
             ndi_installed: false,
             wants_windows: false,
@@ -2490,6 +2495,7 @@ impl Workspace {
                 self.audio_devices.iter().any(|d| d.uid == *uid)
             }
             OutputTarget::Ndi { .. } => self.ndi_installed,
+            OutputTarget::DeckLink { device, .. } => self.devices.decklink.device(device).is_some(),
         }
     }
 
@@ -3234,6 +3240,8 @@ impl Workspace {
                         audio_devices: &self.audio_devices,
                         ndi_installed: self.ndi_installed,
                         ndi_status: &self.ndi_status,
+                        decklink: &self.devices.decklink,
+                        decklink_status: &self.decklink_status,
                     };
                     outputs_editor(ui, &snap, screen.id, &choices, &mut output_commands)
                 });
@@ -3704,16 +3712,19 @@ pub(super) fn override_dot(ui: &mut egui::Ui, overridden: bool) {
 }
 
 /// What a screen's outputs can be: the connected displays and sound
-/// devices, and NDI.
+/// devices, NDI, and DeckLink connectors.
 struct OutputChoices<'a> {
     displays: &'a [DisplayChoice],
     audio_devices: &'a [AudioDevice],
     ndi_installed: bool,
     ndi_status: &'a HashMap<OutputId, NdiOutStatus>,
+    decklink: &'a Driver,
+    decklink_status: &'a HashMap<OutputId, DeckLinkOutStatus>,
 }
 
 /// A screen's outputs in Screen settings: each with its state, engage and
-/// remove, plus pickers to add a connected display, a sound device or NDI.
+/// remove (and a DeckLink output's mode), plus pickers to add a connected
+/// display, a sound device, NDI or a DeckLink connector.
 fn outputs_editor(
     ui: &mut egui::Ui,
     snap: &Snapshot,
@@ -3743,13 +3754,29 @@ fn outputs_editor(
                 ),
                 choices.ndi_installed,
             ),
+            OutputTarget::DeckLink { device, name, .. } => {
+                (name.clone(), choices.decklink.device(device).is_some())
+            }
         };
         let engaged = snap.live.engaged.contains(&binding.id);
         let ndi = matches!(binding.target, OutputTarget::Ndi { .. });
+        let decklink = matches!(binding.target, OutputTarget::DeckLink { .. });
         ui.horizontal(|ui| {
             ui.label(name);
             if ndi && !connected {
                 inputs::ndi_runtime_missing(ui);
+            } else if decklink && !connected && *choices.decklink != Driver::Missing {
+                if let Driver::Unusable(why) = choices.decklink {
+                    ui.label(RichText::new(why).small().color(palette::WARN));
+                } else {
+                    let missing = RichText::new(t("output-not-connected")).small();
+                    ui.label(missing.color(palette::WARN));
+                }
+            } else if decklink && !connected {
+                inputs::decklink_missing(ui);
+            } else if let (true, Some(status)) = (engaged, choices.decklink_status.get(&binding.id))
+            {
+                decklink_status(ui, status);
             } else if let (true, Some(status)) = (engaged, choices.ndi_status.get(&binding.id)) {
                 match status {
                     NdiOutStatus::Sending { watching } => {
@@ -3803,6 +3830,12 @@ fn outputs_editor(
                 commands.push(Command::OutputRemove { output: binding.id });
             }
         });
+        if let (OutputTarget::DeckLink { device, .. }, Some(screen)) =
+            (&binding.target, snap.project.screen(screen))
+            && let Some(connector) = choices.decklink.device(device)
+        {
+            decklink_mode(ui, binding, connector, screen, commands);
+        }
     }
     let unused: Vec<&DisplayChoice> = displays
         .iter()
@@ -3857,6 +3890,43 @@ fn outputs_editor(
             },
         });
     }
+    ui.menu_button(t("output-add-decklink"), |ui| {
+        let free: Vec<&probs_decklink_sys::Device> = choices
+            .decklink
+            .devices()
+            .iter()
+            .filter(|d| {
+                !d.output_modes.is_empty()
+                    && !snap.outputs.bindings.iter().any(
+                        |b| matches!(&b.target, OutputTarget::DeckLink { device, .. } if *device == d.id),
+                    )
+            })
+            .collect();
+        match choices.decklink {
+            Driver::Missing => inputs::decklink_missing(ui),
+            Driver::Unusable(why) => {
+                ui.label(RichText::new(why).color(palette::WARN));
+            }
+            Driver::Ready { .. } if free.is_empty() => {
+                ui.label(RichText::new(t("decklink-no-outputs")).color(palette::TEXT_DIM))
+                    .on_hover_text(t("decklink-no-outputs-hint"));
+            }
+            Driver::Ready { .. } => {}
+        }
+        for connector in free {
+            if ui.button(&connector.name).clicked() {
+                commands.push(Command::OutputAdd {
+                    screen: Ref::from(screen),
+                    target: OutputTarget::DeckLink {
+                        device: connector.id.clone(),
+                        name: connector.name.clone(),
+                        mode: String::new(),
+                    },
+                });
+                ui.close();
+            }
+        }
+    });
     ui.menu_button(t("output-add-sound"), |ui| {
         if unused.is_empty() {
             ui.label(RichText::new(t("output-no-sound")).color(palette::TEXT_DIM));
@@ -3874,6 +3944,97 @@ fn outputs_editor(
             }
         }
     });
+}
+
+/// An engaged DeckLink output's state: on air in its mode (and frames it
+/// missed), or what is wrong.
+fn decklink_status(ui: &mut egui::Ui, status: &DeckLinkOutStatus) {
+    let warn = |ui: &mut egui::Ui, text: &str| {
+        ui.label(RichText::new(text).small().color(palette::WARN));
+    };
+    match status {
+        DeckLinkOutStatus::Playing { mode, missed } => {
+            let on_air = tf("decklink-playing", &[("mode", mode)]);
+            ui.label(RichText::new(on_air).small().color(palette::LIVE_TEXT));
+            if *missed > 0 {
+                let count = missed.to_string();
+                ui.label(
+                    RichText::new(tf("decklink-missed", &[("count", &count)]))
+                        .small()
+                        .color(palette::WARN),
+                )
+                .on_hover_text(t("decklink-missed-hint"));
+            }
+        }
+        DeckLinkOutStatus::NoDriver(why) | DeckLinkOutStatus::Failed(why) => warn(ui, why),
+        DeckLinkOutStatus::NotConnected => warn(ui, t("output-not-connected")),
+        DeckLinkOutStatus::InUse => warn(ui, t("decklink-in-use")),
+    }
+}
+
+/// A DeckLink output's video mode: the screen's (the one that fits its
+/// canvas and frame rate), or one the connector offers.
+fn decklink_mode(
+    ui: &mut egui::Ui,
+    binding: &OutputBinding,
+    connector: &probs_decklink_sys::Device,
+    screen: &Screen,
+    commands: &mut Vec<Command>,
+) {
+    let OutputTarget::DeckLink { device, name, mode } = &binding.target else {
+        return;
+    };
+    let canvas = [screen.canvas.width, screen.canvas.height];
+    let fitting = decklink::output_mode(connector, "", canvas, screen.fps);
+    let fitting = match fitting {
+        Some(m) => m.name.as_str(),
+        None => t("decklink-mode-none"),
+    };
+    let screens = tf("decklink-mode-screen", &[("mode", &fitting)]);
+    let selected = if mode.is_empty() {
+        screens.clone()
+    } else {
+        decklink::output_mode(connector, mode, canvas, screen.fps)
+            .map_or_else(|| mode.clone(), |m| m.name.clone())
+    };
+    let mut chosen: Option<String> = None;
+    ui.horizontal(|ui| {
+        // Indented: it belongs to the output above.
+        ui.add_space(14.0);
+        ui.label(
+            RichText::new(t("decklink-mode"))
+                .small()
+                .color(palette::TEXT_DIM),
+        );
+        egui::ComboBox::from_id_salt(("decklink-mode", binding.id))
+            .selected_text(selected)
+            .height(360.0)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(mode.is_empty(), &screens).clicked() {
+                    chosen = Some(String::new());
+                }
+                for m in &connector.output_modes {
+                    let code = m.fourcc();
+                    if ui.selectable_label(*mode == code, &m.name).clicked() {
+                        chosen = Some(code);
+                    }
+                }
+            })
+            .response
+            .on_hover_text(t("decklink-mode-hint"));
+    });
+    if let Some(chosen) = chosen
+        && chosen != *mode
+    {
+        commands.push(Command::OutputUpdate {
+            output: binding.id,
+            target: OutputTarget::DeckLink {
+                device: device.clone(),
+                name: name.clone(),
+                mode: chosen,
+            },
+        });
+    }
 }
 
 /// "1:05" or "1:02:03".

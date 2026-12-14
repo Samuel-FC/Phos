@@ -1120,9 +1120,12 @@ mod tests {
             .find(|s| s.name == "LED wall")
             .unwrap()
             .id;
-        // An NDI output on air with two receivers watching (M7-04).
+        // An NDI output on air with two receivers watching (M7-04), and a
+        // DeckLink connector playing the mode that fits the screen (M7-02).
         for command in [
             serde_json::json!({"type":"output.add","screen":"LED wall","target":{"type":"ndi"}}),
+            serde_json::json!({"type":"output.add","screen":"LED wall","target":{
+                "type":"decklink","device":"1234ABCD-0","name":"DeckLink 8K Pro (1)"}}),
             serde_json::json!({"type":"output.engage","screen":"LED wall"}),
         ] {
             let command: probs_core::Command = serde_json::from_value(command).unwrap();
@@ -1136,11 +1139,55 @@ mod tests {
             .find(|b| matches!(b.target, probs_core::outputs::OutputTarget::Ndi { .. }))
             .unwrap()
             .id;
+        let decklink_output = h
+            .snapshot()
+            .outputs
+            .bindings
+            .iter()
+            .find(|b| matches!(b.target, probs_core::outputs::OutputTarget::DeckLink { .. }))
+            .unwrap()
+            .id;
+        let mode = |code: &str, name: &str, width, height, scale| probs_decklink_sys::DisplayMode {
+            code: probs_decklink_sys::parse_fourcc(code).unwrap(),
+            name: name.into(),
+            width,
+            height,
+            duration: 1000,
+            scale,
+            progressive: true,
+        };
+        let modes = vec![
+            mode("Hp25", "1080p25", 1920, 1080, 25000),
+            mode("Hp50", "1080p50", 1920, 1080, 50000),
+            mode("4k50", "2160p50", 3840, 2160, 50000),
+        ];
+        let connector = |n: usize, output: bool| probs_decklink_sys::Device {
+            id: format!("1234ABCD-{n}"),
+            name: format!("DeckLink 8K Pro ({})", n + 1),
+            model: "DeckLink 8K Pro".into(),
+            output_modes: if output { modes.clone() } else { Vec::new() },
+            input_modes: modes.clone(),
+            detects_input_format: true,
+        };
         if let Some(w) = &mut workspace.workspace {
             w.ndi_installed = true;
             w.ndi_status.insert(
                 ndi_output,
                 crate::ndi_out::NdiOutStatus::Sending { watching: 2 },
+            );
+            w.devices = std::sync::Arc::new(crate::inputs::Devices {
+                decklink: crate::decklink::Driver::Ready {
+                    version: "14.2.1".into(),
+                    devices: vec![connector(0, true), connector(1, true), connector(2, false)],
+                },
+                ..Default::default()
+            });
+            w.decklink_status.insert(
+                decklink_output,
+                crate::decklink::DeckLinkOutStatus::Playing {
+                    mode: "2160p50".into(),
+                    missed: 0,
+                },
             );
             w.open_screen_settings_for_test(led);
         }
@@ -1240,6 +1287,7 @@ mod tests {
                     uid: "studio-audio".into(),
                     name: "Studio camera".into(),
                 }],
+                decklink: crate::decklink::Driver::default(),
             });
             w.input_status.insert(
                 camera,

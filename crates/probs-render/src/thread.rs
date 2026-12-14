@@ -135,11 +135,14 @@ pub enum RenderMessage {
     },
     /// Send `output` every frame of the screen's program as it is drawn
     /// (and the current one at once). A frame the receiver has no room for
-    /// is skipped: the render thread never waits.
+    /// is skipped: the render thread never waits. With a `size` other than
+    /// the screen's, the program is scaled to fit it (on the GPU), black
+    /// around it where the shapes differ.
     Tap {
         output: OutputId,
         screen: ScreenId,
         sink: Sender<TapFrame>,
+        size: Option<[u32; 2]>,
     },
     Untap(OutputId),
     /// A screen's program at most `width` pixels wide (never larger than the
@@ -169,6 +172,10 @@ type Mapped = std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>;
 struct Tap {
     screen: ScreenId,
     sink: Sender<TapFrame>,
+    /// The size to read at, when not the screen's.
+    size: Option<[u32; 2]>,
+    /// The texture the program is scaled into, for `size`.
+    scaled: Option<(TexId, [u32; 2])>,
     /// Read the current frame even if nothing was drawn (just tapped).
     fresh: bool,
     /// Buffers ready for reuse, with the size they were made for.
@@ -382,22 +389,30 @@ impl Loop {
                 output,
                 screen,
                 sink,
+                size,
             } => {
-                self.taps.insert(
+                let old = self.taps.insert(
                     output,
                     Tap {
                         screen,
                         sink,
+                        size: size.filter(|[w, h]| *w > 0 && *h > 0),
+                        scaled: None,
                         fresh: true,
                         free: Vec::new(),
                         pending: std::collections::VecDeque::new(),
                     },
                 );
+                if let Some((target, _)) = old.and_then(|t| t.scaled) {
+                    self.renderer.compositor.release(target);
+                }
                 // Not a change to draw: the tap reads what is there.
                 return;
             }
             RenderMessage::Untap(output) => {
-                self.taps.remove(&output);
+                if let Some((target, _)) = self.taps.remove(&output).and_then(|t| t.scaled) {
+                    self.renderer.compositor.release(target);
+                }
                 return;
             }
             RenderMessage::Thumbnail {
@@ -693,12 +708,47 @@ impl Loop {
             if tap.pending.len() >= TAP_IN_FLIGHT {
                 continue;
             }
-            let compositor = &self.renderer.compositor;
-            let Some(texture) = compositor.texture(screen.program) else {
+            let program = [screen.size[0].max(1), screen.size[1].max(1)];
+            let compositor = &mut self.renderer.compositor;
+            let encoder = encoder.get_or_insert_with(|| {
+                compositor
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("probs taps"),
+                    })
+            });
+            let (source, [w, h]) = match tap.size {
+                Some(size) if size != program => {
+                    let target = match tap.scaled {
+                        Some((target, at)) if at == size => target,
+                        old => {
+                            if let Some((old, _)) = old {
+                                compositor.release(old);
+                            }
+                            let target = compositor.render_target(size[0], size[1]);
+                            tap.scaled = Some((target, size));
+                            target
+                        }
+                    };
+                    let Some(view) = compositor.view(target).cloned() else {
+                        continue;
+                    };
+                    compositor.draw(
+                        encoder,
+                        &view,
+                        crate::CANVAS_FORMAT,
+                        size,
+                        Some([0.0, 0.0, 0.0, 1.0]),
+                        &[crate::Layer::texture(screen.program, fit(program, size))],
+                    );
+                    (target, size)
+                }
+                _ => (screen.program, program),
+            };
+            let Some(texture) = compositor.texture(source) else {
                 continue;
             };
             tap.fresh = false;
-            let [w, h] = [screen.size[0].max(1), screen.size[1].max(1)];
             let padded = (w * 4).div_ceil(256) * 256;
             tap.free.retain(|(_, size)| *size == [w, h]);
             let buffer = tap.free.pop().map_or_else(
@@ -712,13 +762,6 @@ impl Loop {
                 },
                 |(buffer, _)| buffer,
             );
-            let encoder = encoder.get_or_insert_with(|| {
-                compositor
-                    .device()
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("probs taps"),
-                    })
-            });
             encoder.copy_texture_to_buffer(
                 texture.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {

@@ -374,10 +374,18 @@ pub enum Command {
     MessageShowText { text: String },
     #[serde(rename = "message.hide")]
     MessageHide,
-    /// Sends a screen to a display (or later a DeckLink port or NDI) on this
-    /// Mac. Replies with the new output's id. Outputs start disengaged.
+    /// Sends a screen to a display, a sound device, NDI or a DeckLink
+    /// connector on this Mac. Replies with the new output's id. Outputs
+    /// start disengaged.
     #[serde(rename = "output.add")]
     OutputAdd { screen: Ref, target: OutputTarget },
+    /// Changes an output's settings (a DeckLink output's mode, an NDI
+    /// output's name); its kind stays.
+    #[serde(rename = "output.update")]
+    OutputUpdate {
+        output: OutputId,
+        target: OutputTarget,
+    },
     #[serde(rename = "output.remove")]
     OutputRemove { output: OutputId },
     /// Puts outputs on air: one `output`, every output of a `screen`, or
@@ -755,6 +763,7 @@ impl Command {
             | Self::BibleDeleteTranslation { .. } => Effect::Library,
             Self::Undo | Self::Redo => Effect::History,
             Self::OutputAdd { .. }
+            | Self::OutputUpdate { .. }
             | Self::OutputRemove { .. }
             | Self::OutputEngage { .. }
             | Self::OutputDisengage { .. } => Effect::Outputs,

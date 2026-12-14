@@ -12,6 +12,7 @@ use probs_core::outputs::OutputTarget;
 
 use super::Workspace;
 use super::screen_header::OutputState;
+use crate::decklink::Driver;
 use crate::i18n::{t, tf};
 use crate::theme::palette;
 
@@ -231,6 +232,34 @@ impl Workspace {
             );
         } else {
             super::inputs::ndi_runtime_missing(ui);
+        }
+        match &self.devices.decklink {
+            Driver::Ready { version, devices } => {
+                let count = devices.len().to_string();
+                let line = tf(
+                    "this-mac-decklink",
+                    &[("version", version), ("count", &count)],
+                );
+                let connectors: Vec<String> = devices
+                    .iter()
+                    .map(|d| {
+                        let mut roles = Vec::new();
+                        if !d.input_modes.is_empty() {
+                            roles.push(t("decklink-role-input"));
+                        }
+                        if !d.output_modes.is_empty() {
+                            roles.push(t("decklink-role-output"));
+                        }
+                        format!("{} — {}", d.name, roles.join(", "))
+                    })
+                    .collect();
+                ui.label(RichText::new(line).small().color(palette::TEXT_DIM))
+                    .on_hover_text(connectors.join("\n"));
+            }
+            Driver::Unusable(why) => {
+                ui.label(RichText::new(why).small().color(palette::WARN));
+            }
+            Driver::Missing => super::inputs::decklink_missing(ui),
         }
     }
 
