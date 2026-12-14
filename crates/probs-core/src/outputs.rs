@@ -35,12 +35,29 @@ pub enum OutputTarget {
         uid: String,
         name: String,
     },
+    /// An NDI sender on the network (M7-04). Empty `name`: "ProBS – <screen>",
+    /// following the screen's name.
+    Ndi {
+        #[serde(default)]
+        name: String,
+    },
 }
 
 impl OutputTarget {
     pub fn name(&self) -> &str {
         match self {
             Self::Display { name, .. } | Self::AudioDevice { name, .. } => name,
+            Self::Ndi { name } if name.is_empty() => "NDI",
+            Self::Ndi { name } => name,
+        }
+    }
+
+    /// The name an NDI sender of this screen goes by.
+    pub fn ndi_name(&self, screen: &str) -> Option<String> {
+        match self {
+            Self::Ndi { name } if name.trim().is_empty() => Some(format!("ProBS – {screen}")),
+            Self::Ndi { name } => Some(name.trim().to_owned()),
+            _ => None,
         }
     }
 }
@@ -169,6 +186,21 @@ fn not_found(output: &OutputId) -> CommandError {
 mod tests {
     use super::*;
     use crate::apply::apply;
+
+    #[test]
+    fn ndi_outputs_follow_the_screen_name() {
+        let default: OutputTarget = serde_json::from_str(r#"{"type":"ndi"}"#).expect("ndi");
+        assert_eq!(default.ndi_name("Main").as_deref(), Some("ProBS – Main"));
+        let own = OutputTarget::Ndi {
+            name: " Livestream ".into(),
+        };
+        assert_eq!(own.ndi_name("Main").as_deref(), Some("Livestream"));
+        let display = OutputTarget::Display {
+            uuid: "u".into(),
+            name: "TV".into(),
+        };
+        assert_eq!(display.ndi_name("Main"), None);
+    }
 
     fn run(project: &mut Project, live: &mut LiveState, json: &str) {
         let command: Command = serde_json::from_str(json).expect("command");

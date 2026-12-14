@@ -227,6 +227,7 @@ ready = Ready
 early-build = This is an early build. Screens, scenes and outputs arrive in the next milestones.
 about-tagline = Scenes, lyrics, Bible and multiple outputs for church services.
 about-licence = Licensed under GPL-3.0 with an exception for the DeckLink and NDI SDKs.
+about-ndi = NDI® is a registered trademark of Vizrt NDI AB.
 licences-button = Licences…
 permissions = Permissions
 perm-allowed = Allowed
@@ -542,3 +543,36 @@ bible-add = Add
 bible-add-hint = Add this verse to the playlist
 bible-settings = Bible Settings
 bible-settings-hint = Translation, slides and translations
+
+## Live inputs (M7-05, M7-06, M7-07)
+kind-camera = Camera
+kind-screen-capture = Screen capture
+kind-ndi = NDI source
+filter-inputs = Inputs
+capture-window = Window
+capture-cursor = Show pointer
+no-cameras = No cameras connected
+no-windows = No windows
+ndi-none-found = No NDI sources found
+ndi-runtime-missing = NDI Runtime not installed
+ndi-runtime-download = Download…
+input = Input
+format-device = Device default
+format-hint = The picture size and frame rate to capture.
+display-missing = Display not connected
+input-starting = Starting…
+input-unused = Not in a scene
+input-unused-hint = An input runs while it is placed in a scene.
+input-no-signal = No signal
+input-not-connected = Not connected
+input-camera-access = Camera access is off
+input-screen-access = Screen Recording access is off
+open-system-settings = Open System Settings
+camera-element-hint = A camera or capture card connected to this Mac. It runs while it is placed in a scene.
+capture-element-hint = A display or a window of this Mac. It runs while it is placed in a scene.
+ndi-element-hint = An NDI source on the network. It runs while it is placed in a scene.
+
+## NDI outputs (M7-04)
+output-add-ndi = Add NDI
+output-add-ndi-hint = Send this screen on the network as the NDI source "ProBS – { $name }".
+ndi-watching = { $count } watching

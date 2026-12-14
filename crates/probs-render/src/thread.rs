@@ -68,6 +68,18 @@ pub struct Thumbnail {
     pub rgba: Vec<u8>,
 }
 
+/// A screen's program at full size (sRGB RGBA rows), read back after it
+/// was drawn, for outputs fed from the CPU (NDI, M7-04).
+pub struct TapFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<Vec<u8>>,
+}
+
+/// Read-backs a tap may have on their way back from the GPU; more and the
+/// frame is skipped (the GPU or the reader is behind).
+const TAP_IN_FLIGHT: usize = 3;
+
 /// The largest thumbnail width: thumbnails are for buttons and remotes.
 pub const MAX_THUMBNAIL_WIDTH: u32 = 1280;
 
@@ -119,6 +131,15 @@ pub enum RenderMessage {
         folder: PathBuf,
         files: Arc<Vec<PathBuf>>,
     },
+    /// Send `output` every frame of the screen's program as it is drawn
+    /// (and the current one at once). A frame the receiver has no room for
+    /// is skipped: the render thread never waits.
+    Tap {
+        output: OutputId,
+        screen: ScreenId,
+        sink: Sender<TapFrame>,
+    },
+    Untap(OutputId),
     /// A screen's program at most `width` pixels wide (never larger than the
     /// screen). The reply is `None` for an unknown screen. The copy is read
     /// back without waiting, so the outputs keep their pace.
@@ -141,6 +162,25 @@ struct PendingThumbnail {
 
 /// Says when a read-back buffer can be read.
 type Mapped = std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>;
+
+/// An output reading a screen's program back.
+struct Tap {
+    screen: ScreenId,
+    sink: Sender<TapFrame>,
+    /// Read the current frame even if nothing was drawn (just tapped).
+    fresh: bool,
+    /// Buffers ready for reuse, with the size they were made for.
+    free: Vec<(wgpu::Buffer, [u32; 2])>,
+    pending: std::collections::VecDeque<PendingRead>,
+}
+
+struct PendingRead {
+    buffer: wgpu::Buffer,
+    size: [u32; 2],
+    /// Bytes per row in the buffer (a multiple of 256).
+    padded: u32,
+    mapped: Mapped,
+}
 
 /// The scene the canvas editor shows.
 struct EditorState {
@@ -207,6 +247,7 @@ impl RenderThread {
             editor: None,
             editor_view: Arc::clone(&editor),
             thumbnails: Vec::new(),
+            taps: HashMap::new(),
         };
         let thread_stop = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
@@ -283,6 +324,7 @@ struct Loop {
     editor: Option<EditorState>,
     editor_view: Editor,
     thumbnails: Vec<PendingThumbnail>,
+    taps: HashMap<OutputId, Tap>,
 }
 
 impl Loop {
@@ -304,7 +346,11 @@ impl Loop {
                 (self.on_frame)();
             }
             self.renderer.end_frame();
+            if !self.thumbnails.is_empty() || self.taps.values().any(|t| !t.pending.is_empty()) {
+                let _ = self.renderer.compositor.device().poll(wgpu::PollType::Poll);
+            }
             self.finish_thumbnails();
+            self.finish_taps();
             // Sleep until the next screen is due, waking early for messages.
             let next = self
                 .screens
@@ -312,8 +358,10 @@ impl Loop {
                 .map(|s| s.next_due)
                 .min()
                 .unwrap_or_else(|| Instant::now() + Duration::from_millis(20));
-            // A thumbnail on its way back is checked for every 2 ms.
-            let longest = if self.thumbnails.is_empty() { 20 } else { 2 };
+            // A thumbnail or tap on its way back is checked for every 2 ms.
+            let reading =
+                !self.thumbnails.is_empty() || self.taps.values().any(|t| !t.pending.is_empty());
+            let longest = if reading { 2 } else { 20 };
             let timeout = next
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_millis(longest));
@@ -328,6 +376,28 @@ impl Loop {
 
     fn handle(&mut self, message: RenderMessage) {
         match message {
+            RenderMessage::Tap {
+                output,
+                screen,
+                sink,
+            } => {
+                self.taps.insert(
+                    output,
+                    Tap {
+                        screen,
+                        sink,
+                        fresh: true,
+                        free: Vec::new(),
+                        pending: std::collections::VecDeque::new(),
+                    },
+                );
+                // Not a change to draw: the tap reads what is there.
+                return;
+            }
+            RenderMessage::Untap(output) => {
+                self.taps.remove(&output);
+                return;
+            }
             RenderMessage::Thumbnail {
                 screen,
                 width,
@@ -595,7 +665,130 @@ impl Loop {
         shared.extend(stats);
         drop(shared);
         self.present_outputs(&drawn);
+        self.read_taps(&drawn);
         drew
+    }
+
+    /// Starts reading back the program of every tapped screen drawn this
+    /// round (or just tapped).
+    fn read_taps(&mut self, drawn: &[ScreenId]) {
+        let mut encoder = None;
+        let mut started = Vec::new();
+        for (id, tap) in &mut self.taps {
+            if !tap.fresh && !drawn.contains(&tap.screen) {
+                continue;
+            }
+            let Some(screen) = self.screens.get(&tap.screen) else {
+                continue;
+            };
+            if tap.pending.len() >= TAP_IN_FLIGHT {
+                continue;
+            }
+            let compositor = &self.renderer.compositor;
+            let Some(texture) = compositor.texture(screen.program) else {
+                continue;
+            };
+            tap.fresh = false;
+            let [w, h] = [screen.size[0].max(1), screen.size[1].max(1)];
+            let padded = (w * 4).div_ceil(256) * 256;
+            tap.free.retain(|(_, size)| *size == [w, h]);
+            let buffer = tap.free.pop().map_or_else(
+                || {
+                    compositor.device().create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("probs tap"),
+                        size: u64::from(padded) * u64::from(h),
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                        mapped_at_creation: false,
+                    })
+                },
+                |(buffer, _)| buffer,
+            );
+            let encoder = encoder.get_or_insert_with(|| {
+                compositor
+                    .device()
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("probs taps"),
+                    })
+            });
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            started.push((*id, buffer, [w, h], padded));
+        }
+        let Some(encoder) = encoder else {
+            return;
+        };
+        self.renderer.compositor.queue().submit([encoder.finish()]);
+        for (id, buffer, size, padded) in started {
+            let (tx, mapped) = std::sync::mpsc::channel();
+            buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+                let _ = tx.send(r);
+            });
+            if let Some(tap) = self.taps.get_mut(&id) {
+                tap.pending.push_back(PendingRead {
+                    buffer,
+                    size,
+                    padded,
+                    mapped,
+                });
+            }
+        }
+    }
+
+    /// Hands the read-backs the GPU has finished to their outputs, in
+    /// order, without waiting for any.
+    fn finish_taps(&mut self) {
+        for tap in self.taps.values_mut() {
+            while let Some(front) = tap.pending.front() {
+                let done = match front.mapped.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Ok(result) => result.is_ok(),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+                };
+                let Some(read) = tap.pending.pop_front() else {
+                    break;
+                };
+                if done {
+                    let frame = read.buffer.get_mapped_range(..).ok().map(|data| {
+                        let [w, h] = read.size;
+                        let row = (w * 4) as usize;
+                        let rgba = if row == read.padded as usize {
+                            data[..row * h as usize].to_vec()
+                        } else {
+                            let mut rgba = Vec::with_capacity(row * h as usize);
+                            for line in data.chunks(read.padded as usize).take(h as usize) {
+                                rgba.extend_from_slice(&line[..row]);
+                            }
+                            rgba
+                        };
+                        TapFrame {
+                            width: w,
+                            height: h,
+                            rgba: Arc::new(rgba),
+                        }
+                    });
+                    if let Some(frame) = frame {
+                        // A full receiver skips this frame.
+                        let _ = tap.sink.try_send(frame);
+                    }
+                    read.buffer.unmap();
+                    tap.free.push((read.buffer, read.size));
+                }
+            }
+        }
     }
 
     /// Draws the canvas editor's scene when it changed. Its texture follows
@@ -802,10 +995,6 @@ impl Loop {
 
     /// Sends the thumbnails the GPU has finished, without waiting for any.
     fn finish_thumbnails(&mut self) {
-        if self.thumbnails.is_empty() {
-            return;
-        }
-        let _ = self.renderer.compositor.device().poll(wgpu::PollType::Poll);
         self.thumbnails.retain(|pending| {
             let result = match pending.mapped.try_recv() {
                 Err(std::sync::mpsc::TryRecvError::Empty) => return true,

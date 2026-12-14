@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
-use probs_core::ids::{ItemId, SceneId, ScreenId, SectionId, SourceId};
+use probs_core::ids::{ItemId, OutputId, SceneId, ScreenId, SectionId, SourceId};
 use probs_core::live::{LiveState, Panic, slide_index};
 use probs_core::model::{
     FrameRate, Mode, ModeOverride, Project, SceneDef, SceneItem, SceneSection, Screen, Source,
@@ -35,11 +35,14 @@ use serde::{Deserialize, Serialize};
 use crate::canvas_editor::{CanvasEditor, EditorAction};
 use crate::fonts;
 use crate::i18n::{t, tf};
+use crate::inputs::{Devices, InputStatus};
 use crate::media::PlayStatus;
+use crate::ndi_out::NdiOutStatus;
 use crate::theme::palette;
 use probs_platform_macos::audio::AudioDevice;
 
 mod bible;
+mod inputs;
 mod lyrics;
 mod screen_header;
 
@@ -236,6 +239,16 @@ pub(crate) struct Workspace {
     pub(crate) video_status: HashMap<SourceId, PlayStatus>,
     /// The sound output devices connected now.
     pub(crate) audio_devices: Vec<AudioDevice>,
+    /// How each live input element is doing (M7).
+    pub(crate) input_status: HashMap<SourceId, InputStatus>,
+    /// How each engaged NDI output is doing.
+    pub(crate) ndi_status: HashMap<OutputId, NdiOutStatus>,
+    /// The cameras, windows and NDI sources the pickers offer.
+    pub(crate) devices: Arc<Devices>,
+    /// Whether the NDI Runtime is installed.
+    pub(crate) ndi_installed: bool,
+    /// A picker showed windows this frame: the shell keeps them listed.
+    pub(crate) wants_windows: bool,
     /// The timer whose form is open in Timers & Messages.
     timer_edit: Option<timers::TimerEdit>,
     /// The quick message being typed.
@@ -282,6 +295,11 @@ impl Workspace {
             slide_folders: HashMap::new(),
             video_status: HashMap::new(),
             audio_devices: Vec::new(),
+            input_status: HashMap::new(),
+            ndi_status: HashMap::new(),
+            devices: Arc::default(),
+            ndi_installed: false,
+            wants_windows: false,
             timer_edit: None,
             quick_message: String::new(),
             library,
@@ -1399,6 +1417,10 @@ impl Workspace {
             }
         });
         ui.separator();
+        if let Some((name, kind)) = self.input_menus(ui) {
+            self.create_item(screen, scene, Some(name), kind);
+        }
+        ui.separator();
         for (label, kind) in builtin_kinds() {
             if ui.button(label).clicked() {
                 self.create_item(screen, scene, None, kind);
@@ -1697,6 +1719,7 @@ impl Workspace {
                 kind_label(ui, &source.kind, source.kind.label().to_owned());
                 ui.add_space(8.0);
                 self.media_file(ui, source);
+                self.live_input(ui, source);
                 self.video_controls(ui, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
                 self.component_info(ui, project, source);
@@ -1912,6 +1935,7 @@ impl Workspace {
         ui.add_space(10.0);
         section(ui, t("global-defaults")).on_hover_text(t("global-defaults-hint"));
         self.media_file(ui, source);
+        self.live_input(ui, source);
         self.video_controls(ui, live, source);
         self.slideshow(ui, live, source);
         self.component_info(ui, project, source);
@@ -2329,6 +2353,7 @@ impl Workspace {
             OutputTarget::AudioDevice { uid, .. } => {
                 self.audio_devices.iter().any(|d| d.uid == *uid)
             }
+            OutputTarget::Ndi { .. } => self.ndi_installed,
         }
     }
 
@@ -2473,6 +2498,10 @@ impl Workspace {
                                 self.create_source(&name, kind.source(path, true));
                             }
                         }
+                    }
+                    ui.separator();
+                    if let Some((name, kind)) = self.input_menus(ui) {
+                        self.create_source(&name, kind);
                     }
                 });
             });
@@ -3054,14 +3083,13 @@ impl Workspace {
 
                 ui.label(t("output"));
                 ui.vertical(|ui| {
-                    outputs_editor(
-                        ui,
-                        &snap,
-                        screen.id,
-                        &self.displays,
-                        &self.audio_devices,
-                        &mut output_commands,
-                    )
+                    let choices = OutputChoices {
+                        displays: &self.displays,
+                        audio_devices: &self.audio_devices,
+                        ndi_installed: self.ndi_installed,
+                        ndi_status: &self.ndi_status,
+                    };
+                    outputs_editor(ui, &snap, screen.id, &choices, &mut output_commands)
                 });
                 ui.end_row();
             });
@@ -3271,10 +3299,11 @@ enum ElementFilter {
     Slideshow,
     Colour,
     Timer,
+    Inputs,
 }
 
 impl ElementFilter {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::All,
         Self::Text,
         Self::Image,
@@ -3283,6 +3312,7 @@ impl ElementFilter {
         Self::Slideshow,
         Self::Colour,
         Self::Timer,
+        Self::Inputs,
     ];
 
     fn label(self) -> &'static str {
@@ -3295,6 +3325,7 @@ impl ElementFilter {
             Self::Slideshow => t("kind-slideshow"),
             Self::Colour => t("kind-colour"),
             Self::Timer => t("kind-timer"),
+            Self::Inputs => t("filter-inputs"),
         }
     }
 
@@ -3308,6 +3339,7 @@ impl ElementFilter {
             Self::Slideshow => matches!(kind, SourceKind::Slideshow { .. }),
             Self::Colour => matches!(kind, SourceKind::Color),
             Self::Timer => matches!(kind, SourceKind::Timer { .. }),
+            Self::Inputs => crate::inputs::is_input(kind),
         }
     }
 }
@@ -3498,6 +3530,9 @@ fn kind_label(ui: &mut egui::Ui, kind: &SourceKind, text: String) {
         SourceKind::BibleReference => "bible-reference-element-hint",
         SourceKind::Audio { .. } => "audio-element-hint",
         SourceKind::Video { .. } => "video-hint",
+        SourceKind::Camera { .. } => "camera-element-hint",
+        SourceKind::ScreenCapture { .. } => "capture-element-hint",
+        SourceKind::NdiIn { .. } => "ndi-element-hint",
         _ => return,
     };
     label.on_hover_text(t(hint));
@@ -3520,16 +3555,26 @@ pub(super) fn override_dot(ui: &mut egui::Ui, overridden: bool) {
     });
 }
 
+/// What a screen's outputs can be: the connected displays and sound
+/// devices, and NDI.
+struct OutputChoices<'a> {
+    displays: &'a [DisplayChoice],
+    audio_devices: &'a [AudioDevice],
+    ndi_installed: bool,
+    ndi_status: &'a HashMap<OutputId, NdiOutStatus>,
+}
+
 /// A screen's outputs in Screen settings: each with its state, engage and
-/// remove, plus a picker to add a connected display.
+/// remove, plus pickers to add a connected display, a sound device or NDI.
 fn outputs_editor(
     ui: &mut egui::Ui,
     snap: &Snapshot,
     screen: ScreenId,
-    displays: &[DisplayChoice],
-    audio_devices: &[AudioDevice],
+    choices: &OutputChoices<'_>,
     commands: &mut Vec<Command>,
 ) {
+    let (displays, audio_devices) = (choices.displays, choices.audio_devices);
+    let screen_name = snap.project.screen(screen).map_or("", |s| s.name.as_str());
     let bindings: Vec<&OutputBinding> = snap.outputs.of(screen).collect();
     if bindings.is_empty() {
         ui.label(RichText::new(t("placeholder")).color(palette::TEXT_DIM))
@@ -3538,21 +3583,55 @@ fn outputs_editor(
     for binding in &bindings {
         let (name, connected) = match &binding.target {
             OutputTarget::Display { uuid, name } => {
-                (name, displays.iter().any(|d| d.uuid == *uuid))
+                (name.clone(), displays.iter().any(|d| d.uuid == *uuid))
             }
             OutputTarget::AudioDevice { uid, name } => {
-                (name, audio_devices.iter().any(|d| d.uid == *uid))
+                (name.clone(), audio_devices.iter().any(|d| d.uid == *uid))
             }
+            OutputTarget::Ndi { .. } => (
+                format!(
+                    "NDI · {}",
+                    binding.target.ndi_name(screen_name).unwrap_or_default()
+                ),
+                choices.ndi_installed,
+            ),
         };
         let engaged = snap.live.engaged.contains(&binding.id);
+        let ndi = matches!(binding.target, OutputTarget::Ndi { .. });
         ui.horizontal(|ui| {
             ui.label(name);
-            let (state, colour) = match (connected, engaged) {
-                (false, _) => (t("output-not-connected"), palette::WARN),
-                (true, true) => (t("output-on-air"), palette::LIVE_TEXT),
-                (true, false) => (t("output-off"), palette::TEXT_DIM),
-            };
-            ui.label(RichText::new(state).small().color(colour));
+            if ndi && !connected {
+                inputs::ndi_runtime_missing(ui);
+            } else if let (true, Some(status)) = (engaged, choices.ndi_status.get(&binding.id)) {
+                match status {
+                    NdiOutStatus::Sending { watching } => {
+                        ui.label(
+                            RichText::new(t("output-on-air"))
+                                .small()
+                                .color(palette::LIVE_TEXT),
+                        );
+                        if *watching > 0 {
+                            let count = watching.to_string();
+                            ui.label(
+                                RichText::new(tf("ndi-watching", &[("count", &count)]))
+                                    .small()
+                                    .color(palette::TEXT_DIM),
+                            );
+                        }
+                    }
+                    NdiOutStatus::NoRuntime => inputs::ndi_runtime_missing(ui),
+                    NdiOutStatus::Failed(why) => {
+                        ui.label(RichText::new(why).small().color(palette::WARN));
+                    }
+                }
+            } else {
+                let (state, colour) = match (connected, engaged) {
+                    (false, _) => (t("output-not-connected"), palette::WARN),
+                    (true, true) => (t("output-on-air"), palette::LIVE_TEXT),
+                    (true, false) => (t("output-off"), palette::TEXT_DIM),
+                };
+                ui.label(RichText::new(state).small().color(colour));
+            }
             let toggle = if engaged {
                 t("output-disengage")
             } else {
@@ -3614,6 +3693,22 @@ fn outputs_editor(
             )
         })
         .collect();
+    let has_ndi = bindings
+        .iter()
+        .any(|b| matches!(b.target, OutputTarget::Ndi { .. }));
+    if !has_ndi
+        && ui
+            .button(t("output-add-ndi"))
+            .on_hover_text(tf("output-add-ndi-hint", &[("name", &screen_name)]))
+            .clicked()
+    {
+        commands.push(Command::OutputAdd {
+            screen: Ref::from(screen),
+            target: OutputTarget::Ndi {
+                name: String::new(),
+            },
+        });
+    }
     ui.menu_button(t("output-add-sound"), |ui| {
         if unused.is_empty() {
             ui.label(RichText::new(t("output-no-sound")).color(palette::TEXT_DIM));

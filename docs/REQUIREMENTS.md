@@ -135,6 +135,10 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-14 | FB-13 follow-up: the web remote's Lyrics and Bible | **Two tabs** (a music note for Lyrics, a book for Bible), each showing its section as before, so the scene buttons stay in view. Prev/Next Song and Prev/Next Passage are removed from the remote; Companion keeps them. The remote **stays on the tab you tapped**; it opens on what the Mac presents, and a red dot marks the other tab while it is on air. |
 | 2026-12-14 | FB-13 follow-up: a passage in another translation | Right-click a passage in the playlist to give it **its own translation**; it shows the abbreviation beside it. The translation in Bible Settings applies to every other passage and never changes those with their own. |
 | 2026-12-14 | FB-15 follow-up: the Elements library | Click selects an element (Inspector), dragging still adds it to a scene, right-click opens **Rename…, Duplicate, Used in… (the scenes using it; click selects one) and Delete**. |
+| 2026-12-14 | M7: where DeckLink is tested | **On the church Mac mini only** (this MacBook has no card or Desktop Video). Claude builds against the SDK; Samuel tests there with a checklist. The card is a **DeckLink 8K Pro** (four 12G-SDI connectors, each input or output). |
+| 2026-12-14 | M7: finding NDI | ProBS loads the **NDI Runtime** from its standard place (`/usr/local/lib/libndi.dylib`, or `NDI_RUNTIME_DIR_V6`) and shows an install hint (ndi.link/NDIRedistV6Apple) when it is missing. It does not borrow the copies inside other apps. |
+| 2026-12-14 | M7: sound from live inputs | Camera/capture, NDI, DeckLink and screen-capture elements get **"Play its sound"**, off by default; when on, the sound joins the program audio of the screens it is on air on (and their DeckLink/NDI embedding), like a video's sound. |
+| 2026-12-14 | M7: releases | **An rc per batch:** (1) camera, screen capture, NDI out and in; (2) audio routing and embedding, input sound, Screens & Outputs settings; (3) DeckLink. |
 
 ## 3. Derived functional rules
 
@@ -166,7 +170,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 ## 4. Still to collect from Samuel
 
 - [ ] The real resolution and refresh rate of each screen: LED wall, side screens, stage, livestream. (2026-12-12: mixed / not sure yet; new screens default to 50 fps and each screen is set individually.)
-- [ ] The exact DeckLink model and connectors in use ("8K Duo" could be the DeckLink 8K Pro or the Duo 2). Is it in a Thunderbolt enclosure?
+- [x] The exact DeckLink model and connectors in use ("8K Duo" could be the DeckLink 8K Pro or the Duo 2). Is it in a Thunderbolt enclosure? **Answer (2026-12-14): DeckLink 8K Pro.**
 - [x] Bible translations: HSV, KJV and WEB (decided 2026-12-13, see Later decisions).
 - [ ] **HSV file:** the church reads from the HSV, which is licensed (Gereformeerde Bijbelstichting). ProBS needs it as a Zefania XML, OSIS or USFM file the church may use (ask the GBS for a presentation licence and file). Until then the bundled Statenvertaling is the Dutch text.
 - [x] ProPresenter version: 7 on a Mac (decided 2026-12-12, see Later decisions).

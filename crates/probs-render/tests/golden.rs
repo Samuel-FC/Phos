@@ -1000,3 +1000,71 @@ fn thumbnails_are_the_program_scaled_down() {
         .unwrap();
     assert!(answer.recv().unwrap().is_none());
 }
+
+/// Taps (M7-04): a tapped screen's program comes back at full size, at once
+/// and after every change, without the render thread waiting on the reader.
+#[test]
+fn taps_read_the_program_back() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let engine = probs_core::Engine::start(
+        Project::default(),
+        None,
+        probs_core::EngineConfig::default(),
+    );
+    let handle = engine.handle();
+    let run = |json: &str| {
+        let command: Command = serde_json::from_str(json).unwrap();
+        handle.execute(command, probs_core::Origin::Api).unwrap();
+    };
+    for json in [
+        r#"{"type":"screen.create","name":"Wall","width":640,"height":360}"#,
+        r#"{"type":"scene.create","name":"Flag"}"#,
+        r##"{"type":"source.create","name":"R","kind":{"type":"color"},"props":{"color":{"color":"#ff0000"}}}"##,
+        r#"{"type":"item.add","screen":"Wall","scene":"Flag","source":"R"}"#,
+        r#"{"type":"scene.take","scene":"Flag"}"#,
+    ] {
+        run(json);
+    }
+    let screen = handle.snapshot().project.screens[0].id;
+    let render =
+        probs_render::thread::RenderThread::start(device, queue, handle.clone(), Box::new(|| {}));
+    let output = probs_core::ids::OutputId::new();
+    let (sink, frames) = crossbeam_channel::bounded(2);
+    render
+        .sender()
+        .send(probs_render::thread::RenderMessage::Tap {
+            output,
+            screen,
+            sink,
+        })
+        .unwrap();
+    let wait_for = |colour: [u8; 4]| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let frame = frames
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("a frame");
+            assert_eq!([frame.width, frame.height], [640, 360]);
+            assert_eq!(frame.rgba.len(), 640 * 360 * 4);
+            if near(pixel(&frame.rgba, 640, 320, 180), colour, 2) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "never {colour:?}");
+        }
+    };
+    wait_for([255, 0, 0, 255]);
+    run(r##"{"type":"source.set_prop","source":"R","key":"color","value":{"color":"#00ff00"}}"##);
+    wait_for([0, 255, 0, 255]);
+    render
+        .sender()
+        .send(probs_render::thread::RenderMessage::Untap(output))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    while frames.try_recv().is_ok() {}
+    run(r##"{"type":"source.set_prop","source":"R","key":"color","value":{"color":"#0000ff"}}"##);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(frames.try_recv().is_err(), "untapped");
+}

@@ -10,6 +10,9 @@
 //! Videos (M2-06) get one player per source while a scene with them is on a
 //! program, a preview or fading out; the player follows the video's
 //! position in the live state.
+//!
+//! Live inputs (M7, [`crate::inputs`]) and NDI outputs ([`crate::ndi_out`])
+//! follow the project on the same thread.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -18,20 +21,22 @@ use std::time::Duration;
 
 use probs_core::Snapshot;
 use probs_core::clock;
-use probs_core::ids::SourceId;
+use probs_core::ids::{OutputId, SourceId};
 use probs_core::live::LiveState;
 use probs_core::model::{Project, SourceKind};
 use probs_media::video::PlayheadFn;
 use probs_media::{Listing, Playhead, SlideFolders, VideoEvent, VideoOpener, VideoPlayer};
 use probs_platform_macos::audio::AudioDevice;
 
+use crate::inputs::{DeviceLists, Devices, InputStatus, InputStatuses, Inputs};
+use crate::ndi_out::{NdiOutStatus, NdiOutStatuses, NdiOutputs};
 use crate::sound::Sound;
 
 use crossbeam_channel::Sender;
 use probs_core::EngineHandle;
 use probs_media::{ImageDecoder, ImageLoader, MediaStatus, MediaUpdate};
 use probs_render::Renderer;
-use probs_render::thread::RenderMessage;
+use probs_render::thread::{Editor, RenderMessage};
 use winit::event_loop::EventLoopProxy;
 
 use crate::shell::UserEvent;
@@ -55,15 +60,34 @@ pub(crate) struct Media {
     folders: Arc<SlideFolders>,
     videos: PlayStatuses,
     audio_devices: Arc<Mutex<Vec<AudioDevice>>>,
+    inputs: InputStatuses,
+    ndi_outputs: NdiOutStatuses,
+    devices: DeviceLists,
 }
 
 impl Media {
     pub(crate) fn start(
         engine: &EngineHandle,
         render: Sender<RenderMessage>,
+        editor: Editor,
         repaint: EventLoopProxy<UserEvent>,
     ) -> Self {
         let decoder: Arc<dyn ImageDecoder> = Arc::new(probs_platform_macos::image::ImageIo);
+        let cameras: Arc<dyn probs_media::Cameras> =
+            Arc::new(probs_platform_macos::camera::AvCameras);
+        let screens: Arc<dyn probs_media::Screens> =
+            Arc::new(probs_platform_macos::screen::ScreenCaptureKit);
+        let input_statuses: InputStatuses = Arc::default();
+        let ndi_statuses: NdiOutStatuses = Arc::default();
+        let devices = DeviceLists::start(Arc::clone(&cameras), Arc::clone(&screens));
+        let mut inputs = Inputs::new(
+            cameras,
+            screens,
+            render.clone(),
+            editor,
+            Arc::clone(&input_statuses),
+        );
+        let mut ndi_outputs = NdiOutputs::new(render.clone(), Arc::clone(&ndi_statuses));
         let opener: Arc<dyn VideoOpener> = Arc::new(probs_platform_macos::video::AvFoundation);
         let videos: PlayStatuses = Arc::default();
         let audio_devices: Arc<Mutex<Vec<AudioDevice>>> = Arc::default();
@@ -83,6 +107,7 @@ impl Media {
         };
         let to_render = render.clone();
         let folder_repaint = repaint.clone();
+        let follow_repaint = repaint.clone();
         let folders = Arc::new(SlideFolders::start(Box::new(move |folder, files| {
             let _ = to_render.send(RenderMessage::SlideFolder {
                 folder: folder.to_path_buf(),
@@ -146,6 +171,10 @@ impl Media {
                     }
                     players.follow(&snap);
                     sound.follow(&snap);
+                    let changed = inputs.follow(&snap) | ndi_outputs.follow(&snap);
+                    if changed {
+                        let _ = follow_repaint.send_event(UserEvent::Repaint(Duration::ZERO));
+                    }
                     drop((loader, folders));
                     match events.recv_timeout(FOLLOW_EVERY) {
                         // A burst of changes (a drag) is looked at once.
@@ -160,7 +189,36 @@ impl Media {
             folders,
             videos,
             audio_devices,
+            inputs: input_statuses,
+            ndi_outputs: ndi_statuses,
+            devices,
         }
+    }
+
+    /// How each live input element is doing.
+    pub(crate) fn input_statuses(&self) -> HashMap<SourceId, InputStatus> {
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// How each engaged NDI output is doing.
+    pub(crate) fn ndi_statuses(&self) -> HashMap<OutputId, NdiOutStatus> {
+        self.ndi_outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The cameras, windows and NDI sources the pickers offer.
+    pub(crate) fn devices(&self) -> Arc<Devices> {
+        self.devices.get()
+    }
+
+    /// A picker shows windows: keep their list current for a while.
+    pub(crate) fn want_windows(&self) {
+        self.devices.want_windows();
     }
 
     /// The length of each played video, or why it does not play.

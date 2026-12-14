@@ -401,6 +401,13 @@ impl App {
                 workspace.slide_folders = media.slide_folders();
                 workspace.video_status = media.play_statuses();
                 workspace.audio_devices = media.audio_devices();
+                workspace.input_status = media.input_statuses();
+                workspace.ndi_status = media.ndi_statuses();
+                workspace.devices = media.devices();
+                workspace.ndi_installed = probs_ndi_sys::Ndi::installed();
+                if std::mem::take(&mut workspace.wants_windows) {
+                    media.want_windows();
+                }
             }
             workspace.displays = w
                 .outputs
@@ -650,7 +657,14 @@ impl ControlWindow {
         let media = engine
             .as_ref()
             .zip(render.as_ref())
-            .map(|(engine, render)| Media::start(engine, render.sender(), proxy.clone()));
+            .map(|(engine, render)| {
+                Media::start(
+                    engine,
+                    render.sender(),
+                    Arc::clone(&render.editor),
+                    proxy.clone(),
+                )
+            });
 
         let egui_ctx = egui::Context::default();
         theme::apply(&egui_ctx);

@@ -302,6 +302,18 @@ impl FrameRate {
         Self::Fps60,
     ];
 
+    /// The rate as a fraction, for outputs that need it exact (NDI).
+    pub fn ratio(self) -> (i32, i32) {
+        match self {
+            Self::Fps25 => (25, 1),
+            Self::Fps29_97 => (30_000, 1001),
+            Self::Fps30 => (30, 1),
+            Self::Fps50 => (50, 1),
+            Self::Fps59_94 => (60_000, 1001),
+            Self::Fps60 => (60, 1),
+        }
+    }
+
     pub fn as_f64(self) -> f64 {
         match self {
             Self::Fps25 => 25.0,
@@ -676,19 +688,53 @@ pub enum SourceKind {
     LyricsNext,
     BibleVerse,
     BibleReference,
+    /// A camera or capture card (AVFoundation, M7-06), by its unique ID on
+    /// this Mac; its `name` finds it again on another Mac.
     Camera {
         device_uid: String,
+        #[serde(default)]
+        name: String,
+        /// The picture size and rate to capture; none: the device's own.
+        #[serde(default)]
+        format: Option<CaptureFormat>,
     },
     DeckLinkIn {
         device: String,
         port: u32,
     },
+    /// An NDI source on the network (M7-05), by its full name
+    /// ("STUDIO-PC (Camera 1)").
     NdiIn {
         name: String,
     },
+    /// A display (by UUID) or one window, captured with ScreenCaptureKit
+    /// (M7-07).
     ScreenCapture {
+        #[serde(default)]
         display_uuid: String,
+        /// A window instead of the display, found by its app and title.
+        #[serde(default)]
+        window: Option<CaptureWindow>,
+        /// Show the mouse pointer.
+        #[serde(default)]
+        cursor: bool,
     },
+}
+
+/// The picture size and frame rate a camera or capture card delivers.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureFormat {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+}
+
+/// A window to capture: its app (bundle ID) and title, which find it again
+/// after the app restarts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureWindow {
+    pub app: String,
+    pub title: String,
 }
 
 fn default_slide_fade() -> u32 {
@@ -814,6 +860,32 @@ pub struct StageMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inputs saved before M7 (only a device or display) still load.
+    #[test]
+    fn older_input_elements_load() {
+        let camera: SourceKind =
+            serde_json::from_str(r#"{"type":"camera","device_uid":"cam"}"#).expect("camera");
+        assert_eq!(
+            camera,
+            SourceKind::Camera {
+                device_uid: "cam".into(),
+                name: String::new(),
+                format: None,
+            }
+        );
+        let capture: SourceKind =
+            serde_json::from_str(r#"{"type":"screen_capture","display_uuid":"d"}"#)
+                .expect("capture");
+        assert_eq!(
+            capture,
+            SourceKind::ScreenCapture {
+                display_uuid: "d".into(),
+                window: None,
+                cursor: false,
+            }
+        );
+    }
 
     #[test]
     fn a_project_survives_a_json_round_trip() {

@@ -11,7 +11,7 @@
 use std::process::Command;
 
 /// The permissions ProBS uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Permission {
     /// Camera and capture-card inputs (AVFoundation).
     Camera,

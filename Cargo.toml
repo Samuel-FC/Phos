@@ -62,6 +62,7 @@ probs-render = { path = "crates/probs-render" }
 cosmic-text = "0.19.0"
 # Media (M2-05): images reload live when their files change (FSEvents on macOS).
 probs-media = { path = "crates/probs-media" }
+probs-ndi-sys = { path = "crates/probs-ndi-sys" }
 notify = "9.0.0"
 # Songs (M4): the song library in SQLite (bundled, with FTS5 search) and the
 # OpenLyrics importer and exporter.
@@ -110,14 +111,21 @@ probs-updater = { path = "crates/probs-updater" }
 # later the camera inputs). The objc2 0.6 family is already in the tree through
 # winit and muda; only the AVFoundation classes we call are enabled.
 probs-platform-macos = { path = "crates/probs-platform-macos" }
-objc2 = "0.6.5"
+objc2 = { version = "0.6.5", features = ["exception"] }
 # CoreAudio output devices (one stream per audio output, M2-13).
 cpal = { version = "0.18.2", default-features = false }
-objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat", "AVAsset", "AVAssetReader", "AVAssetReaderOutput", "AVAssetTrack", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "dispatch2", "AVMediaFormat", "AVAsset", "AVAssetReader", "AVAssetReaderOutput", "AVAssetTrack", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
 # Video decoding with AVAssetReader (M2-06).
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBase", "CMBlockBuffer", "CMSampleBuffer", "CMTime", "CMTimeRange", "CMFormatDescription", "objc2-core-video"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 block2 = "0.6.2"
+# Camera inputs (M7-06) and screen capture (M7-07): their sample buffers arrive
+# on a dispatch queue.
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "objc2"] }
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "SCError", "SCShareableContent", "SCStream"] }
+# The NDI runtime (M7-04, M7-05), opened when present (already in the tree
+# through wgpu).
+libloading = "0.8.9"
 # Output windows (M2-07): window level and Spaces behaviour.
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSView", "NSResponder", "NSGraphics", "NSAnimation", "NSScreen"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSString", "NSURL", "NSValue"] }
@@ -162,4 +170,8 @@ lto = true
 # Optimise dependencies in debug builds: image, video and GPU code is far too
 # slow at opt-level 0. Our own crates stay at opt-level 0 for fast rebuilds.
 [profile.dev.package."*"]
+opt-level = 2
+# The NDI glue copies every received picture pixel by pixel; it rarely changes,
+# so it is optimised too, or a debug build spends a core on one NDI input.
+[profile.dev.package.probs-ndi-sys]
 opt-level = 2
