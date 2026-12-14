@@ -21,7 +21,7 @@
 - **M0-16 exit test:** passed on Samuel's Mac, except the clean standard-account run (Next steps).
 - **Code:** `probs-core`, `probs-lyrics`, `probs-bible`, `probs-api`, `probs-render`, `probs-media`, `probs-app`, `probs-updater`, `probs-platform-macos`, `xtask`, `web-remote` (wasm), and `integrations/companion-module-probs` (TypeScript). 190 Rust tests (including offscreen GPU renders of the workspace, every dialog state, and the Timers, Lyrics and Bible tabs). Rust 1.100.1 is pinned.
 - **CI/CD:** `ci.yml` (Linux, macOS with the web remote via trunk, Companion module), `pr-guard.yml`, `release.yml` (Release rc/stable with the Companion package attached, Sync main into dev). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
-- **Branches:** `main` = v0.7.0, `test` = v0.8.0-rc.4 (FB-12, the session 11 follow-ups, batch E and its follow-ups), `test` = v0.8.0-rc.5 (M7 rc 1); `dev` = test + batch F (going to test as the next rc). Work continues on `dev`.
+- **Branches:** `main` = v0.7.0, `test` = v0.8.0-rc.4 (FB-12, the session 11 follow-ups, batch E and its follow-ups), `test` = v0.8.0-rc.6 (M7 rc 1 in rc.5, batch F in rc.6); `dev` = test. Work continues on `dev`.
 - **Repo:** public at `github.com/Samuel-FC/ProBS`.
 - **Trello:** https://trello.com/b/cGOZCpgv/probs. M0–M5 and the tested FB/M6 cards are in Done; FB-08, FB-12, M6-02, M6-03 and M6-04 are in Testing again (v0.8.0-rc.2); FB-10 in Backlog. IDs are in `TRACKING.md`.
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
@@ -53,6 +53,7 @@ See `REQUIREMENTS.md` §4.
 - M7 rc 1 released as **v0.8.0-rc.5** (PR #28; checksums, minisign `version:0.8.0-rc.5` and the Companion package verified); M7-04–M7-07 in Testing with how-to-test comments.
 - Inbox: five cards (Studio swap, remote Direct, multi-select, song editor height, "Global theme indicator", which Samuel described while I asked). Answers: always swap; multi-select in scenes, layers, playlists and Elements; themes vary the media file first, switched from the toolbar and a Themes tab, scene actions Set theme and Timers; order batch F, FB-20, M7 rc 2, FB-18. Cards renamed FB-16–FB-20 with plans.
 - Built batch F: core test `taking_the_preview_swaps_it_with_program`; UI snapshot `song-editor` viewed (lyrics and preview end just above Cancel/Save).
+- Released batch F as **v0.8.0-rc.6** (PR #29; checksums, minisign and the Companion package verified); FB-16, FB-17, FB-19 in Testing with how-to-test comments.
 
 ### Session 11, continued (2026-12-14): M7 rc 1
 - Samuel answered the M7 questions after rebooting for the NDI install (DeckLink 8K Pro on the church Mac mini; NDI Runtime; input sound with a toggle; an rc per batch). Decisions recorded in REQUIREMENTS; the M7 cards are on the board (M7-06 In Progress, the rest To Do in batch order).
