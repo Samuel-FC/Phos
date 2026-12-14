@@ -149,7 +149,12 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-14 | M7-08: sound over NDI | An NDI output **always** carries its screen's program sound, after the screen's fader and mute; a receiver can ignore it. |
 | 2026-12-14 | M7-08: where a camera's sound comes from | With "Play its sound" on, a camera or capture-card element uses the **Mac sound input with the same name** as the camera (capture cards appear as both); the Inspector can choose any other sound input. |
 | 2026-12-14 | M7-09: Screens & Outputs | **One window, like the Settings mockup:** the screen list on the left, the devices detected on this Mac, then the chosen screen's settings and outputs. A column's gear opens it at that screen; the small per-screen window goes away. |
-| 2026-12-14 | Inbox: "Switching Video input source" | No description yet; Samuel will describe it on the card, and it is classified then. |
+| 2026-12-14 | Inbox: "Switching Video input source" | Described on the card by Samuel and planned as FB-21 (below). |
+| 2026-12-14 | FB-21: adding and switching live video | **Add, then pick the input:** "+ Live video" adds an element named "Live video" with no input yet (black until one is chosen). Its Inspector has one **Input** picker listing everything this Mac has, grouped: Cameras, Displays & windows, NDI sources, DeckLink inputs. Switching keeps the element's name, its places in scenes, its position and crop, and "Play its sound"; on air the switch is a cut. |
+| 2026-12-14 | FB-21: live vs recorded in the Elements tab | The "Inputs" filter becomes **Live video**, next to Video (files only). Live tiles show a LIVE badge, the input type and the device, with its signal state. |
+| 2026-12-14 | FB-21: order | **Next, before FB-18**, as its own rc, so the DeckLink input (M7 rc 3) is built straight into the Input picker. |
+| 2026-12-14 | FB-18: batch actions | **Scenes:** Delete, Duplicate, Move to a section, Skip or Include on this screen, drag to reorder. **Layers:** Delete, Show or Hide, Lock or Unlock, move together on the canvas (mouse or arrow keys). **Playlists:** Remove, drag to reorder. **Elements:** Delete, Add to the current scene, change a shared property at once (for example one font for several text elements). |
+| 2026-12-14 | FB-22: DeckLink driver versions | The church runs Desktop Video **14.x** (about 14.6); ProBS must work from 14.0 on, while Samuel's Mac has the 16.6 SDK. |
 
 ## 3. Derived functional rules
 

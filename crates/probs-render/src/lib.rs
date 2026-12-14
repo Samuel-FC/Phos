@@ -692,6 +692,11 @@ impl Renderer {
                     ..base(Content::Solid)
                 })
             }
+            // Live video without its input yet (FB-21): black.
+            SourceKind::NoInput { .. } => Some(Layer {
+                tint: linear([0, 0, 0, 255]),
+                ..base(Content::Solid)
+            }),
             // Live inputs (M7) arrive like video frames, per element.
             SourceKind::Image { .. }
             | SourceKind::Video { .. }

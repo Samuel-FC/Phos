@@ -333,6 +333,12 @@ impl Workspace {
         }
     }
 
+    /// Shows only live video in the Elements tab, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn filter_live_video_for_test(&mut self) {
+        self.element_filter = ElementFilter::Inputs;
+    }
+
     /// Opens a dock tab, for the UI snapshot test.
     #[cfg(test)]
     pub(crate) fn show_tab_for_test(&mut self, tab: Tab) {
@@ -2623,15 +2629,21 @@ impl Workspace {
                                         }
                                         _ => None,
                                     };
-                                    let detail = match warning {
-                                        Some(warning) => {
-                                            RichText::new(warning).small().color(palette::WARN)
-                                        }
-                                        None => RichText::new(source.kind.label())
-                                            .small()
-                                            .color(palette::TEXT_DIM),
-                                    };
-                                    ui.add(egui::Label::new(detail).truncate().selectable(false));
+                                    if crate::inputs::is_input(&source.kind) {
+                                        self.live_tile_detail(ui, source);
+                                    } else {
+                                        let detail = match warning {
+                                            Some(warning) => {
+                                                RichText::new(warning).small().color(palette::WARN)
+                                            }
+                                            None => RichText::new(source.kind.label())
+                                                .small()
+                                                .color(palette::TEXT_DIM),
+                                        };
+                                        ui.add(
+                                            egui::Label::new(detail).truncate().selectable(false),
+                                        );
+                                    }
                                 });
                             });
                     });
@@ -3557,6 +3569,7 @@ fn kind_label(ui: &mut egui::Ui, kind: &SourceKind, text: String) {
         SourceKind::Camera { .. } => "camera-element-hint",
         SourceKind::ScreenCapture { .. } => "capture-element-hint",
         SourceKind::NdiIn { .. } => "ndi-element-hint",
+        SourceKind::NoInput { .. } => "live-video-element-hint",
         _ => return,
     };
     label.on_hover_text(t(hint));

@@ -847,6 +847,14 @@ pub enum SourceKind {
         #[serde(default)]
         sound: bool,
     },
+    /// A live video element whose input is not chosen yet (FB-21): it
+    /// shows black. Choosing an input turns it into that input's kind,
+    /// keeping the element, its layers and its settings.
+    NoInput {
+        /// "Play its sound", kept for the input chosen next.
+        #[serde(default)]
+        sound: bool,
+    },
 }
 
 /// The picture size and frame rate a camera or capture card delivers.
@@ -903,7 +911,8 @@ impl SourceKind {
             Self::Camera { sound, .. }
             | Self::DeckLinkIn { sound, .. }
             | Self::NdiIn { sound, .. }
-            | Self::ScreenCapture { sound, .. } => *sound,
+            | Self::ScreenCapture { sound, .. }
+            | Self::NoInput { sound } => *sound,
             _ => false,
         }
     }
@@ -914,7 +923,8 @@ impl SourceKind {
             Self::Camera { sound, .. }
             | Self::DeckLinkIn { sound, .. }
             | Self::NdiIn { sound, .. }
-            | Self::ScreenCapture { sound, .. } => Some(sound),
+            | Self::ScreenCapture { sound, .. }
+            | Self::NoInput { sound } => Some(sound),
             _ => None,
         }
     }
@@ -939,7 +949,21 @@ impl SourceKind {
             Self::DeckLinkIn { .. } => "DeckLink input",
             Self::NdiIn { .. } => "NDI input",
             Self::ScreenCapture { .. } => "Screen capture",
+            Self::NoInput { .. } => "Live video",
         }
+    }
+
+    /// Whether it is a live video element (FB-21): a camera, screen
+    /// capture, NDI or DeckLink input, or one without its input yet.
+    pub fn is_live_video(&self) -> bool {
+        matches!(
+            self,
+            Self::Camera { .. }
+                | Self::ScreenCapture { .. }
+                | Self::NdiIn { .. }
+                | Self::DeckLinkIn { .. }
+                | Self::NoInput { .. }
+        )
     }
 
     /// The properties a new source of this kind starts with.

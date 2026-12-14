@@ -183,7 +183,9 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-17 | The web remote always works as in Direct mode | API & Control | F (rc A) | A tap on a scene in the remote puts it on program (`scene.take`), skipping Preview. |
 | FB-19 | Song editor without a height limit | Lyrics | F (rc A) | The lyrics text and the preview fill the window's height; a taller window shows more without scrolling. |
 | FB-20 | Themes and scene actions | Core Model | G (rc B) | Themes per project, one on air; media elements get a file per theme; toolbar indicator and Themes tab; ACTIONS under LAYERS (Set theme, Timers) run on take; `theme.*` and action commands for the API, Companion and remote. Decisions in REQUIREMENTS. |
-| FB-18 | Multi-select | UI/UX | after M7 rc 2 | Shift and ⌘ selection in scenes, layers, playlists and the Elements library, with batch actions (asked when built). |
+| FB-21 | Switching the input of a live video element | Inputs & Media | next (own rc) | "+ Live video" adds an element with no input; the Inspector's Input picker lists every camera, display or window, NDI source and DeckLink input and switches in place; the Elements filter "Inputs" becomes "Live video". Decisions in REQUIREMENTS. |
+| FB-18 | Multi-select | UI/UX | after FB-21 | Shift and ⌘ selection in scenes, layers, playlists and the Elements library, with the batch actions in REQUIREMENTS (2026-12-14). |
+| FB-22 | DeckLink: Desktop Video 14 and later | Outputs | M7 rc 3 (with M7-01) | Bind the 14.2.1 interfaces (`IDeckLinkOutput_v14_2_1` BE2D9020…, `IDeckLinkInput_v14_2_1` C21CDB6E…, `IDeckLinkVideoFrame_v14_2_1` 3F716FE0…) and the `CreateDeckLinkIteratorInstance_0004` / `CreateDeckLinkAPIInformationInstance_0001` entry points, which Desktop Video 14 to 16 all provide; read the driver version at runtime, show it under THIS MAC, and say clearly when it is older than 14 or missing. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

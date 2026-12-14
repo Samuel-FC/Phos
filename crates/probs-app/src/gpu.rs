@@ -1252,6 +1252,26 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "camera-inspector");
 
+        // Live video (FB-21): an element without its input yet, and the
+        // Elements tab showing only live video with LIVE badges.
+        let made = h
+            .execute(
+                serde_json::from_value(serde_json::json!({"type":"source.create",
+                    "name":"Live video","kind":{"type":"no_input"}}))
+                .unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap();
+        let live: probs_core::ids::SourceId = made.created.unwrap().parse().unwrap();
+        if let Some(w) = &mut workspace.workspace {
+            w.input_status
+                .insert(live, crate::inputs::InputStatus::NoInput);
+            w.select_source_for_test(live);
+            w.filter_live_video_for_test();
+            w.show_tab_for_test(crate::workspace::Tab::Elements);
+        }
+        show(&mut workspace, &mut new_updates(), "live-video");
+
         // Sound (M7-08): the Audio tab with a strip per screen, one of them
         // with a sound output and a level on its meters.
         let snap = h.snapshot();
