@@ -119,8 +119,14 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-13 | M6: what does the web remote have? | Scenes, Transition All, lyrics next/prev/clear, timers and messages (plan), plus **Bible next/prev/clear** and the **current song's slide list** to tap. No thumbnails or panic buttons in the remote. |
 | 2026-12-13 | FB-12 (UI simplifications): when? | **Next, before FB-10**, built on dev and released to test as an rc (like batches A and B). |
 | 2026-12-13 | FB-12: does panic leave the API too? | **App UI only.** To Black/To Logo leave the toolbar and screen columns; the API, Companion and the per-screen logo keep panic. A screen in panic still shows BLACK/LOGO and a **Restore** button in the app. |
-| 2026-12-13 | FB-12: per-screen Studio/Direct? | **Keep it.** Settings → View sets the mode for all screens; a screen's own Settings can still override it. |
+| 2026-12-13 | FB-12: per-screen Studio/Direct? | **Keep it.** Settings → View sets the mode for all screens; a screen's own Settings can still override it. *Changed 2026-12-14: a View menu, see below.* |
 | 2026-12-13 | FB-12: one action for all outputs? | **Menu item only:** no toolbar button; the menu bar's **Outputs** menu keeps Engage All Outputs (⌘1) and Disengage All Outputs (⌘.). Each screen's dot toggles that screen. |
+| 2026-12-14 | FB-12 (test of v0.8.0-rc.1): where does Studio/Direct go? | A **View menu in the menu bar** (next to File), with Studio and Direct. Settings keeps its tabs, without View. |
+| 2026-12-14 | FB-12: explanation texts? | **Fewer texts:** the UI shows names, values and state. An explanation becomes the tooltip of the control it explains (or a placeholder in an empty field), or goes. Errors, warnings, empty-list prompts, confirmations and the About/licence texts stay. |
+| 2026-12-14 | M6-02: a token of one's own? | An **Edit** button next to Copy and New Token: type any token, an easy password included. Rule (Claude's default): 1–64 visible characters without spaces, so it fits in a header and a link. |
+| 2026-12-14 | M6-03: thumbnails in the API docs? | The docs page shows an image response as the picture, with its type and size. |
+| 2026-12-14 | FB-08: drag a section anywhere? | A section header can be dropped **between any two scenes**: its scenes come along, and the scenes below the drop line up to the next header join it (as with a new header there). |
+| 2026-12-14 | M6-04: where is the Companion package? | Attached to every GitHub release (`companion-probs-<version>.tgz`); Settings → Remote Control gets a **Download** button for the running version. |
 
 ## 3. Derived functional rules
 

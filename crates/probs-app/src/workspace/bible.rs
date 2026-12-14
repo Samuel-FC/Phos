@@ -553,7 +553,10 @@ impl Workspace {
         let busy = self.bible.import.is_some();
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!busy, |ui| {
-                if ui.button(t("bible-import-file")).clicked()
+                if ui
+                    .button(t("bible-import-file"))
+                    .on_hover_text(t("bible-import-hint"))
+                    .clicked()
                     && let Some(file) = rfd::FileDialog::new()
                         .add_filter(t("bible-files"), probs_bible::EXTENSIONS)
                         .pick_file()
@@ -570,11 +573,6 @@ impl Workspace {
                 ui.spinner();
             }
         });
-        ui.label(
-            RichText::new(t("bible-import-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
     }
 
     fn import_form(&mut self, ctx: &egui::Context) {

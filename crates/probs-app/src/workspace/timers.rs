@@ -403,7 +403,8 @@ impl Workspace {
                 egui::TextEdit::singleline(&mut self.quick_message)
                     .hint_text(t("message-quick-hint"))
                     .desired_width(ui.available_width() - 150.0),
-            );
+            )
+            .on_hover_text(t("message-timer-hint"));
             let text = self.quick_message.trim().to_owned();
             if ui
                 .add_enabled(!text.is_empty(), egui::Button::new(t("message-show")))
@@ -428,11 +429,6 @@ impl Workspace {
                 }
             }
         });
-        ui.label(
-            RichText::new(t("message-timer-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
         // What is on air, as the screens show it (with running timers).
         ui.horizontal(|ui| {
             let on_air = shown.as_ref().and_then(|c| c.text(&snap.project));
