@@ -338,9 +338,49 @@ pub fn apply(
             }
             Reply::default()
         }
-        Command::SectionMove { section, index } => {
+        Command::SectionMove {
+            section,
+            index,
+            scene: None,
+        } => {
             let id = resolve_section(project, section)?;
             move_to(&mut project.sections, |s| s.id == id, *index);
+            Reply::default()
+        }
+        Command::SectionMove {
+            section,
+            scene: Some(scene),
+            ..
+        } => {
+            let id = resolve_section(project, section)?;
+            let scene = resolve_scene(project, scene)?;
+            let old = project.scenes[scene_index(project, scene)?].section;
+            if old == Some(id) {
+                return Err(CommandError::invalid(
+                    "a section cannot go above one of its own scenes",
+                ));
+            }
+            // The header goes right after the section the scene is in...
+            let header = project.sections.remove(section_index(project, id)?);
+            let at = match old {
+                Some(old) => section_index(project, old)? + 1,
+                None => 0,
+            };
+            project.sections.insert(at, header);
+            // ...its own scenes right above that scene...
+            let (own, rest): (Vec<SceneDef>, Vec<SceneDef>) = std::mem::take(&mut project.scenes)
+                .into_iter()
+                .partition(|s| s.section == Some(id));
+            project.scenes = rest;
+            let start = scene_index(project, scene)?;
+            // ...and that scene and the ones below it in its section join it.
+            for s in project.scenes[start..]
+                .iter_mut()
+                .take_while(|s| s.section == old)
+            {
+                s.section = Some(id);
+            }
+            project.scenes.splice(start..start, own);
             Reply::default()
         }
         Command::SectionSetCollapsed { section, collapsed } => {
@@ -1422,6 +1462,58 @@ mod tests {
 
     /// The scene names, with "# <section>" for each header, as the scene
     /// list shows them.
+    #[test]
+    fn a_header_dropped_between_scenes_takes_the_scenes_below_it() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        for name in ["Walk-in", "Welcome", "Song 1", "Song 2", "Sermon", "Prayer"] {
+            f.run(Command::SceneCreate {
+                name: name.into(),
+                color: None,
+                after: None,
+                section: None,
+            })
+            .unwrap();
+        }
+        f.ok(r#"{"type":"section.create","name":"Worship","scene":"Song 1"}"#);
+        f.ok(r#"{"type":"section.create","name":"Word","scene":"Sermon"}"#);
+        // Above a scene without a section: it joins; the ones above stay.
+        f.ok(r#"{"type":"section.move","section":"Word","scene":"Welcome"}"#);
+        assert_eq!(
+            scene_rows(&f.project),
+            [
+                "Walk-in",
+                "# Word",
+                "Sermon",
+                "Prayer",
+                "Welcome",
+                "# Worship",
+                "Song 1",
+                "Song 2"
+            ]
+        );
+        // Inside another section: the scenes below the drop point join it.
+        f.ok(r#"{"type":"section.move","section":"Word","scene":"Song 2"}"#);
+        assert_eq!(
+            scene_rows(&f.project),
+            [
+                "Walk-in",
+                "# Worship",
+                "Song 1",
+                "# Word",
+                "Sermon",
+                "Prayer",
+                "Welcome",
+                "Song 2"
+            ]
+        );
+        // Not above one of its own scenes.
+        let own =
+            serde_json::from_str(r#"{"type":"section.move","section":"Word","scene":"Prayer"}"#)
+                .unwrap();
+        assert!(f.run(own).is_err());
+    }
+
     fn scene_rows(project: &Project) -> Vec<String> {
         let mut rows: Vec<String> = project.scenes_in(None).map(|s| s.name.clone()).collect();
         for section in &project.sections {

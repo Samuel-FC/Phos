@@ -33,6 +33,7 @@
   p strong, li strong { color: var(--text); }
   code { font-family: var(--mono); font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
   pre { font-family: var(--mono); font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; margin: 8px 0; white-space: pre-wrap; word-break: break-word; }
+  pre img { display: block; max-width: 100%; margin-bottom: 6px; border-radius: 4px; }
   .card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); margin: 10px 0; }
   .card > summary { list-style: none; cursor: pointer; display: flex; gap: 10px; align-items: baseline; padding: 9px 12px; }
   .card > summary::-webkit-details-marker { display: none; }
@@ -87,12 +88,21 @@ async function call(method, path, body, out, status) {
   status.textContent = "…"; status.className = "status";
   try {
     const response = await fetch(path, { method: method.toUpperCase(), headers: headers(), body: method === "get" ? undefined : (body || "{}") });
-    const text = await response.text();
-    let shown = text;
-    try { shown = JSON.stringify(JSON.parse(text), null, 2); } catch (_) {}
     status.textContent = response.status + " " + response.statusText;
     status.className = "status " + (response.ok ? "ok" : "bad");
-    out.textContent = shown.length > 20000 ? shown.slice(0, 20000) + "\n…" : shown;
+    if (out.dataset.url) { URL.revokeObjectURL(out.dataset.url); delete out.dataset.url; }
+    const type = response.headers.get("content-type") || "";
+    if (type.startsWith("image/")) {
+      // A thumbnail: show the picture, not its bytes.
+      const blob = await response.blob();
+      out.dataset.url = URL.createObjectURL(blob);
+      out.replaceChildren($("img", { src: out.dataset.url, alt: path }), type + " · " + (blob.size / 1024).toFixed(1) + " KB");
+    } else {
+      const text = await response.text();
+      let shown = text;
+      try { shown = JSON.stringify(JSON.parse(text), null, 2); } catch (_) {}
+      out.textContent = shown.length > 20000 ? shown.slice(0, 20000) + "\n…" : shown;
+    }
     out.hidden = false;
   } catch (e) {
     status.textContent = String(e); status.className = "status bad";

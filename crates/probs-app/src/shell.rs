@@ -198,6 +198,25 @@ impl App {
             MenuAction::Open => self.file_action(FileAction::Open),
             MenuAction::Save => self.file_action(FileAction::Save),
             MenuAction::SaveAs => self.file_action(FileAction::SaveAs),
+            MenuAction::ModeStudio | MenuAction::ModeDirect => {
+                let mode = if action == MenuAction::ModeStudio {
+                    probs_core::model::Mode::Studio
+                } else {
+                    probs_core::model::Mode::Direct
+                };
+                if let Some(workspace) = &self.ui.workspace {
+                    workspace.engine().send(
+                        probs_core::Command::ProjectUpdate {
+                            mode: Some(mode),
+                            transition: None,
+                        },
+                        probs_core::Origin::Ui,
+                    );
+                }
+                if let Some(menu) = &self.menu {
+                    menu.mode_clicked();
+                }
+            }
             MenuAction::EngageOutputs | MenuAction::DisengageOutputs => {
                 if let Some(workspace) = &self.ui.workspace {
                     let command = if action == MenuAction::EngageOutputs {
@@ -342,10 +361,11 @@ impl App {
         }
         let Some(w) = &mut self.window else { return };
         if let Some(workspace) = &self.ui.workspace {
-            let title = format!(
-                "{} — ProBS",
-                Workspace::title(&workspace.engine().snapshot())
-            );
+            let snap = workspace.engine().snapshot();
+            if let Some(menu) = &self.menu {
+                menu.show_mode(snap.project.settings.mode);
+            }
+            let title = format!("{} — ProBS", Workspace::title(&snap));
             if w.window.title() != title {
                 w.window.set_title(&title);
             }

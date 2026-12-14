@@ -162,8 +162,18 @@ pub enum Command {
     #[serde(rename = "section.delete")]
     SectionDelete { section: Ref },
     /// Moves a section, with its scenes, to `index` among the sections.
+    /// With `scene`, the header goes right above that scene instead (FB-08):
+    /// its own scenes come along, and that scene and the ones below it in
+    /// its section join it, as with a new header there. `index` is ignored
+    /// then.
     #[serde(rename = "section.move")]
-    SectionMove { section: Ref, index: usize },
+    SectionMove {
+        section: Ref,
+        #[serde(default)]
+        index: usize,
+        #[serde(default)]
+        scene: Option<Ref>,
+    },
     /// Folds a section's scenes away (or opens them) in every column.
     #[serde(rename = "section.set_collapsed")]
     SectionSetCollapsed { section: Ref, collapsed: bool },

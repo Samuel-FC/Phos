@@ -719,12 +719,8 @@ fn song_editor_ui(ui: &mut egui::Ui, editor: &mut SongEditor) -> Option<bool> {
     };
     ui.columns(2, |columns| {
         let ui = &mut columns[0];
-        ui.label(RichText::new(t("song-lyrics")).strong());
-        ui.label(
-            RichText::new(t("song-lyrics-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
+        ui.label(RichText::new(t("song-lyrics")).strong())
+            .on_hover_text(t("song-lyrics-hint"));
         egui::ScrollArea::vertical()
             .id_salt("song-text")
             .max_height(300.0)
@@ -738,12 +734,8 @@ fn song_editor_ui(ui: &mut egui::Ui, editor: &mut SongEditor) -> Option<bool> {
                 );
             });
         ui.add_space(6.0);
-        ui.label(RichText::new(t("song-arrangements")).strong());
-        ui.label(
-            RichText::new(t("song-arrangements-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
+        ui.label(RichText::new(t("song-arrangements")).strong())
+            .on_hover_text(t("song-arrangements-hint"));
         ui.add(
             egui::TextEdit::multiline(&mut editor.arrangements)
                 .font(egui::TextStyle::Monospace)

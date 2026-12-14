@@ -844,6 +844,17 @@ impl Workspace {
         {
             self.drop_scene(project, dragged.0, scene.section, index, below);
         }
+        // A section header dropped between scenes (FB-08): the scenes below
+        // the line join it. Not between its own scenes.
+        let own = response
+            .dnd_hover_payload::<SectionDrag>()
+            .is_some_and(|d| scene.section == Some(d.0));
+        if !own
+            && let Some(below) = drop_target::<SectionDrag>(ui, &response)
+            && let Some(dragged) = response.dnd_release_payload::<SectionDrag>()
+        {
+            self.drop_section_at(project, dragged.0, scene, index, below);
+        }
         if response.clicked() {
             self.editing.insert(screen.id, scene.id);
             self.active_screen = Some(screen.id);
@@ -1049,6 +1060,7 @@ impl Workspace {
                 self.run(Command::SectionMove {
                     section: Ref::from(dragged.0),
                     index,
+                    scene: None,
                 });
             }
         }
@@ -1162,6 +1174,48 @@ impl Workspace {
     }
 
     /// A scene dropped on row `target` of `section` (before it, or `after`).
+    /// A section header dropped above or below `scene`, the `index`th of its
+    /// group: the header goes on that line, and the scenes below it up to the
+    /// next header join it. Below a group's last scene it is a plain move
+    /// between sections.
+    fn drop_section_at(
+        &mut self,
+        project: &Project,
+        dragged: SectionId,
+        scene: &SceneDef,
+        index: usize,
+        below: bool,
+    ) {
+        let next = if below {
+            project.scenes_in(scene.section).nth(index + 1)
+        } else {
+            Some(scene)
+        };
+        if let Some(next) = next {
+            self.run(Command::SectionMove {
+                section: Ref::from(dragged),
+                index: 0,
+                scene: Some(Ref::from(next.id)),
+            });
+            return;
+        }
+        let Some(from) = project.sections.iter().position(|s| s.id == dragged) else {
+            return;
+        };
+        let after = scene
+            .section
+            .and_then(|id| project.sections.iter().position(|s| s.id == id));
+        let to = after.map_or(0, |i| i + 1);
+        let index = if from < to { to - 1 } else { to };
+        if index != from {
+            self.run(Command::SectionMove {
+                section: Ref::from(dragged),
+                index,
+                scene: None,
+            });
+        }
+    }
+
     fn drop_scene(
         &mut self,
         project: &Project,
@@ -1562,12 +1616,9 @@ impl Workspace {
             } else if let Some(source) =
                 self.selected_source.and_then(|id| project.sources.get(&id))
             {
-                ui.label(RichText::new(&source.name).strong());
-                ui.label(
-                    RichText::new(source.kind.label())
-                        .small()
-                        .color(palette::TEXT_DIM),
-                );
+                ui.label(RichText::new(&source.name).strong())
+                    .on_hover_text(t("global-defaults-hint"));
+                kind_label(ui, &source.kind, source.kind.label().to_owned());
                 ui.add_space(8.0);
                 self.media_file(ui, source);
                 self.video_controls(ui, &snap.live, source);
@@ -1604,10 +1655,10 @@ impl Workspace {
             return;
         };
         ui.label(RichText::new(item_name(project, item)).strong());
-        ui.label(
-            RichText::new(format!("{} · {}", source.kind.label(), source.name))
-                .small()
-                .color(palette::TEXT_DIM),
+        kind_label(
+            ui,
+            &source.kind,
+            format!("{} · {}", source.kind.label(), source.name),
         );
         ui.add_space(8.0);
 
@@ -1725,7 +1776,7 @@ impl Workspace {
             });
         }
         ui.add_space(10.0);
-        section(ui, t("global-defaults"));
+        section(ui, t("global-defaults")).on_hover_text(t("global-defaults-hint"));
         self.media_file(ui, source);
         self.video_controls(ui, live, source);
         self.slideshow(ui, live, source);
@@ -1733,45 +1784,34 @@ impl Workspace {
         self.source_defaults(ui, source);
     }
 
-    /// For a timer element, which timer it shows; for a clock or stage
-    /// message, what it shows.
+    /// For a timer element, which timer it shows.
     fn component_info(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
-        let hint = match &source.kind {
-            SourceKind::Timer { timer } => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(t("timer-shows")).color(palette::TEXT_DIM));
-                    let current = project
-                        .timers
-                        .get(timer)
-                        .map_or(t("timer-missing"), |t| t.name.as_str());
-                    egui::ComboBox::from_id_salt(("timer-of", source.id))
-                        .selected_text(current)
-                        .show_ui(ui, |ui| {
-                            for other in project.timers.values() {
-                                if ui
-                                    .selectable_label(other.id == *timer, &other.name)
-                                    .clicked()
-                                {
-                                    self.run(Command::SourceUpdate {
-                                        source: Ref::from(source.id),
-                                        name: None,
-                                        kind: Some(SourceKind::Timer { timer: other.id }),
-                                    });
-                                }
-                            }
-                        });
-                });
-                "timer-element-hint"
-            }
-            SourceKind::Clock => "clock-element-hint",
-            SourceKind::StageMessage => "message-element-hint",
-            SourceKind::LyricsCurrent => "lyrics-current-element-hint",
-            SourceKind::LyricsNext => "lyrics-next-element-hint",
-            SourceKind::BibleVerse => "bible-verse-element-hint",
-            SourceKind::BibleReference => "bible-reference-element-hint",
-            _ => return,
+        let SourceKind::Timer { timer } = &source.kind else {
+            return;
         };
-        ui.label(RichText::new(t(hint)).small().color(palette::TEXT_DIM));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("timer-shows")).color(palette::TEXT_DIM));
+            let current = project
+                .timers
+                .get(timer)
+                .map_or(t("timer-missing"), |t| t.name.as_str());
+            egui::ComboBox::from_id_salt(("timer-of", source.id))
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for other in project.timers.values() {
+                        if ui
+                            .selectable_label(other.id == *timer, &other.name)
+                            .clicked()
+                        {
+                            self.run(Command::SourceUpdate {
+                                source: Ref::from(source.id),
+                                name: None,
+                                kind: Some(SourceKind::Timer { timer: other.id }),
+                            });
+                        }
+                    }
+                });
+        });
         ui.add_space(6.0);
     }
 
@@ -1838,15 +1878,7 @@ impl Workspace {
                 });
             }
         });
-        ui.label(
-            RichText::new(t(if audio {
-                "audio-element-hint"
-            } else {
-                "video-hint"
-            }))
-            .small()
-            .color(palette::TEXT_DIM),
-        );
+
         ui.add_space(6.0);
     }
 
@@ -2124,13 +2156,8 @@ impl Workspace {
             Some(item) => {
                 let t = item.transform;
                 format!(
-                    "X {:.0} · Y {:.0} · {:.0} × {:.0} · {:.1}°   —   {}",
-                    t.x,
-                    t.y,
-                    t.width,
-                    t.height,
-                    t.rotation,
-                    crate::i18n::t("edit-canvas-help")
+                    "X {:.0} · Y {:.0} · {:.0} × {:.0} · {:.1}°",
+                    t.x, t.y, t.width, t.height, t.rotation,
                 )
             }
             None => t("edit-canvas-help").to_owned(),
@@ -2160,49 +2187,6 @@ impl Workspace {
         } else {
             names.join(", ")
         }
-    }
-
-    /// Settings → View (FB-12): Studio or Direct for the open project. A
-    /// screen can still have its own mode in its settings.
-    pub(crate) fn view_settings(&mut self, ui: &mut egui::Ui) {
-        let snap = self.engine.snapshot();
-        let mode = snap.project.settings.mode;
-        ui.label(RichText::new(t("settings-mode")).strong());
-        ui.add_space(4.0);
-        for (m, label, hint) in [
-            (Mode::Studio, t("mode-studio"), t("mode-studio-hint")),
-            (Mode::Direct, t("mode-direct"), t("mode-direct-hint")),
-        ] {
-            ui.horizontal(|ui| {
-                if ui.radio(mode == m, label).clicked() && mode != m {
-                    self.run(Command::ProjectUpdate {
-                        mode: Some(m),
-                        transition: None,
-                    });
-                }
-                ui.label(RichText::new(hint).small().color(palette::TEXT_DIM));
-            });
-        }
-        ui.add_space(6.0);
-        let own: Vec<String> = snap
-            .project
-            .screens
-            .iter()
-            .filter(|s| s.mode != ModeOverride::Inherit)
-            .map(|s| {
-                let mode = match snap.project.mode_of(s) {
-                    Mode::Studio => t("mode-studio"),
-                    Mode::Direct => t("mode-direct"),
-                };
-                format!("{} ({mode})", s.name)
-            })
-            .collect();
-        let note = if own.is_empty() {
-            t("settings-mode-note").to_owned()
-        } else {
-            tf("settings-mode-own", &[("screens", &own.join(", "))])
-        };
-        ui.label(RichText::new(note).small().color(palette::TEXT_DIM));
     }
 
     fn display_connected(&self, target: &OutputTarget) -> bool {
@@ -2260,11 +2244,6 @@ impl Workspace {
             return;
         }
         let source = source.id;
-        ui.label(
-            RichText::new(t("global-defaults-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
         for (key, value) in props {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(key).color(palette::TEXT_DIM));
@@ -2305,11 +2284,6 @@ impl Workspace {
             Sense::click(),
         );
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(t("elements-hint"))
-                    .small()
-                    .color(palette::TEXT_DIM),
-            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button(t("new-element"), |ui| {
                     for (label, kind) in simple_kinds() {
@@ -3159,13 +3133,34 @@ fn item_name(project: &Project, item: &SceneItem) -> String {
     })
 }
 
-pub(super) fn section(ui: &mut egui::Ui, title: &str) {
-    ui.label(
+/// A small heading in the inspector. Its response takes a tooltip.
+pub(super) fn section(ui: &mut egui::Ui, title: &str) -> egui::Response {
+    let heading = ui.label(
         RichText::new(title.to_uppercase())
             .small()
             .color(palette::TEXT_DIM),
     );
     ui.add_space(2.0);
+    heading
+}
+
+/// The kind of element under its name in the inspector; hover tells what it
+/// does (FB-12: explanations are tooltips, not lines of text).
+fn kind_label(ui: &mut egui::Ui, kind: &SourceKind, text: String) {
+    let label = ui.label(RichText::new(text).small().color(palette::TEXT_DIM));
+    let hint = match kind {
+        SourceKind::Timer { .. } => "timer-element-hint",
+        SourceKind::Clock => "clock-element-hint",
+        SourceKind::StageMessage => "message-element-hint",
+        SourceKind::LyricsCurrent => "lyrics-current-element-hint",
+        SourceKind::LyricsNext => "lyrics-next-element-hint",
+        SourceKind::BibleVerse => "bible-verse-element-hint",
+        SourceKind::BibleReference => "bible-reference-element-hint",
+        SourceKind::Audio { .. } => "audio-element-hint",
+        SourceKind::Video { .. } => "video-hint",
+        _ => return,
+    };
+    label.on_hover_text(t(hint));
 }
 
 /// Filled: overridden on this item. Hollow: inherited from the element.
@@ -3197,11 +3192,8 @@ fn outputs_editor(
 ) {
     let bindings: Vec<&OutputBinding> = snap.outputs.of(screen).collect();
     if bindings.is_empty() {
-        ui.label(
-            RichText::new(t("output-none-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
+        ui.label(RichText::new(t("placeholder")).color(palette::TEXT_DIM))
+            .on_hover_text(t("output-none-hint"));
     }
     for binding in &bindings {
         let (name, connected) = match &binding.target {

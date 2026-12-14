@@ -56,9 +56,4 @@ pub(crate) fn section(ui: &mut egui::Ui) {
                 ui.end_row();
             }
         });
-    ui.label(
-        RichText::new(t("permissions-note"))
-            .small()
-            .color(palette::TEXT_DIM),
-    );
 }

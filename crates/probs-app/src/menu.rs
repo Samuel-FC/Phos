@@ -10,7 +10,10 @@
 //! handled by the workspace when no text field has focus.
 
 use muda::accelerator::{Accelerator, Code, Modifiers};
-use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use std::cell::Cell;
+
+use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use probs_core::model::Mode;
 use winit::event_loop::EventLoopProxy;
 
 use crate::shell::UserEvent;
@@ -22,6 +25,9 @@ pub(crate) enum MenuAction {
     Open,
     Save,
     SaveAs,
+    /// View → Studio / Direct: the project's mode (FB-12).
+    ModeStudio,
+    ModeDirect,
     EngageOutputs,
     DisengageOutputs,
     About,
@@ -33,11 +39,13 @@ pub(crate) enum MenuAction {
 }
 
 impl MenuAction {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::New,
         Self::Open,
         Self::Save,
         Self::SaveAs,
+        Self::ModeStudio,
+        Self::ModeDirect,
         Self::EngageOutputs,
         Self::DisengageOutputs,
         Self::About,
@@ -55,6 +63,8 @@ impl MenuAction {
             Self::Open => "probs.open",
             Self::Save => "probs.save",
             Self::SaveAs => "probs.save-as",
+            Self::ModeStudio => "probs.mode-studio",
+            Self::ModeDirect => "probs.mode-direct",
             Self::EngageOutputs => "probs.engage-outputs",
             Self::DisengageOutputs => "probs.disengage-outputs",
             Self::About => "probs.about",
@@ -80,6 +90,11 @@ impl MenuAction {
 pub(crate) struct AppMenu {
     // Kept only so the NSMenu is not released.
     _menu: Menu,
+    studio: CheckMenuItem,
+    direct: CheckMenuItem,
+    /// The mode the View menu shows; `None` after a click on it (AppKit
+    /// toggles a check item by itself, so it is set again).
+    shown: Cell<Option<Mode>>,
 }
 
 impl AppMenu {
@@ -140,6 +155,14 @@ impl AppMenu {
             ],
         )?;
 
+        // Studio or Direct for the project (FB-12); a screen can still have
+        // its own mode in its settings.
+        let studio =
+            CheckMenuItem::with_id(MenuAction::ModeStudio.id(), "Studio", true, false, None);
+        let direct =
+            CheckMenuItem::with_id(MenuAction::ModeDirect.id(), "Direct", true, false, None);
+        let view_menu = Submenu::with_items("View", true, &[&studio, &direct])?;
+
         // Also the way back when an output covers the control window.
         let outputs_menu = Submenu::with_items(
             "Outputs",
@@ -175,6 +198,7 @@ impl AppMenu {
         let menu = Menu::with_items(&[
             &app_menu,
             &file_menu,
+            &view_menu,
             &outputs_menu,
             &window_menu,
             &help_menu,
@@ -187,7 +211,27 @@ impl AppMenu {
             help_menu.set_as_help_menu_for_nsapp();
         }
 
-        Ok(Self { _menu: menu })
+        Ok(Self {
+            _menu: menu,
+            studio,
+            direct,
+            shown: Cell::new(None),
+        })
+    }
+
+    /// Checks Studio or Direct in the View menu (cheap when unchanged).
+    pub(crate) fn show_mode(&self, mode: Mode) {
+        if self.shown.get() == Some(mode) {
+            return;
+        }
+        self.studio.set_checked(mode == Mode::Studio);
+        self.direct.set_checked(mode == Mode::Direct);
+        self.shown.set(Some(mode));
+    }
+
+    /// After a click on Studio or Direct: set both checks again next frame.
+    pub(crate) fn mode_clicked(&self) {
+        self.shown.set(None);
     }
 }
 

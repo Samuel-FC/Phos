@@ -1013,15 +1013,6 @@ mod tests {
             "the Licences dialog closed on its own"
         );
 
-        // Settings, every tab (FB-12). View needs the project: over the workspace.
-        workspace.settings_open = true;
-        workspace.settings_tab = ui::SettingsTab::View;
-        show(&mut workspace, &mut new_updates(), "settings-view");
-        assert!(
-            workspace.settings_open,
-            "the Settings dialog closed on its own"
-        );
-        workspace.settings_open = false;
         // A screen's settings, with the details the header used to show.
         let led = h
             .snapshot()

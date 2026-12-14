@@ -50,9 +50,7 @@ pub(crate) struct UiState {
 /// The tabs of the Settings dialog, in order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
-    /// Studio or Direct (FB-12).
     #[default]
-    View,
     RemoteControl,
     Updates,
     #[cfg(target_os = "macos")]
@@ -61,7 +59,6 @@ pub(crate) enum SettingsTab {
 
 impl SettingsTab {
     pub(crate) const ALL: &[Self] = &[
-        Self::View,
         Self::RemoteControl,
         Self::Updates,
         #[cfg(target_os = "macos")]
@@ -70,7 +67,6 @@ impl SettingsTab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::View => t("settings-view"),
             Self::RemoteControl => t("remote-control"),
             Self::Updates => t("updates"),
             #[cfg(target_os = "macos")]
@@ -131,13 +127,11 @@ pub(crate) fn show(
         state.licences_open = crate::licences::dialog(ui.ctx());
     }
     if state.settings_open {
-        state.settings_open = settings_dialog(
-            ui.ctx(),
-            updates,
-            &mut state.api,
-            state.workspace.as_mut(),
-            &mut state.settings_tab,
-        );
+        state.settings_open =
+            settings_dialog(ui.ctx(), updates, &mut state.api, &mut state.settings_tab);
+        if !state.settings_open {
+            state.api.closed();
+        }
     }
     update_dialog::dialog(ui.ctx(), updates, state.outputs_engaged);
 }
@@ -148,7 +142,6 @@ fn settings_dialog(
     ctx: &egui::Context,
     updates: &mut UpdateController,
     api: &mut crate::api_ui::ApiView,
-    workspace: Option<&mut crate::workspace::Workspace>,
     tab: &mut SettingsTab,
 ) -> bool {
     let mut keep_open = true;
@@ -171,14 +164,8 @@ fn settings_dialog(
         // One height for every tab, so the tab row stays under the mouse
         // (the dialog is centred).
         ui.vertical(|ui| {
-            ui.set_min_height(250.0);
+            ui.set_min_height(180.0);
             match *tab {
-                SettingsTab::View => match workspace {
-                    Some(workspace) => workspace.view_settings(ui),
-                    None => {
-                        ui.label(RichText::new(t("settings-view-none")).color(palette::TEXT_DIM));
-                    }
-                },
                 SettingsTab::RemoteControl => crate::api_ui::section(ui, updates, api),
                 SettingsTab::Updates => update_dialog::settings_section(ui, updates),
                 #[cfg(target_os = "macos")]
