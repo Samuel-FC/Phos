@@ -99,7 +99,8 @@ pub struct EngineConfig {
 
 enum Message {
     Command {
-        command: Command,
+        // Boxed: a command can be large (an element's kind), the others small.
+        command: Box<Command>,
         origin: Origin,
         reply: Option<Sender<Result<Reply, CommandError>>>,
     },
@@ -124,7 +125,7 @@ impl EngineHandle {
     /// Sends a command without waiting. Failures arrive as [`Event::Failed`].
     pub fn send(&self, command: Command, origin: Origin) {
         let _ = self.tx.send(Message::Command {
-            command,
+            command: Box::new(command),
             origin,
             reply: None,
         });
@@ -138,7 +139,7 @@ impl EngineHandle {
         };
         self.tx
             .send(Message::Command {
-                command,
+                command: Box::new(command),
                 origin,
                 reply: Some(tx),
             })

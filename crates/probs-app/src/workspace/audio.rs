@@ -1,0 +1,461 @@
+//! Sound in the workspace (M7-08): the Audio tab with a strip per screen
+//! (meter, fader, mute, its sound outputs), the thin meter beside each
+//! LIVE monitor, and an input's "Play its sound" in the Inspector.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use egui::{Align, Color32, Layout, Rect, RichText, Sense, vec2};
+use probs_core::Snapshot;
+use probs_core::command::{Command, Ref};
+use probs_core::ids::ScreenId;
+use probs_core::model::{Screen, Source, SourceKind};
+use probs_core::outputs::OutputTarget;
+
+use super::Workspace;
+use crate::i18n::{t, tf};
+use crate::inputs::SoundIn;
+use crate::theme::palette;
+use probs_platform_macos::permissions::{self, Permission};
+
+/// The quietest level a meter shows.
+const FLOOR_DB: f32 = -60.0;
+/// How fast a meter falls back (a peak meter's usual release).
+const FALL_DB_PER_S: f32 = 24.0;
+/// Above this the meter turns yellow, then red.
+const WARN_DB: f32 = -12.0;
+const HOT_DB: f32 = -3.0;
+
+/// The meters' shown levels, in dB, per screen (left, right).
+#[derive(Default)]
+pub(crate) struct Meters {
+    shown: HashMap<ScreenId, [f32; 2]>,
+    /// The screens that have a sound bus (an output to measure).
+    measured: Vec<ScreenId>,
+    at: Option<Instant>,
+}
+
+impl Meters {
+    /// Takes the peaks since the last frame and lets the meters fall.
+    pub(crate) fn feed(&mut self, peaks: HashMap<ScreenId, [f32; 2]>) {
+        let now = Instant::now();
+        let dt = self
+            .at
+            .map_or(0.0, |at| now.duration_since(at).as_secs_f32())
+            .min(0.5);
+        self.at = Some(now);
+        self.measured = peaks.keys().copied().collect();
+        self.shown.retain(|screen, _| peaks.contains_key(screen));
+        for (screen, peak) in peaks {
+            let shown = self.shown.entry(screen).or_insert([FLOOR_DB; 2]);
+            for (level, linear) in shown.iter_mut().zip(peak) {
+                let db = if linear > 0.0 {
+                    20.0 * linear.log10()
+                } else {
+                    FLOOR_DB
+                };
+                *level = db.max(*level - FALL_DB_PER_S * dt).max(FLOOR_DB);
+            }
+        }
+    }
+
+    /// Whether the meters still move (the UI keeps repainting then).
+    pub(crate) fn moving(&self) -> bool {
+        self.shown.values().flatten().any(|db| *db > FLOOR_DB)
+    }
+
+    /// When the UI should look at the meters again: often while they move,
+    /// now and then while a screen has a sound output (sound may start).
+    pub(crate) fn next_look(&self) -> Option<Duration> {
+        if self.moving() {
+            Some(METER_FRAME)
+        } else if self.measured.is_empty() {
+            None
+        } else {
+            Some(Duration::from_millis(250))
+        }
+    }
+
+    fn level(&self, screen: ScreenId) -> Option<[f32; 2]> {
+        self.measured
+            .contains(&screen)
+            .then(|| self.shown.get(&screen).copied().unwrap_or([FLOOR_DB; 2]))
+    }
+}
+
+fn colour(db: f32) -> Color32 {
+    if db >= HOT_DB {
+        palette::LIVE
+    } else if db >= WARN_DB {
+        palette::WARN
+    } else {
+        palette::ON_AIR
+    }
+}
+
+/// The fader's range, in dB.
+const FADER_MIN_DB: f32 = -60.0;
+const FADER_MAX_DB: f32 = 12.0;
+
+/// A vertical fader for a gain in dB; returns the new gain when dragged
+/// (near 0 dB it snaps to 0), or 0 on a double-click.
+fn fader(ui: &mut egui::Ui, gain_db: f32, height: f32, enabled: bool) -> Option<f32> {
+    let sense = if enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(22.0, height), sense);
+    let response = response.on_hover_text(t("audio-fader-hint"));
+    let inner = rect.shrink2(vec2(0.0, 5.0));
+    let y_of = |db: f32| {
+        let f =
+            (db.clamp(FADER_MIN_DB, FADER_MAX_DB) - FADER_MIN_DB) / (FADER_MAX_DB - FADER_MIN_DB);
+        inner.bottom() - inner.height() * f
+    };
+    let painter = ui.painter();
+    let track = Rect::from_center_size(
+        egui::pos2(rect.center().x, inner.center().y),
+        vec2(4.0, inner.height()),
+    );
+    painter.rect_filled(track, 2.0, palette::BORDER);
+    let zero = y_of(0.0);
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + 2.0, zero),
+            egui::pos2(rect.right() - 2.0, zero),
+        ],
+        egui::Stroke::new(1.0, palette::TEXT_DIM),
+    );
+    let handle =
+        Rect::from_center_size(egui::pos2(rect.center().x, y_of(gain_db)), vec2(20.0, 9.0));
+    let fill = if !enabled {
+        palette::BORDER
+    } else if response.dragged() || response.hovered() {
+        palette::ACCENT
+    } else {
+        palette::TEXT
+    };
+    painter.rect_filled(handle, 2.0, fill);
+    if response.double_clicked() {
+        return Some(0.0);
+    }
+    if response.dragged()
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let f = ((inner.bottom() - pointer.y) / inner.height()).clamp(0.0, 1.0);
+        let db = FADER_MIN_DB + f * (FADER_MAX_DB - FADER_MIN_DB);
+        let db = if db.abs() < 0.75 {
+            0.0
+        } else {
+            (db * 10.0).round() / 10.0
+        };
+        return (db != gain_db).then_some(db);
+    }
+    None
+}
+
+/// Paints a two-channel meter in `rect`, filling upwards.
+fn paint_meter(painter: &egui::Painter, rect: Rect, level: [f32; 2]) {
+    painter.rect_filled(rect, 1.0, Color32::from_black_alpha(180));
+    let gap = 1.0;
+    let bar = (rect.width() - gap * 3.0) / 2.0;
+    for (i, db) in level.into_iter().enumerate() {
+        let x = rect.left() + gap + i as f32 * (bar + gap);
+        let fraction = ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0);
+        if fraction <= 0.0 {
+            continue;
+        }
+        let top = rect.bottom() - gap - (rect.height() - gap * 2.0) * fraction;
+        let full = Rect::from_min_max(egui::pos2(x, top), egui::pos2(x + bar, rect.bottom() - gap));
+        painter.rect_filled(full, 0.0, colour(db));
+    }
+}
+
+impl Workspace {
+    /// The thin meter on the right edge of a screen's LIVE monitor, when it
+    /// has a sound output.
+    pub(super) fn mini_meter(&self, ui: &egui::Ui, screen: ScreenId, monitor: Rect) {
+        let Some(level) = self.meters.level(screen) else {
+            return;
+        };
+        let rect = Rect::from_min_max(
+            egui::pos2(monitor.right() - 9.0, monitor.top() + 3.0),
+            egui::pos2(monitor.right() - 3.0, monitor.bottom() - 3.0),
+        );
+        paint_meter(ui.painter(), rect, level);
+    }
+
+    /// The Audio tab: a strip per screen, in column order.
+    pub(super) fn audio_tab(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        egui::ScrollArea::horizontal()
+            .id_salt("audio-strips")
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for screen in &snap.project.screens {
+                        egui::Frame::NONE
+                            .fill(palette::BG_RAISED)
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(150.0);
+                                    self.audio_strip(ui, snap, screen);
+                                });
+                            });
+                    }
+                });
+            });
+    }
+
+    fn audio_strip(&mut self, ui: &mut egui::Ui, snap: &Snapshot, screen: &Screen) {
+        ui.add(egui::Label::new(RichText::new(&screen.name).strong()).truncate());
+        let level = self.meters.level(screen.id);
+        let height = (ui.available_height() - 70.0).clamp(60.0, 220.0);
+        ui.horizontal_top(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(14.0, height), Sense::hover());
+            paint_meter(ui.painter(), rect, level.unwrap_or([FLOOR_DB; 2]));
+            if let Some(gain) = fader(ui, screen.audio.gain_db, height, !screen.audio.muted) {
+                self.run(Command::ScreenSetAudio {
+                    screen: Ref::from(screen.id),
+                    gain_db: Some(gain),
+                    muted: None,
+                });
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(format!("{:+.1} dB", screen.audio.gain_db))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+                let muted = screen.audio.muted;
+                let mute = egui::Button::new(RichText::new(t("audio-mute")).color(if muted {
+                    Color32::WHITE
+                } else {
+                    palette::TEXT
+                }))
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .fill(if muted {
+                    palette::LIVE
+                } else {
+                    palette::BG_HOVER
+                });
+                if ui.add(mute).clicked() {
+                    self.run(Command::ScreenSetAudio {
+                        screen: Ref::from(screen.id),
+                        gain_db: None,
+                        muted: Some(!muted),
+                    });
+                }
+            });
+        });
+        self.strip_outputs(ui, snap, screen);
+    }
+
+    /// The screen's sound outputs (devices and NDI), and + to add a device.
+    fn strip_outputs(&mut self, ui: &mut egui::Ui, snap: &Snapshot, screen: &Screen) {
+        let mut any = false;
+        for binding in snap.outputs.of(screen.id) {
+            let name = match &binding.target {
+                OutputTarget::AudioDevice { name, .. } => name.clone(),
+                OutputTarget::Ndi { .. } => format!(
+                    "NDI · {}",
+                    binding.target.ndi_name(&screen.name).unwrap_or_default()
+                ),
+                OutputTarget::Display { .. } => continue,
+            };
+            any = true;
+            let engaged = snap.live.engaged.contains(&binding.id);
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                let fill = if engaged {
+                    palette::ON_AIR
+                } else {
+                    palette::TEXT_DIM
+                };
+                ui.painter().circle_filled(dot.center(), 3.5, fill);
+                ui.add(egui::Label::new(RichText::new(name).small()).truncate())
+                    .on_hover_text(if engaged {
+                        t("output-on-air")
+                    } else {
+                        t("output-off")
+                    });
+            });
+        }
+        ui.horizontal(|ui| {
+            if !any {
+                ui.label(
+                    RichText::new(t("audio-no-output"))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(RichText::new("+").strong(), |ui| {
+                    let used: Vec<&str> = snap
+                        .outputs
+                        .of(screen.id)
+                        .filter_map(|b| match &b.target {
+                            OutputTarget::AudioDevice { uid, .. } => Some(uid.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    let devices: Vec<_> = self
+                        .audio_devices
+                        .iter()
+                        .filter(|d| !used.contains(&d.uid.as_str()))
+                        .cloned()
+                        .collect();
+                    if devices.is_empty() {
+                        ui.label(RichText::new(t("output-no-sound")).color(palette::TEXT_DIM));
+                    }
+                    for device in devices {
+                        if ui.button(&device.name).clicked() {
+                            ui.close();
+                            self.run(Command::OutputAdd {
+                                screen: Ref::from(screen.id),
+                                target: OutputTarget::AudioDevice {
+                                    uid: device.uid.clone(),
+                                    name: device.name.clone(),
+                                },
+                            });
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(t("output-add-sound"));
+            });
+        });
+    }
+
+    /// Inspector → Input: "Play its sound", and for a camera the sound
+    /// input it comes from.
+    pub(super) fn input_sound(&mut self, ui: &mut egui::Ui, source: &Source) {
+        let mut kind = source.kind.clone();
+        let Some(sound) = kind.sound_switch() else {
+            return;
+        };
+        if matches!(source.kind, SourceKind::DeckLinkIn { .. }) {
+            return;
+        }
+        let mut on = *sound;
+        if ui
+            .checkbox(&mut on, t("input-sound"))
+            .on_hover_text(t("input-sound-hint"))
+            .changed()
+        {
+            *sound = on;
+            self.run(Command::SourceUpdate {
+                source: Ref::from(source.id),
+                name: None,
+                kind: Some(kind.clone()),
+            });
+        }
+        let SourceKind::Camera {
+            name,
+            sound: true,
+            sound_input,
+            ..
+        } = &source.kind
+        else {
+            return;
+        };
+        let inputs = self.devices.sound_inputs.clone();
+        let matching = inputs
+            .iter()
+            .find(|d| d.name.trim().eq_ignore_ascii_case(name.trim()))
+            .map(|d| d.name.clone());
+        let by_name = tf(
+            "input-sound-matching",
+            &[("input", &matching.as_deref().unwrap_or("—"))],
+        );
+        let shown = if sound_input.is_empty() {
+            by_name.clone()
+        } else {
+            inputs
+                .iter()
+                .find(|d| d.uid == *sound_input)
+                .map_or_else(|| t("input-sound-gone").to_owned(), |d| d.name.clone())
+        };
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt(("sound-input", source.id))
+            .selected_text(shown)
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(sound_input.is_empty(), &by_name)
+                    .clicked()
+                {
+                    chosen = Some(String::new());
+                }
+                for input in &inputs {
+                    if ui
+                        .selectable_label(input.uid == *sound_input, &input.name)
+                        .clicked()
+                    {
+                        chosen = Some(input.uid.clone());
+                    }
+                }
+            })
+            .response
+            .on_hover_text(t("input-sound-input-hint"));
+        if let Some(uid) = chosen {
+            let mut kind = source.kind.clone();
+            if let SourceKind::Camera { sound_input, .. } = &mut kind {
+                *sound_input = uid;
+            }
+            self.run(Command::SourceUpdate {
+                source: Ref::from(source.id),
+                name: None,
+                kind: Some(kind),
+            });
+        }
+        match self.input_sound.get(&source.id) {
+            Some(SoundIn::Recording(_)) | None => {}
+            Some(SoundIn::NoInput) => {
+                ui.label(
+                    RichText::new(t("input-sound-none"))
+                        .small()
+                        .color(palette::WARN),
+                );
+            }
+            Some(SoundIn::NeedsPermission) => {
+                ui.label(
+                    RichText::new(t("input-microphone-access"))
+                        .small()
+                        .color(palette::WARN),
+                );
+                if ui.small_button(t("open-system-settings")).clicked() {
+                    permissions::open_settings(Permission::Microphone);
+                }
+            }
+            Some(SoundIn::Failed(why)) => {
+                ui.label(RichText::new(why).small().color(palette::WARN));
+            }
+        }
+    }
+}
+
+/// How often the meters redraw while they move.
+pub(crate) const METER_FRAME: Duration = Duration::from_millis(33);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meters_rise_at_once_and_fall_slowly() {
+        let screen = ScreenId::new();
+        let mut meters = Meters::default();
+        meters.feed(HashMap::from([(screen, [1.0, 0.1])]));
+        let level = meters.level(screen).unwrap_or_default();
+        assert!(level[0].abs() < 0.01 && (level[1] + 20.0).abs() < 0.01);
+        meters.at = Some(Instant::now() - Duration::from_millis(500));
+        meters.feed(HashMap::from([(screen, [0.0, 0.0])]));
+        let level = meters.level(screen).unwrap_or_default();
+        assert!((level[0] + 12.0).abs() < 0.5, "{level:?}");
+        assert!(meters.moving());
+        meters.feed(HashMap::new());
+        assert_eq!(meters.level(screen), None, "no output, no meter");
+    }
+}

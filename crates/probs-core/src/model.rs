@@ -810,15 +810,27 @@ pub enum SourceKind {
         /// The picture size and rate to capture; none: the device's own.
         #[serde(default)]
         format: Option<CaptureFormat>,
+        /// Play its sound (M7-08), off by default.
+        #[serde(default)]
+        sound: bool,
+        /// The Mac sound input its sound comes from (CoreAudio UID); empty:
+        /// the input with the camera's name (capture cards are both).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        sound_input: String,
     },
     DeckLinkIn {
         device: String,
         port: u32,
+        #[serde(default)]
+        sound: bool,
     },
     /// An NDI source on the network (M7-05), by its full name
     /// ("STUDIO-PC (Camera 1)").
     NdiIn {
         name: String,
+        /// Play the sound the source sends (M7-08).
+        #[serde(default)]
+        sound: bool,
     },
     /// A display (by UUID) or one window, captured with ScreenCaptureKit
     /// (M7-07).
@@ -831,6 +843,9 @@ pub enum SourceKind {
         /// Show the mouse pointer.
         #[serde(default)]
         cursor: bool,
+        /// Play the sound of the display, or of the window's app (M7-08).
+        #[serde(default)]
+        sound: bool,
     },
 }
 
@@ -878,6 +893,30 @@ impl SourceKind {
     /// Whether both are the same kind, whatever their settings.
     pub fn same_kind(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
+    /// Whether its sound plays on the screens it is on air on (M7-08):
+    /// always for videos and audio, for a live input when asked.
+    pub fn plays_sound(&self) -> bool {
+        match self {
+            Self::Video { .. } | Self::Audio { .. } => true,
+            Self::Camera { sound, .. }
+            | Self::DeckLinkIn { sound, .. }
+            | Self::NdiIn { sound, .. }
+            | Self::ScreenCapture { sound, .. } => *sound,
+            _ => false,
+        }
+    }
+
+    /// A live input's "Play its sound" switch, if it has one.
+    pub fn sound_switch(&mut self) -> Option<&mut bool> {
+        match self {
+            Self::Camera { sound, .. }
+            | Self::DeckLinkIn { sound, .. }
+            | Self::NdiIn { sound, .. }
+            | Self::ScreenCapture { sound, .. } => Some(sound),
+            _ => None,
+        }
     }
 
     /// A short label for the element library.
@@ -985,6 +1024,8 @@ mod tests {
                 device_uid: "cam".into(),
                 name: String::new(),
                 format: None,
+                sound: false,
+                sound_input: String::new(),
             }
         );
         let capture: SourceKind =
@@ -996,6 +1037,7 @@ mod tests {
                 display_uuid: "d".into(),
                 window: None,
                 cursor: false,
+                sound: false,
             }
         );
     }

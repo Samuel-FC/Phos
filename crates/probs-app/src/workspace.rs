@@ -41,6 +41,7 @@ use crate::ndi_out::NdiOutStatus;
 use crate::theme::palette;
 use probs_platform_macos::audio::AudioDevice;
 
+mod audio;
 mod bible;
 mod inputs;
 mod lyrics;
@@ -265,6 +266,10 @@ pub(crate) struct Workspace {
     quick_message: String,
     /// The Themes window (FB-20).
     themes: themes::ThemesView,
+    /// The sound meters (M7-08), fed by the shell every frame.
+    pub(crate) meters: audio::Meters,
+    /// How each camera's sound is doing (M7-08).
+    pub(crate) input_sound: HashMap<SourceId, crate::inputs::SoundIn>,
     /// This Mac's song library (`None` if it could not be opened).
     library: Option<Arc<probs_lyrics::Library>>,
     lyrics: lyrics::LyricsView,
@@ -315,6 +320,8 @@ impl Workspace {
             timer_edit: None,
             quick_message: String::new(),
             themes: themes::ThemesView::default(),
+            meters: audio::Meters::default(),
+            input_sound: HashMap::new(),
             library,
             lyrics: lyrics::LyricsView::default(),
             bibles,
@@ -495,6 +502,9 @@ impl Workspace {
                 }
             });
         self.dialogs(ui.ctx(), &snap);
+        if let Some(after) = self.meters.next_look() {
+            ui.ctx().request_repaint_after(after);
+        }
     }
 
     /// The inspector shows while something is selected, or when asked for
@@ -800,6 +810,7 @@ impl Workspace {
                             t("live"),
                             status,
                         );
+                        self.mini_meter(ui, screen.id, program.rect);
                         if program.double_clicked()
                             && let Some(scene) = live.program
                         {
@@ -3236,7 +3247,7 @@ impl TabViewer for DockViewer<'_> {
             Tab::Media => later(ui, "tab-media-later"),
             Tab::Timers => self.workspace.timers_tab(ui, self.snap),
             Tab::Themes => self.workspace.themes_tab(ui, self.snap),
-            Tab::Audio => later(ui, "tab-audio-later"),
+            Tab::Audio => self.workspace.audio_tab(ui, self.snap),
         }
     }
 

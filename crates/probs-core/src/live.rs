@@ -98,11 +98,34 @@ pub fn media_on_air(project: &Project, live: &LiveState) -> BTreeSet<SourceId> {
         .collect()
 }
 
-/// [`media_on_air`], screen by screen (their sound plays on that screen's
-/// audio outputs).
+/// [`media_on_air`], screen by screen.
 pub fn media_on_air_by_screen(
     project: &Project,
     live: &LiveState,
+) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
+    on_air_by_screen(project, live, |kind| {
+        matches!(
+            kind,
+            crate::model::SourceKind::Video { .. } | crate::model::SourceKind::Audio { .. }
+        )
+    })
+}
+
+/// The elements whose sound plays, screen by screen (on that screen's sound
+/// outputs and NDI): videos, audio, and live inputs with their sound on.
+pub fn sound_on_air_by_screen(
+    project: &Project,
+    live: &LiveState,
+) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
+    on_air_by_screen(project, live, crate::model::SourceKind::plays_sound)
+}
+
+/// The visible elements of the kinds `wanted` picks, in a scene that is a
+/// screen's program or still fading out, screen by screen.
+fn on_air_by_screen(
+    project: &Project,
+    live: &LiveState,
+    wanted: impl Fn(&crate::model::SourceKind) -> bool,
 ) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
     let now = clock::now_ms();
     let mut on_air = BTreeMap::new();
@@ -118,13 +141,11 @@ pub fn media_on_air_by_screen(
                 continue;
             };
             for item in instance.items.iter().filter(|i| i.visible) {
-                if matches!(
-                    project.sources.get(&item.source).map(|s| &s.kind),
-                    Some(
-                        crate::model::SourceKind::Video { .. }
-                            | crate::model::SourceKind::Audio { .. }
-                    )
-                ) {
+                if project
+                    .sources
+                    .get(&item.source)
+                    .is_some_and(|s| wanted(&s.kind))
+                {
                     sources.insert(item.source);
                 }
             }

@@ -6,7 +6,11 @@
 //! picture to NDI, paced by NDI's clock at the screen's frame rate, and
 //! sends the last picture again while nothing changes, so receivers see a
 //! steady source. Pictures go as RGBX: opaque, whatever the canvas holds.
-//! Sound comes with M7-08.
+//!
+//! Sound (M7-08): each output has a [`Bus`] that the sound side feeds with
+//! the screen's program sound, after its fader and mute. After each picture
+//! the sender takes exactly one frame's worth (48 kHz stereo) and sends it,
+//! so the pictures' clock paces the sound too.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -18,6 +22,7 @@ use crossbeam_channel::Sender;
 use probs_core::Snapshot;
 use probs_core::ids::{OutputId, ScreenId};
 use probs_core::model::FrameRate;
+use probs_media::audio::{Bus, CHANNELS, SAMPLE_RATE};
 use probs_ndi_sys::{FOURCC_RGBX, LoadError, Ndi, VideoOut};
 use probs_render::thread::{RenderMessage, TapFrame};
 
@@ -44,6 +49,7 @@ struct Key {
 
 struct Running {
     key: Key,
+    bus: Arc<Bus>,
     stop: Arc<AtomicBool>,
     failed: Arc<Mutex<Option<String>>>,
     watching: Arc<AtomicUsize>,
@@ -73,6 +79,14 @@ impl NdiOutputs {
             running: HashMap::new(),
             statuses,
         }
+    }
+
+    /// The sound bus of each running output, and its screen.
+    pub(crate) fn buses(&self) -> Vec<(ScreenId, Arc<Bus>)> {
+        self.running
+            .values()
+            .map(|r| (r.key.screen, Arc::clone(&r.bus)))
+            .collect()
     }
 
     /// Starts and stops senders to match the engaged NDI outputs. Returns
@@ -158,10 +172,12 @@ impl NdiOutputs {
             sink,
         });
         let (name, rate) = (key.name.clone(), key.rate.ratio());
-        let (running, thread_failed, thread_watching) = (
+        let bus = Bus::new();
+        let (running, thread_failed, thread_watching, sound) = (
             Arc::clone(&stop),
             Arc::clone(&failed),
             Arc::clone(&watching),
+            Arc::clone(&bus),
         );
         let thread = std::thread::Builder::new()
             .name("probs-ndi-out".into())
@@ -173,6 +189,7 @@ impl NdiOutputs {
                 };
                 tracing::info!(%name, "NDI output started");
                 let mut last: Option<TapFrame> = None;
+                let mut audio = FrameSound::new(rate);
                 while !running.load(Ordering::Relaxed) {
                     let mut newest = if last.is_none() {
                         frames.recv_timeout(Duration::from_millis(100)).ok()
@@ -195,6 +212,7 @@ impl NdiOutputs {
                             rate,
                             data: &frame.rgba,
                         });
+                        audio.send(&sender, &sound);
                     }
                     thread_watching.store(sender.connections(), Ordering::Relaxed);
                 }
@@ -203,10 +221,73 @@ impl NdiOutputs {
             .ok();
         Running {
             key,
+            bus,
             stop,
             failed,
             watching,
             thread,
         }
+    }
+}
+
+/// One picture's worth of sound at a time, counted so that the samples add
+/// up exactly over time (1601.6 per frame at 29.97 fps).
+struct FrameSound {
+    /// Frames per second as a fraction.
+    rate: (u64, u64),
+    frames: u64,
+    samples: u64,
+    mix: Vec<f32>,
+    planar: Vec<f32>,
+}
+
+impl FrameSound {
+    fn new(rate: (i32, i32)) -> Self {
+        Self {
+            rate: (
+                u64::try_from(rate.0).unwrap_or(25).max(1),
+                u64::try_from(rate.1).unwrap_or(1).max(1),
+            ),
+            frames: 0,
+            samples: 0,
+            mix: Vec::new(),
+            planar: Vec::new(),
+        }
+    }
+
+    /// How many samples the next frame carries.
+    fn next(&mut self) -> usize {
+        self.frames += 1;
+        let total = self.frames * u64::from(SAMPLE_RATE) * self.rate.1 / self.rate.0;
+        let n = total - self.samples;
+        self.samples = total;
+        usize::try_from(n).unwrap_or(0)
+    }
+
+    fn send(&mut self, sender: &probs_ndi_sys::Sender, bus: &Bus) {
+        let n = self.next();
+        self.mix.resize(n * CHANNELS, 0.0);
+        bus.fill(&mut self.mix, CHANNELS);
+        self.planar.clear();
+        for channel in 0..CHANNELS {
+            self.planar
+                .extend(self.mix.iter().skip(channel).step_by(CHANNELS));
+        }
+        sender.send_audio(&self.planar, CHANNELS, n, SAMPLE_RATE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_per_frame_adds_up() {
+        let mut ntsc = FrameSound::new((30_000, 1001));
+        let total: usize = (0..30_000).map(|_| ntsc.next()).sum();
+        // 30 000 frames at 29.97 fps are 1001 s.
+        assert_eq!(total, 48_000 * 1001);
+        let mut pal = FrameSound::new((50, 1));
+        assert_eq!(pal.next(), 960);
     }
 }

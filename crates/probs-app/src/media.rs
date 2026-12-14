@@ -21,16 +21,18 @@ use std::time::Duration;
 
 use probs_core::Snapshot;
 use probs_core::clock;
-use probs_core::ids::{OutputId, SourceId, ThemeId};
+use probs_core::ids::{OutputId, ScreenId, SourceId, ThemeId};
 use probs_core::live::LiveState;
 use probs_core::model::{Project, SourceKind};
 use probs_media::video::PlayheadFn;
 use probs_media::{Listing, Playhead, SlideFolders, VideoEvent, VideoOpener, VideoPlayer};
 use probs_platform_macos::audio::AudioDevice;
 
-use crate::inputs::{DeviceLists, Devices, InputStatus, InputStatuses, Inputs};
+use crate::inputs::{
+    DeviceLists, Devices, InputStatus, InputStatuses, Inputs, SoundIn, SoundStatuses,
+};
 use crate::ndi_out::{NdiOutStatus, NdiOutStatuses, NdiOutputs};
-use crate::sound::Sound;
+use crate::sound::{Levels, Sound};
 
 use crossbeam_channel::Sender;
 use probs_core::EngineHandle;
@@ -60,7 +62,9 @@ pub(crate) struct Media {
     folders: Arc<SlideFolders>,
     videos: PlayStatuses,
     audio_devices: Arc<Mutex<Vec<AudioDevice>>>,
+    levels: Levels,
     inputs: InputStatuses,
+    input_sounds: SoundStatuses,
     ndi_outputs: NdiOutStatuses,
     devices: DeviceLists,
 }
@@ -78,6 +82,7 @@ impl Media {
         let screens: Arc<dyn probs_media::Screens> =
             Arc::new(probs_platform_macos::screen::ScreenCaptureKit);
         let input_statuses: InputStatuses = Arc::default();
+        let sound_statuses: SoundStatuses = Arc::default();
         let ndi_statuses: NdiOutStatuses = Arc::default();
         let devices = DeviceLists::start(Arc::clone(&cameras), Arc::clone(&screens));
         let mut inputs = Inputs::new(
@@ -86,15 +91,18 @@ impl Media {
             render.clone(),
             editor,
             Arc::clone(&input_statuses),
+            Arc::clone(&sound_statuses),
         );
         let mut ndi_outputs = NdiOutputs::new(render.clone(), Arc::clone(&ndi_statuses));
         let opener: Arc<dyn VideoOpener> = Arc::new(probs_platform_macos::video::AvFoundation);
         let videos: PlayStatuses = Arc::default();
         let audio_devices: Arc<Mutex<Vec<AudioDevice>>> = Arc::default();
+        let levels: Levels = Arc::default();
         let mut sound = Sound::new(
             engine.clone(),
             Arc::clone(&videos),
             Arc::clone(&audio_devices),
+            Arc::clone(&levels),
             repaint.clone(),
         );
         let mut players = Players {
@@ -170,8 +178,8 @@ impl Media {
                         last_images = images;
                     }
                     players.follow(&snap);
-                    sound.follow(&snap);
                     let changed = inputs.follow(&snap) | ndi_outputs.follow(&snap);
+                    sound.follow(&snap, &ndi_outputs.buses(), &inputs.voices());
                     if changed {
                         let _ = follow_repaint.send_event(UserEvent::Repaint(Duration::ZERO));
                     }
@@ -189,7 +197,9 @@ impl Media {
             folders,
             videos,
             audio_devices,
+            levels,
             inputs: input_statuses,
+            input_sounds: sound_statuses,
             ndi_outputs: ndi_statuses,
             devices,
         }
@@ -198,6 +208,14 @@ impl Media {
     /// How each live input element is doing.
     pub(crate) fn input_statuses(&self) -> HashMap<SourceId, InputStatus> {
         self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// How each camera's sound is doing, while it plays.
+    pub(crate) fn input_sounds(&self) -> HashMap<SourceId, SoundIn> {
+        self.input_sounds
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -235,6 +253,22 @@ impl Media {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Each screen's peak sound level (left, right; 0–1) since the last
+    /// call, over all its buses. One reader: the UI, once a frame.
+    pub(crate) fn take_levels(&self) -> HashMap<ScreenId, [f32; 2]> {
+        let levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        levels
+            .iter()
+            .map(|(screen, buses)| {
+                let peak = buses.iter().fold([0.0f32; 2], |acc, bus| {
+                    let p = bus.take_peaks();
+                    [acc[0].max(p[0]), acc[1].max(p[1])]
+                });
+                (*screen, peak)
+            })
+            .collect()
     }
 
     /// The images of every slideshow folder, in show order.

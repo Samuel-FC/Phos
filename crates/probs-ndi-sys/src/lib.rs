@@ -42,6 +42,7 @@ pub const FOURCC_RGBA: i32 = fourcc(b"RGBA");
 pub const FOURCC_RGBX: i32 = fourcc(b"RGBX");
 
 const FRAME_TYPE_VIDEO: c_int = 1;
+const FRAME_TYPE_AUDIO: c_int = 2;
 const FRAME_TYPE_ERROR: c_int = 4;
 const FRAME_FORMAT_PROGRESSIVE: c_int = 1;
 const RECV_COLOR_BGRX_BGRA: c_int = 0;
@@ -91,6 +92,33 @@ impl RawVideoFrame {
     };
 }
 
+/// `NDIlib_audio_frame_v2_t`: planar 32-bit float.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawAudioFrame {
+    sample_rate: c_int,
+    no_channels: c_int,
+    no_samples: c_int,
+    timecode: i64,
+    data: *mut c_float,
+    channel_stride_in_bytes: c_int,
+    metadata: *const c_char,
+    timestamp: i64,
+}
+
+impl RawAudioFrame {
+    const EMPTY: Self = Self {
+        sample_rate: 0,
+        no_channels: 0,
+        no_samples: 0,
+        timecode: 0,
+        data: std::ptr::null_mut(),
+        channel_stride_in_bytes: 0,
+        metadata: std::ptr::null(),
+        timestamp: 0,
+    };
+}
+
 /// `NDIlib_find_create_t`.
 #[repr(C)]
 struct FindCreate {
@@ -130,12 +158,19 @@ struct Api {
     send_create: unsafe extern "C" fn(*const SendCreate) -> Instance,
     send_destroy: unsafe extern "C" fn(Instance),
     send_video: unsafe extern "C" fn(Instance, *const RawVideoFrame),
+    send_audio: unsafe extern "C" fn(Instance, *const RawAudioFrame),
     send_connections: unsafe extern "C" fn(Instance, u32) -> c_int,
     recv_create: unsafe extern "C" fn(*const RecvCreate) -> Instance,
     recv_destroy: unsafe extern "C" fn(Instance),
-    recv_capture:
-        unsafe extern "C" fn(Instance, *mut RawVideoFrame, *mut c_void, *mut c_void, u32) -> c_int,
+    recv_capture: unsafe extern "C" fn(
+        Instance,
+        *mut RawVideoFrame,
+        *mut RawAudioFrame,
+        *mut c_void,
+        u32,
+    ) -> c_int,
     recv_free_video: unsafe extern "C" fn(Instance, *const RawVideoFrame),
+    recv_free_audio: unsafe extern "C" fn(Instance, *const RawAudioFrame),
     recv_connections: unsafe extern "C" fn(Instance) -> c_int,
 }
 
@@ -217,11 +252,13 @@ impl Ndi {
             send_create: symbol!("NDIlib_send_create"),
             send_destroy: symbol!("NDIlib_send_destroy"),
             send_video: symbol!("NDIlib_send_send_video_v2"),
+            send_audio: symbol!("NDIlib_send_send_audio_v2"),
             send_connections: symbol!("NDIlib_send_get_no_connections"),
             recv_create: symbol!("NDIlib_recv_create_v3"),
             recv_destroy: symbol!("NDIlib_recv_destroy"),
             recv_capture: symbol!("NDIlib_recv_capture_v2"),
             recv_free_video: symbol!("NDIlib_recv_free_video_v2"),
+            recv_free_audio: symbol!("NDIlib_recv_free_audio_v2"),
             recv_connections: symbol!("NDIlib_recv_get_no_connections"),
         };
         // SAFETY: no arguments; false means the CPU is not supported.
@@ -389,6 +426,27 @@ impl Sender {
         unsafe { (self.ndi.api.send_video)(self.raw, &raw) };
     }
 
+    /// Sends sound: `planar` holds `channels` runs of `samples` floats
+    /// each (left first). It does not wait (the pictures pace the sender).
+    pub fn send_audio(&self, planar: &[f32], channels: usize, samples: usize, rate: u32) {
+        if channels == 0 || samples == 0 || planar.len() < channels * samples {
+            return;
+        }
+        let raw = RawAudioFrame {
+            sample_rate: c_int::try_from(rate).unwrap_or(48_000),
+            no_channels: c_int::try_from(channels).unwrap_or(0),
+            no_samples: c_int::try_from(samples).unwrap_or(0),
+            timecode: TIMECODE_SYNTHESIZE,
+            data: planar.as_ptr().cast_mut(),
+            channel_stride_in_bytes: c_int::try_from(samples * 4).unwrap_or(0),
+            metadata: std::ptr::null(),
+            timestamp: 0,
+        };
+        // SAFETY: a live sender and `channels * samples` floats at `data`;
+        // NDI only reads them during the call.
+        unsafe { (self.ndi.api.send_audio)(self.raw, &raw) };
+    }
+
     /// How many receivers are watching now.
     pub fn connections(&self) -> usize {
         // SAFETY: a live sender; a zero timeout does not wait.
@@ -407,7 +465,9 @@ impl Drop for Sender {
 /// What a receiver got.
 pub enum Received<'a> {
     Video(ReceivedVideo<'a>),
-    /// Nothing new in time (or only sound and metadata, which are skipped).
+    /// Sound (only when asked for).
+    Audio(ReceivedAudio<'a>),
+    /// Nothing new in time (or only metadata, which is skipped).
     Nothing,
     /// The connection was lost.
     Error,
@@ -443,21 +503,38 @@ impl Receiver {
         (!raw.is_null()).then_some(Self { ndi, raw })
     }
 
-    /// Waits up to `timeout_ms` for the next picture.
-    pub fn capture(&self, timeout_ms: u32) -> Received<'_> {
+    /// Waits up to `timeout_ms` for the next picture, or with `audio` the
+    /// next picture or sound.
+    pub fn capture(&self, timeout_ms: u32, audio: bool) -> Received<'_> {
         let mut frame = RawVideoFrame::EMPTY;
-        // SAFETY: a live receiver and a frame to fill; sound and metadata
-        // are not asked for (null).
+        let mut sound = RawAudioFrame::EMPTY;
+        let sound_ptr: *mut RawAudioFrame = if audio {
+            &mut sound
+        } else {
+            std::ptr::null_mut()
+        };
+        // SAFETY: a live receiver, a frame to fill and, when asked, a sound
+        // frame; metadata is not asked for (null), and NDI drops what is
+        // not asked for.
         let kind = unsafe {
             (self.ndi.api.recv_capture)(
                 self.raw,
                 &mut frame,
-                std::ptr::null_mut(),
+                sound_ptr,
                 std::ptr::null_mut(),
                 timeout_ms,
             )
         };
         match kind {
+            FRAME_TYPE_AUDIO if audio && !sound.data.is_null() => Received::Audio(ReceivedAudio {
+                receiver: self,
+                frame: sound,
+            }),
+            FRAME_TYPE_AUDIO if audio => {
+                // SAFETY: a frame NDI filled in, given back once.
+                unsafe { (self.ndi.api.recv_free_audio)(self.raw, &sound) };
+                Received::Nothing
+            }
             FRAME_TYPE_VIDEO if !frame.data.is_null() => Received::Video(ReceivedVideo {
                 receiver: self,
                 frame,
@@ -553,6 +630,46 @@ impl ReceivedVideo<'_> {
     }
 }
 
+/// Received sound, planar floats; given back to NDI when dropped.
+pub struct ReceivedAudio<'a> {
+    receiver: &'a Receiver,
+    frame: RawAudioFrame,
+}
+
+impl ReceivedAudio<'_> {
+    pub fn rate(&self) -> u32 {
+        u32::try_from(self.frame.sample_rate).unwrap_or(0)
+    }
+
+    pub fn channels(&self) -> usize {
+        usize::try_from(self.frame.no_channels).unwrap_or(0)
+    }
+
+    pub fn samples(&self) -> usize {
+        usize::try_from(self.frame.no_samples).unwrap_or(0)
+    }
+
+    /// One channel's samples (`None` past the last channel).
+    pub fn channel(&self, channel: usize) -> Option<&[f32]> {
+        let stride = usize::try_from(self.frame.channel_stride_in_bytes).unwrap_or(0) / 4;
+        if channel >= self.channels() || stride < self.samples() {
+            return None;
+        }
+        // SAFETY: NDI filled `channels` runs of `stride` floats at `data`,
+        // valid until the frame is freed in Drop; `channel` is in range.
+        Some(unsafe {
+            std::slice::from_raw_parts(self.frame.data.add(channel * stride), self.samples())
+        })
+    }
+}
+
+impl Drop for ReceivedAudio<'_> {
+    fn drop(&mut self) {
+        // SAFETY: a frame this receiver captured, given back once.
+        unsafe { (self.receiver.ndi.api.recv_free_audio)(self.receiver.raw, &self.frame) };
+    }
+}
+
 impl Drop for ReceivedVideo<'_> {
     fn drop(&mut self) {
         // SAFETY: a frame this receiver captured, given back once.
@@ -577,6 +694,13 @@ mod tests {
         assert_eq!(std::mem::size_of::<FindCreate>(), 24);
         assert_eq!(std::mem::size_of::<SendCreate>(), 24);
         assert_eq!(std::mem::size_of::<RecvCreate>(), 40);
+        assert_eq!(std::mem::size_of::<RawAudioFrame>(), 56);
+        assert_eq!(std::mem::offset_of!(RawAudioFrame, timecode), 16);
+        assert_eq!(
+            std::mem::offset_of!(RawAudioFrame, channel_stride_in_bytes),
+            32
+        );
+        assert_eq!(std::mem::offset_of!(RawAudioFrame, timestamp), 48);
         assert_eq!(FOURCC_BGRA, 0x4152_4742);
     }
 
@@ -622,6 +746,8 @@ mod tests {
         };
         let (w, h) = (64u32, 36u32);
         let rgba: Vec<u8> = [200u8, 40, 20, 255].repeat((w * h) as usize);
+        // Sound too: left 0.25, right -0.5, 1920 samples per frame.
+        let planar: Vec<f32> = [vec![0.25f32; 1920], vec![-0.5f32; 1920]].concat();
         let send = std::thread::spawn(move || {
             for _ in 0..50 {
                 sender.send_video(&VideoOut {
@@ -632,14 +758,29 @@ mod tests {
                     rate: (25, 1),
                     data: &rgba,
                 });
+                sender.send_audio(&planar, 2, 1920, 48_000);
             }
         });
         let mut got = None;
-        for _ in 0..40 {
-            if let Received::Video(frame) = receiver.capture(100) {
-                got = frame
-                    .to_bgra()
-                    .map(|bgra| (frame.width(), frame.height(), bgra));
+        let mut heard = None;
+        for _ in 0..80 {
+            match receiver.capture(100, true) {
+                Received::Video(frame) if got.is_none() => {
+                    got = frame
+                        .to_bgra()
+                        .map(|bgra| (frame.width(), frame.height(), bgra));
+                }
+                Received::Audio(sound) if heard.is_none() => {
+                    heard = Some((
+                        sound.rate(),
+                        sound.channels(),
+                        sound.channel(0).map(|c| c[10]),
+                        sound.channel(1).map(|c| c[10]),
+                    ));
+                }
+                _ => {}
+            }
+            if got.is_some() && heard.is_some() {
                 break;
             }
         }
@@ -653,5 +794,9 @@ mod tests {
             px[0].abs_diff(20) < 12 && px[2].abs_diff(200) < 12,
             "{px:?}"
         );
+        let (rate, channels, left, right) = heard.unwrap_or_default();
+        assert_eq!((rate, channels), (48_000, 2));
+        assert!(left.is_some_and(|l| (l - 0.25).abs() < 1e-3), "{left:?}");
+        assert!(right.is_some_and(|r| (r + 0.5).abs() < 1e-3), "{right:?}");
     }
 }

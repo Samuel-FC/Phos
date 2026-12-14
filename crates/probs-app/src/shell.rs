@@ -403,6 +403,8 @@ impl App {
                 workspace.audio_devices = media.audio_devices();
                 workspace.input_status = media.input_statuses();
                 workspace.ndi_status = media.ndi_statuses();
+                workspace.meters.feed(media.take_levels());
+                workspace.input_sound = media.input_sounds();
                 workspace.devices = media.devices();
                 workspace.ndi_installed = probs_ndi_sys::Ndi::installed();
                 if std::mem::take(&mut workspace.wants_windows) {

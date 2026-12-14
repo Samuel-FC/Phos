@@ -33,6 +33,8 @@ impl Workspace {
                             device_uid: camera.uid.clone(),
                             name: camera.name.clone(),
                             format: None,
+                            sound: false,
+                            sound_input: String::new(),
                         },
                     ));
                 }
@@ -48,6 +50,7 @@ impl Workspace {
                             display_uuid: display.uuid.clone(),
                             window: None,
                             cursor: true,
+                            sound: false,
                         },
                     ));
                 }
@@ -75,6 +78,7 @@ impl Workspace {
                                                     title: window.title.clone(),
                                                 }),
                                                 cursor: false,
+                                                sound: false,
                                             },
                                         ));
                                     }
@@ -91,7 +95,13 @@ impl Workspace {
                 for name in sources {
                     if ui.button(name).clicked() {
                         ui.close();
-                        chosen = Some((name.clone(), SourceKind::NdiIn { name: name.clone() }));
+                        chosen = Some((
+                            name.clone(),
+                            SourceKind::NdiIn {
+                                name: name.clone(),
+                                sound: false,
+                            },
+                        ));
                     }
                 }
             }
@@ -110,19 +120,22 @@ impl Workspace {
                 device_uid,
                 name,
                 format,
+                ..
             } => self.camera_settings(ui, source, device_uid, name, *format),
             SourceKind::ScreenCapture {
                 display_uuid,
                 window,
                 cursor,
+                ..
             } => self.capture_settings(ui, source, display_uuid, window.as_ref(), *cursor),
-            SourceKind::NdiIn { name } => self.ndi_settings(ui, source, name),
+            SourceKind::NdiIn { name, .. } => self.ndi_settings(ui, source, name),
             _ => {}
         }
         let status = self.input_status.get(&source.id).cloned();
         if let Some(status) = status {
             input_status(ui, &status);
         }
+        self.input_sound(ui, source);
         ui.add_space(10.0);
     }
 
@@ -149,11 +162,7 @@ impl Workspace {
                     {
                         kind = Some((
                             camera.name.clone(),
-                            SourceKind::Camera {
-                                device_uid: camera.uid.clone(),
-                                name: camera.name.clone(),
-                                format: None,
-                            },
+                            camera_with(&source.kind, &camera.uid, &camera.name, None),
                         ));
                     }
                 }
@@ -172,28 +181,18 @@ impl Workspace {
                     .selectable_label(mode.is_none(), t("format-device"))
                     .clicked()
                 {
-                    kind = Some((
-                        name.to_owned(),
-                        SourceKind::Camera {
-                            device_uid: uid.to_owned(),
-                            name: name.to_owned(),
-                            format: None,
-                        },
-                    ));
+                    kind = Some((name.to_owned(), camera_with(&source.kind, uid, name, None)));
                 }
                 for m in modes {
                     if ui.selectable_label(mode == Some(*m), m.label()).clicked() {
+                        let format = CaptureFormat {
+                            width: m.width,
+                            height: m.height,
+                            fps: m.fps,
+                        };
                         kind = Some((
                             name.to_owned(),
-                            SourceKind::Camera {
-                                device_uid: uid.to_owned(),
-                                name: name.to_owned(),
-                                format: Some(CaptureFormat {
-                                    width: m.width,
-                                    height: m.height,
-                                    fps: m.fps,
-                                }),
-                            },
+                            camera_with(&source.kind, uid, name, Some(format)),
                         ));
                     }
                 }
@@ -237,11 +236,7 @@ impl Workspace {
                     if ui.selectable_label(selected, &display.name).clicked() {
                         kind = Some((
                             display.name.clone(),
-                            SourceKind::ScreenCapture {
-                                display_uuid: display.uuid.clone(),
-                                window: None,
-                                cursor,
-                            },
+                            capture_with(&source.kind, &display.uuid, None, cursor),
                         ));
                     }
                 }
@@ -255,16 +250,13 @@ impl Workspace {
                                 window.is_some_and(|c| c.app == w.app && c.title == w.title);
                             let label = format!("{} — {}", w.app_name, w.title);
                             if ui.selectable_label(selected, label).clicked() {
+                                let window = CaptureWindow {
+                                    app: w.app.clone(),
+                                    title: w.title.clone(),
+                                };
                                 kind = Some((
                                     w.app_name.clone(),
-                                    SourceKind::ScreenCapture {
-                                        display_uuid: String::new(),
-                                        window: Some(CaptureWindow {
-                                            app: w.app.clone(),
-                                            title: w.title.clone(),
-                                        }),
-                                        cursor,
-                                    },
+                                    capture_with(&source.kind, "", Some(window), cursor),
                                 ));
                             }
                         }
@@ -278,11 +270,7 @@ impl Workspace {
         if ui.checkbox(&mut show, t("capture-cursor")).changed() {
             kind = Some((
                 old_name.clone(),
-                SourceKind::ScreenCapture {
-                    display_uuid: uuid.to_owned(),
-                    window: window.cloned(),
-                    cursor: show,
-                },
+                capture_with(&source.kind, uuid, window.cloned(), show),
             ));
         }
         if let Some((new_name, kind)) = kind {
@@ -308,7 +296,10 @@ impl Workspace {
                 }
             });
         if let Some(new) = chosen {
-            let kind = SourceKind::NdiIn { name: new.clone() };
+            let mut kind = source.kind.clone();
+            if let SourceKind::NdiIn { name, .. } = &mut kind {
+                name.clone_from(&new);
+            }
             self.update_input(source, name, new, kind);
         }
     }
@@ -323,6 +314,51 @@ impl Workspace {
             kind: Some(kind),
         });
     }
+}
+
+/// `kind` (a camera) pointed at another device or format; its sound
+/// settings stay.
+fn camera_with(
+    kind: &SourceKind,
+    uid: &str,
+    name: &str,
+    format: Option<CaptureFormat>,
+) -> SourceKind {
+    let mut kind = kind.clone();
+    if let SourceKind::Camera {
+        device_uid,
+        name: n,
+        format: f,
+        ..
+    } = &mut kind
+    {
+        *device_uid = uid.to_owned();
+        *n = name.to_owned();
+        *f = format;
+    }
+    kind
+}
+
+/// `kind` (a screen capture) pointed at another display or window.
+fn capture_with(
+    kind: &SourceKind,
+    uuid: &str,
+    window: Option<CaptureWindow>,
+    cursor: bool,
+) -> SourceKind {
+    let mut kind = kind.clone();
+    if let SourceKind::ScreenCapture {
+        display_uuid,
+        window: w,
+        cursor: c,
+        ..
+    } = &mut kind
+    {
+        *display_uuid = uuid.to_owned();
+        *w = window;
+        *c = cursor;
+    }
+    kind
 }
 
 /// How an input is doing: its picture size when live, else what is wrong
@@ -344,6 +380,7 @@ fn input_status(ui: &mut egui::Ui, status: &InputStatus) {
             let text = match permission {
                 Permission::Camera => t("input-camera-access"),
                 Permission::ScreenRecording => t("input-screen-access"),
+                Permission::Microphone => t("input-microphone-access"),
             };
             warn(ui, text);
             if ui.small_button(t("open-system-settings")).clicked() {

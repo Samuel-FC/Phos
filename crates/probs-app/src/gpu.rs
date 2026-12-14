@@ -1203,7 +1203,8 @@ mod tests {
             .execute(
                 serde_json::from_value(serde_json::json!({"type":"source.create",
                     "name":"Studio camera","kind":{"type":"camera","device_uid":"cam-1",
-                    "name":"Studio camera","format":{"width":1920,"height":1080,"fps":50.0}}}))
+                    "name":"Studio camera","format":{"width":1920,"height":1080,"fps":50.0},
+                    "sound":true}}))
                 .unwrap(),
                 probs_core::Origin::Ui,
             )
@@ -1223,6 +1224,10 @@ mod tests {
                 }],
                 windows: None,
                 ndi_sources: None,
+                sound_inputs: vec![probs_platform_macos::audio::AudioDevice {
+                    uid: "studio-audio".into(),
+                    name: "Studio camera".into(),
+                }],
             });
             w.input_status.insert(
                 camera,
@@ -1234,6 +1239,28 @@ mod tests {
             w.select_source_for_test(camera);
         }
         show(&mut workspace, &mut new_updates(), "camera-inspector");
+
+        // Sound (M7-08): the Audio tab with a strip per screen, one of them
+        // with a sound output and a level on its meters.
+        let snap = h.snapshot();
+        let side = snap.project.screens[1].id;
+        h.execute(
+            serde_json::from_value(
+                serde_json::json!({"type":"output.add","screen":"Side screen",
+                "target":{"type":"audio_device","uid":"hall","name":"Hall speakers"}}),
+            )
+            .unwrap(),
+            probs_core::Origin::Ui,
+        )
+        .unwrap();
+        if let Some(w) = &mut workspace.workspace {
+            w.meters.feed(std::collections::HashMap::from([
+                (side, [0.5, 0.35]),
+                (snap.project.screens[0].id, [0.9, 0.95]),
+            ]));
+            w.show_tab_for_test(crate::workspace::Tab::Audio);
+        }
+        show(&mut workspace, &mut new_updates(), "audio");
 
         let mut settings = ui::UiState {
             settings_open: true,

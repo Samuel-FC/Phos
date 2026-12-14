@@ -10,6 +10,9 @@ use crate::video::VideoFrame;
 /// Where a capture's pictures go (called on the capture's own thread).
 pub type FrameSink = Arc<dyn Fn(VideoFrame) + Send + Sync>;
 
+/// Where a capture's sound goes: 48 kHz stereo, interleaved (M7-08).
+pub type SoundSink = Arc<dyn Fn(&[f32]) + Send + Sync>;
+
 /// Why an input could not be opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenError {
@@ -108,11 +111,14 @@ pub trait Screens: Send + Sync {
     /// The windows on screen now, with a title, other than ProBS's own.
     /// Needs the Screen Recording permission.
     fn windows(&self) -> Result<Vec<WindowInfo>, String>;
+    /// With `sound`, the display's sound (or the window's app's) goes
+    /// there too; ProBS's own sound is left out.
     fn open(
         &self,
         target: &ScreenTarget,
         cursor: bool,
         sink: FrameSink,
+        sound: Option<SoundSink>,
     ) -> Result<Box<dyn Capture>, OpenError>;
 }
 

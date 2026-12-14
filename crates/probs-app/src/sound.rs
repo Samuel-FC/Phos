@@ -1,8 +1,11 @@
-//! Sound (M2-13): one CoreAudio stream per engaged audio output, and one
-//! decoder per video or audio element on air, playing on the audio outputs
-//! of the screens where it is on air (ARCHITECTURE §9).
+//! Sound (M2-13, M7-08): one CoreAudio stream per engaged audio output, and
+//! one decoder per video or audio element on air, playing on the sound
+//! outputs and NDI outputs of the screens where it is on air (ARCHITECTURE
+//! §9). Live inputs with "Play its sound" on play the same way, from the
+//! voice their capture fills.
 //!
-//! A screen's gain and mute apply to its outputs. Preview is silent.
+//! A screen's gain and mute apply to all its buses, whose peaks feed the
+//! meters. Preview is silent.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -10,11 +13,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use probs_core::ids::{OutputId, ScreenId, SourceId};
-use probs_core::live::media_on_air_by_screen;
+use probs_core::live::sound_on_air_by_screen;
 use probs_core::model::SourceKind;
 use probs_core::outputs::OutputTarget;
 use probs_core::{EngineHandle, Snapshot};
-use probs_media::audio::{AudioEvent, AudioOpener, AudioPlayer, Bus};
+use probs_media::audio::{AudioEvent, AudioOpener, AudioPlayer, Bus, LiveVoice};
 use probs_platform_macos::audio::{self as mac, AudioDevice, AudioStream};
 use winit::event_loop::EventLoopProxy;
 
@@ -25,6 +28,10 @@ use crate::shell::UserEvent;
 const RESCAN: Duration = Duration::from_secs(2);
 /// An output that could not be opened is tried again after this long.
 const RETRY: Duration = Duration::from_secs(3);
+
+/// Each screen's sound buses (its sound outputs and NDI outputs), for the
+/// meters.
+pub(crate) type Levels = Arc<Mutex<HashMap<ScreenId, Vec<Arc<Bus>>>>>;
 
 struct Output {
     screen: ScreenId,
@@ -43,6 +50,7 @@ pub(crate) struct Sound {
     outputs: HashMap<OutputId, Output>,
     failed: HashMap<OutputId, Instant>,
     players: HashMap<SourceId, (PathBuf, AudioPlayer)>,
+    levels: Levels,
 }
 
 impl Sound {
@@ -50,6 +58,7 @@ impl Sound {
         engine: EngineHandle,
         statuses: PlayStatuses,
         devices: Arc<Mutex<Vec<AudioDevice>>>,
+        levels: Levels,
         repaint: EventLoopProxy<UserEvent>,
     ) -> Self {
         Self {
@@ -62,10 +71,18 @@ impl Sound {
             outputs: HashMap::new(),
             failed: HashMap::new(),
             players: HashMap::new(),
+            levels,
         }
     }
 
-    pub(crate) fn follow(&mut self, snap: &Snapshot) {
+    /// `ndi`: the NDI outputs' buses and screens; `voices`: the live inputs'
+    /// sound.
+    pub(crate) fn follow(
+        &mut self,
+        snap: &Snapshot,
+        ndi: &[(ScreenId, Arc<Bus>)],
+        voices: &HashMap<SourceId, Arc<LiveVoice>>,
+    ) {
         if self.scanned.is_none_or(|at| at.elapsed() >= RESCAN) {
             let devices = mac::output_devices();
             let mut known = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
@@ -79,7 +96,19 @@ impl Sound {
             self.scanned = Some(Instant::now());
         }
         self.follow_outputs(snap);
-        self.follow_players(snap);
+        let mut buses: HashMap<ScreenId, Vec<Arc<Bus>>> = HashMap::new();
+        for out in self.outputs.values() {
+            buses
+                .entry(out.screen)
+                .or_default()
+                .push(Arc::clone(&out.bus));
+        }
+        for (screen, bus) in ndi {
+            bus.set_gain(gain(snap, *screen));
+            buses.entry(*screen).or_default().push(Arc::clone(bus));
+        }
+        self.follow_players(snap, &buses, voices);
+        *self.levels.lock().unwrap_or_else(PoisonError::into_inner) = buses;
     }
 
     /// Opens the engaged audio outputs whose device is connected, closes the
@@ -136,38 +165,40 @@ impl Sound {
             }
         }
         for out in self.outputs.values() {
-            let gain = snap
-                .project
-                .screen(out.screen)
-                .map_or(0.0, |s| s.audio.linear());
-            out.bus.set_gain(gain);
+            out.bus.set_gain(gain(snap, out.screen));
         }
     }
 
-    /// Plays every video and audio element on air on the outputs of its
+    /// Plays every element on air whose sound plays on the buses of its
     /// screens; stops the others.
-    fn follow_players(&mut self, snap: &Snapshot) {
+    fn follow_players(
+        &mut self,
+        snap: &Snapshot,
+        by_screen: &HashMap<ScreenId, Vec<Arc<Bus>>>,
+        voices: &HashMap<SourceId, Arc<LiveVoice>>,
+    ) {
         let mut wanted: BTreeMap<SourceId, (PathBuf, Vec<Arc<Bus>>)> = BTreeMap::new();
-        for (screen, sources) in media_on_air_by_screen(&snap.project, &snap.live) {
-            let buses: Vec<Arc<Bus>> = self
-                .outputs
-                .values()
-                .filter(|o| o.screen == screen)
-                .map(|o| Arc::clone(&o.bus))
-                .collect();
-            if buses.is_empty() {
+        let mut live: HashMap<SourceId, Vec<Arc<Bus>>> = HashMap::new();
+        for (screen, sources) in sound_on_air_by_screen(&snap.project, &snap.live) {
+            let Some(buses) = by_screen.get(&screen) else {
                 continue;
-            }
+            };
             for source in sources {
-                let Some(path) = media_path(snap, source) else {
-                    continue;
-                };
-                wanted
-                    .entry(source)
-                    .or_insert_with(|| (path, Vec::new()))
-                    .1
-                    .extend(buses.iter().cloned());
+                if let Some(path) = media_path(snap, source) {
+                    wanted
+                        .entry(source)
+                        .or_insert_with(|| (path, Vec::new()))
+                        .1
+                        .extend(buses.iter().cloned());
+                } else if voices.contains_key(&source) {
+                    live.entry(source)
+                        .or_default()
+                        .extend(buses.iter().cloned());
+                }
             }
+        }
+        for (id, voice) in voices {
+            voice.set_buses(live.get(id).map_or(&[], Vec::as_slice));
         }
         self.players
             .retain(|id, (path, _)| wanted.get(id).is_some_and(|(p, _)| p == path));
@@ -217,6 +248,13 @@ impl Sound {
             sink,
         )
     }
+}
+
+/// A screen's fader and mute, as a linear gain.
+fn gain(snap: &Snapshot, screen: ScreenId) -> f32 {
+    snap.project
+        .screen(screen)
+        .map_or(0.0, |s| s.audio.linear())
 }
 
 /// The file whose sound plays: the theme on air's (FB-20).
