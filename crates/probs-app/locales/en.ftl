@@ -631,3 +631,20 @@ this-mac-sound = { $count } sound outputs
 this-mac-ndi = NDI Runtime installed
 scenes-skipped = SCENES SKIPPED ON THIS SCREEN
 scenes-skipped-hint = Click a scene to skip it here: a linked switch to it leaves this screen as it is
+
+## Multi-select (FB-18)
+picked-scenes = { $count } scenes
+picked-layers = { $count } layers
+picked-entries = { $count } entries
+picked-elements = { $count } elements
+duplicate-scenes = Duplicate
+delete-scenes = Delete { $count } Scenes
+show-layers = Show
+hide-layers = Hide
+remove-layers = Remove { $count } Layers
+playlist-remove-many = Remove { $count } from Playlist
+add-to-scene = Add to "{ $scene }"
+add-to-scene-none = Add to a Scene
+delete-elements = Delete { $count } Elements
+picked-no-shared = No settings they share
+picked-text-only = Style of the { $count } text elements

@@ -20,6 +20,7 @@ use probs_core::songs::{Song, SongInUse, SongLibrary};
 use probs_core::{Command, EngineHandle, Origin, Snapshot};
 use probs_lyrics::{Library, SongSummary, openlyrics, text};
 
+use super::multi::List;
 use super::{Workspace, to_color32};
 use crate::i18n::{t, tf};
 use crate::theme::palette;
@@ -220,22 +221,32 @@ impl Workspace {
                             .color(palette::TEXT_DIM),
                     );
                 }
+                let order: Vec<EntryId> = entries.iter().map(|e| e.id).collect();
                 for (index, entry) in entries.iter().enumerate() {
                     let missing = self.lyrics.missing.1.contains(&entry.id);
+                    let picked = self.picks.songs.many() && self.picks.songs.contains(entry.id);
                     let mut text = RichText::new(&entry.title);
                     if missing {
                         text = text.color(palette::WARN);
                     }
                     let response = ui
-                        .add(egui::Button::selectable(current == Some(entry.id), text).truncate())
+                        .add(
+                            egui::Button::selectable(current == Some(entry.id) || picked, text)
+                                .truncate(),
+                        )
                         .interact(Sense::drag())
                         .on_hover_text(if missing {
                             t("playlist-song-missing")
                         } else {
                             entry.title.as_str()
                         });
+                    // Shift and ⌘ pick entries (FB-18); a plain click selects.
                     if response.clicked() {
-                        self.run(Command::PlaylistSelect { entry: entry.id });
+                        let modifiers = ui.input(|i| i.modifiers);
+                        self.picks.only(List::Songs);
+                        if self.picks.songs.click(entry.id, &order, modifiers) {
+                            self.run(Command::PlaylistSelect { entry: entry.id });
+                        }
                     }
                     if response.double_clicked() && !missing {
                         self.edit_song(entry.song);
@@ -245,10 +256,18 @@ impl Workspace {
                         && let Some(dragged) = response.dnd_release_payload::<EntryDrag>()
                         && let Some(from) = entries.iter().position(|e| e.id == dragged.0)
                     {
-                        self.run(Command::PlaylistMove {
-                            entry: dragged.0,
-                            index: super::drop_index(from, index, below),
-                        });
+                        if self.picks.songs.many() && self.picks.songs.contains(dragged.0) {
+                            self.drop_entries(List::Songs, &order, entry.id, below);
+                        } else {
+                            self.run(Command::PlaylistMove {
+                                entry: dragged.0,
+                                index: super::drop_index(from, index, below),
+                            });
+                        }
+                    }
+                    if picked {
+                        response.context_menu(|ui| self.playlist_menu(ui, List::Songs, &order));
+                        continue;
                     }
                     response.context_menu(|ui| {
                         if ui

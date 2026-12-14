@@ -1272,6 +1272,30 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "live-video");
 
+        // Multi-select (FB-18): two scenes picked in the first column, and
+        // three text elements sharing one style editor.
+        let snap = h.snapshot();
+        let texts: Vec<probs_core::ids::SourceId> = snap
+            .project
+            .sources
+            .values()
+            .filter(|s| s.name.starts_with("Element "))
+            .take(3)
+            .map(|s| s.id)
+            .collect();
+        let scenes: Vec<probs_core::ids::SceneId> = snap
+            .project
+            .scenes
+            .iter()
+            .skip(1)
+            .take(2)
+            .map(|s| s.id)
+            .collect();
+        if let Some(w) = &mut workspace.workspace {
+            w.pick_for_test(snap.project.screens[0].id, scenes, texts);
+        }
+        show(&mut workspace, &mut new_updates(), "multi-select");
+
         // Sound (M7-08): the Audio tab with a strip per screen, one of them
         // with a sound output and a level on its meters.
         let snap = h.snapshot();
