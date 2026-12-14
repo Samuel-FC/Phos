@@ -2,7 +2,9 @@
 //! move, arrangement) changes the project, so it is undone and saved with
 //! it. A step (select, next, previous) selects the entry's song or passage
 //! the way `lyrics.select_song` and `bible.select` do, and remembers the
-//! entry, so Next Song goes on from it. Nothing changes on screen.
+//! entry, so Next Song goes on from it. Nothing changes on screen. A
+//! passage entry may have its own translation; Bible Settings' translation
+//! is for the others.
 
 use crate::apply::{CommandError, Reply};
 use crate::bible::{self, BibleLibrary, BibleLive};
@@ -48,6 +50,7 @@ pub fn apply_edit(
                 id: EntryId::new(),
                 reference: passage.spec.clone(),
                 title: passage.title(),
+                translation: None,
             };
             let id = entry.id;
             insert(&mut lists.passages, *index, entry);
@@ -86,6 +89,21 @@ pub fn apply_edit(
                 )));
             }
             found.arrangement.clone_from(arrangement);
+            Ok(Reply::default())
+        }
+        Command::PlaylistSetTranslation { entry, translation } => {
+            let found = lists
+                .passages
+                .iter_mut()
+                .find(|e| e.id == *entry)
+                .ok_or_else(|| not_found(*entry))?;
+            if let Some(abbrev) = translation {
+                // It must read this passage, so a typo is caught now.
+                bibles
+                    .passage(abbrev, &found.reference)
+                    .map_err(CommandError::invalid)?;
+            }
+            found.translation.clone_from(translation);
             Ok(Reply::default())
         }
         _ => Err(CommandError::invalid(format!(
@@ -187,18 +205,52 @@ pub fn apply_step(
         }
         PlaylistKind::Passages => {
             let entry = &lists.passages[at];
-            bible::apply_bible(
-                bibles,
-                bible,
-                &Command::BibleSelect {
-                    reference: entry.reference.clone(),
-                    translation: None,
-                },
-                now_ms,
-            )?;
+            match &entry.translation {
+                Some(own) => bible.select_own(bibles, &entry.reference, own)?,
+                None => {
+                    bible::apply_bible(
+                        bibles,
+                        bible,
+                        &Command::BibleSelect {
+                            reference: entry.reference.clone(),
+                            translation: None,
+                        },
+                        now_ms,
+                    )?;
+                }
+            }
             bible.entry = Some(entry.id);
             Ok((Reply::default(), Presenting::Bible))
         }
+    }
+}
+
+/// After an edit, undo or redo: the selected passage follows its entry's
+/// translation (its own, or Bible Settings' again), and so do its verses
+/// on screen. Nothing happens when they already match.
+pub fn resync(project: &Project, bibles: &dyn BibleLibrary, bible: &mut BibleLive, now_ms: u64) {
+    let Some(id) = bible.entry else {
+        return;
+    };
+    let Some(entry) = project.playlists.passages.iter().find(|e| e.id == id) else {
+        return;
+    };
+    let Some(selected) = &bible.selected else {
+        return;
+    };
+    let own = entry.translation.is_some();
+    let wanted = match &entry.translation {
+        Some(own) => own.clone(),
+        None => match bible::pick_translation(bibles, bible, None) {
+            Ok(t) => t,
+            Err(_) => return,
+        },
+    };
+    if selected.translation.abbrev == wanted && bible.own == own {
+        return;
+    }
+    if let Ok(passage) = bibles.passage(&wanted, &entry.reference) {
+        bible.replace_selected(passage, own, now_ms);
     }
 }
 
@@ -235,16 +287,21 @@ mod tests {
 
     impl BibleLibrary for OneBible {
         fn translations(&self) -> Result<Vec<Translation>, String> {
-            Ok(vec![Translation {
-                abbrev: "SV".into(),
-                name: "Statenvertaling".into(),
-                ..Translation::default()
-            }])
+            Ok(["SV", "KJV", "NBV"]
+                .map(|abbrev| Translation {
+                    abbrev: abbrev.into(),
+                    name: abbrev.into(),
+                    ..Translation::default()
+                })
+                .into())
         }
 
         fn passage(&self, translation: &str, reference: &str) -> Result<Passage, String> {
             if !matches!(reference, "Joh 3:16-17" | "JHN 3:16-17") {
                 return Err(format!("unknown {reference}"));
+            }
+            if !matches!(translation, "SV" | "KJV" | "NBV") {
+                return Err(format!("no translation {translation}"));
             }
             Ok(Passage {
                 translation: Translation {
@@ -474,5 +531,68 @@ mod tests {
         assert_eq!(s.bible.entry, Some(john));
         assert_eq!(s.bible.selected.as_ref().unwrap().verses.len(), 2);
         assert!(s.bible.shown.is_none(), "nothing went on air");
+    }
+
+    #[test]
+    fn a_passage_can_keep_its_own_translation() {
+        let bible = |s: &mut Service, json: &str| {
+            let command: Command = serde_json::from_str(json).unwrap();
+            bible::apply_bible(&OneBible, &mut s.bible, &command, 0).unwrap();
+        };
+        let reads = |s: &Service| {
+            (
+                s.bible
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .translation
+                    .abbrev
+                    .clone(),
+                s.bible
+                    .shown
+                    .as_ref()
+                    .map(|v| v.passage.translation.abbrev.clone()),
+            )
+        };
+        let mut s = Service::new(&[]);
+        let john = s.add(r#"{"type":"playlist.add_passage","reference":"Joh 3:16-17"}"#);
+        let other = s.add(r#"{"type":"playlist.add_passage","reference":"Joh 3:16-17"}"#);
+        let set = |translation: &str| {
+            format!(
+                r#"{{"type":"playlist.set_translation","entry":"{john}","translation":{translation}}}"#
+            )
+        };
+        let select = |entry: EntryId| format!(r#"{{"type":"playlist.select","entry":"{entry}"}}"#);
+        assert!(s.edit(&set(r#""XYZ""#)).is_err(), "no such translation");
+        s.edit(&set(r#""KJV""#)).unwrap();
+
+        // Read in its own translation; Bible Settings' stays SV.
+        bible(
+            &mut s,
+            r#"{"type":"bible.set_translation","translation":"SV"}"#,
+        );
+        s.step(&select(john)).unwrap();
+        assert_eq!(reads(&s), ("KJV".into(), None));
+        assert_eq!(s.bible.translation.as_deref(), Some("SV"));
+
+        // On air, then Bible Settings switches: it keeps KJV, the other
+        // passage follows.
+        bible(&mut s, r#"{"type":"bible.show_slide","position":0}"#);
+        bible(
+            &mut s,
+            r#"{"type":"bible.set_translation","translation":"NBV"}"#,
+        );
+        assert_eq!(reads(&s), ("KJV".into(), Some("KJV".into())));
+        s.step(&select(other)).unwrap();
+        assert_eq!(reads(&s), ("NBV".into(), Some("KJV".into())));
+        assert!(!s.bible.own);
+
+        // Dropping its own translation brings it, and its verses on air,
+        // back to Bible Settings'.
+        s.step(&select(john)).unwrap();
+        s.edit(&set("null")).unwrap();
+        resync(&s.project, &OneBible, &mut s.bible, 0);
+        assert_eq!(reads(&s), ("NBV".into(), Some("NBV".into())));
+        assert!(!s.bible.own);
     }
 }

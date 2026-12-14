@@ -336,6 +336,12 @@ impl State {
                 })?;
                 to.push(std::mem::replace(&mut self.project, previous));
                 self.live.retain_valid(&self.project);
+                playlist::resync(
+                    &self.project,
+                    self.bibles.as_ref(),
+                    &mut self.live.bible,
+                    clock::now_ms(),
+                );
                 self.last_merge = None;
                 self.mark_edited();
                 Ok(Reply::default())
@@ -366,6 +372,14 @@ impl State {
                 } else {
                     apply(&mut project, &mut live, command)?
                 };
+                if command.uses_playlist() {
+                    playlist::resync(
+                        &project,
+                        self.bibles.as_ref(),
+                        &mut live.bible,
+                        clock::now_ms(),
+                    );
+                }
                 let key = merge_key(command);
                 let now = Instant::now();
                 let merges = matches!(

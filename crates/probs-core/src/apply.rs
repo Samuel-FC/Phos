@@ -821,6 +821,37 @@ pub fn apply(
             }
             Reply::default()
         }
+        Command::SourceDuplicate { source, name } => {
+            let id = resolve_source(project, source)?;
+            let element = project
+                .sources
+                .get(&id)
+                .ok_or_else(|| CommandError::not_found("element", id))?;
+            if element.kind.is_builtin() {
+                return Err(CommandError::invalid(
+                    "a built-in element exists once and cannot be copied",
+                ));
+            }
+            let name = match name {
+                Some(name) => non_empty(name)?,
+                None => copy_name(&element.name, |n| {
+                    project
+                        .sources
+                        .values()
+                        .any(|s| s.name.eq_ignore_ascii_case(n))
+                }),
+            };
+            let copy = Source {
+                id: SourceId::new(),
+                name,
+                ..element.clone()
+            };
+            let new_id = copy.id;
+            // Right after the original in the Elements library.
+            let at = project.sources.get_index_of(&id).map_or(0, |i| i + 1);
+            project.sources.shift_insert(at, new_id, copy);
+            Reply::created(new_id)
+        }
 
         Command::ItemAdd {
             screen,
@@ -1041,6 +1072,7 @@ pub fn apply(
         | Command::PlaylistRemove { .. }
         | Command::PlaylistMove { .. }
         | Command::PlaylistSetArrangement { .. }
+        | Command::PlaylistSetTranslation { .. }
         | Command::PlaylistSelect { .. }
         | Command::PlaylistNext { .. }
         | Command::PlaylistPrevious { .. } => {
@@ -1519,6 +1551,41 @@ mod tests {
 
     /// Samuel's case (FB-14): Image2 is Image1 with its own image, on
     /// every screen, and the same background.
+    #[test]
+    fn an_element_can_be_duplicated_but_not_a_builtin() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"source.create","name":"Logo","kind":{"type":"image","path":"/media/logo.png"}}"#);
+        f.ok(r#"{"type":"source.create","name":"Other","kind":{"type":"color"}}"#);
+        f.ok(
+            r#"{"type":"source.set_prop","source":"Logo","key":"opacity","value":{"number":0.5}}"#,
+        );
+        let copy: SourceId = f
+            .ok(r#"{"type":"source.duplicate","source":"Logo"}"#)
+            .and_then(|id| id.parse().ok())
+            .expect("created");
+        let names: Vec<&str> = f
+            .project
+            .sources
+            .values()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["Logo", "Logo copy", "Other"],
+            "right after the original"
+        );
+        let (logo, new) = (&f.project.sources[0], &f.project.sources[&copy]);
+        assert_ne!(logo.id, new.id);
+        assert_eq!((&new.kind, &new.props), (&logo.kind, &logo.props));
+        f.ok(r#"{"type":"source.duplicate","source":"Logo","name":"Logo 2"}"#);
+        assert!(f.project.sources.values().any(|s| s.name == "Logo 2"));
+        f.ok(r#"{"type":"source.create","name":"Clock","kind":{"type":"clock"}}"#);
+        assert!(
+            f.run(serde_json::from_str(r#"{"type":"source.duplicate","source":"Clock"}"#).unwrap())
+                .is_err()
+        );
+    }
+
     #[test]
     fn a_duplicate_can_copy_chosen_elements() {
         let mut f = Fixture::new();

@@ -166,6 +166,12 @@ impl Workspace {
         });
         let entries = &snap.project.playlists.passages;
         let current = snap.live.bible.entry;
+        let translations: Vec<(String, String)> = self
+            .bible
+            .translations
+            .iter()
+            .map(|t| (t.abbrev.clone(), t.name.clone()))
+            .collect();
         let list_height = (ui.available_height() - 30.0).max(40.0);
         egui::ScrollArea::vertical()
             .id_salt("passage-playlist")
@@ -180,11 +186,16 @@ impl Workspace {
                     );
                 }
                 for (index, entry) in entries.iter().enumerate() {
+                    // A passage with its own translation shows it.
+                    let mut button =
+                        egui::Button::selectable(current == Some(entry.id), &entry.title)
+                            .truncate();
+                    if let Some(own) = &entry.translation {
+                        button =
+                            button.right_text(RichText::new(own).small().color(palette::TEXT_DIM));
+                    }
                     let response = ui
-                        .add(
-                            egui::Button::selectable(current == Some(entry.id), &entry.title)
-                                .truncate(),
-                        )
+                        .add(button)
                         .interact(Sense::drag())
                         .on_hover_text(&entry.title);
                     if response.clicked() {
@@ -201,6 +212,34 @@ impl Workspace {
                         });
                     }
                     response.context_menu(|ui| {
+                        // Its own translation, or the one in Bible Settings.
+                        ui.menu_button(t("passage-translation"), |ui| {
+                            let mut chosen = entry.translation.clone();
+                            ui.radio_value(
+                                &mut chosen,
+                                None,
+                                tf(
+                                    "passage-translation-settings",
+                                    &[("translation", &translation)],
+                                ),
+                            );
+                            ui.separator();
+                            for (abbrev, name) in &translations {
+                                ui.radio_value(
+                                    &mut chosen,
+                                    Some(abbrev.clone()),
+                                    format!("{abbrev} · {name}"),
+                                );
+                            }
+                            if chosen != entry.translation {
+                                ui.close();
+                                self.run(Command::PlaylistSetTranslation {
+                                    entry: entry.id,
+                                    translation: chosen,
+                                });
+                            }
+                        });
+                        ui.separator();
                         if ui.button(t("playlist-remove")).clicked() {
                             ui.close();
                             self.run(Command::PlaylistRemove { entry: entry.id });
@@ -651,6 +690,18 @@ impl Workspace {
     /// confirmation.
     pub(super) fn bible_dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         self.list_translations(snap);
+        // Esc closes the Bible windows: Translations… first, as it opens
+        // from Bible Settings; a confirmation or import form handles its own.
+        let busy =
+            self.bible.delete.is_some() || matches!(self.bible.import, Some(Import::Form(_)));
+        if !busy && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.bible.manage {
+                self.bible.manage = false;
+            } else {
+                self.bible.adding = false;
+                self.bible.settings_open = false;
+            }
+        }
         self.add_passage_window(ctx, snap);
         self.bible_settings_window(ctx, snap);
         if self.bible.manage {

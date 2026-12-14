@@ -75,6 +75,9 @@ pub struct PassageEntry {
     pub reference: String,
     /// As it read when it was added ("Johannes 3:16-20").
     pub title: String,
+    /// Its own translation (abbreviation); none: the one in Bible Settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<String>,
 }
 
 /// Which playlist.

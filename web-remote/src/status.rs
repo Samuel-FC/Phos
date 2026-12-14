@@ -18,6 +18,8 @@ pub struct Status {
     pub messages: Vec<Message>,
     pub message: Option<String>,
     pub outputs_engaged: bool,
+    /// What next/previous step through: "lyrics" or "bible".
+    pub presenting: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -51,6 +53,8 @@ pub struct Section {
 pub struct Slide {
     pub label: String,
     pub text: String,
+    /// A song section's colour (`#rrggbb`), as in the Mac's slide grid.
+    pub color: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -66,6 +70,8 @@ pub struct Song {
 pub struct Entry {
     pub id: String,
     pub title: String,
+    /// A passage's own translation, when it has one.
+    pub translation: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -182,7 +188,7 @@ mod tests {
                     {"id": "c", "name": "Prayer", "section": "x"}
                 ],
                 "sections": [{"id": "x", "name": "Worship", "color": null, "collapsed": false}],
-                "lyrics": {"slides": [{"label": "V1", "text": "one"}], "position": 0, "on_air": true,
+                "lyrics": {"slides": [{"label": "V1", "text": "one", "color": "#3b82f6"}], "position": 0, "on_air": true,
                     "playlist": [{"id": "e1", "title": "Opening"}, {"id": "e2", "title": "Closing"}], "entry": "e2"}
             }"##,
         )
@@ -203,5 +209,7 @@ mod tests {
         assert_eq!(position(None, 4), "");
         assert_eq!(status.lyrics.playlist[1].title, "Closing");
         assert_eq!(status.lyrics.entry.as_deref(), Some("e2"));
+        assert_eq!(status.lyrics.slides[0].color.as_deref(), Some("#3b82f6"));
+        assert_eq!(status.presenting, "lyrics");
     }
 }

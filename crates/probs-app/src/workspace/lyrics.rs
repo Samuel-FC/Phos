@@ -43,8 +43,12 @@ pub(super) struct LyricsView {
     delete: Option<(SongId, String)>,
     /// The Song Library window is open (FB-13).
     library_open: bool,
-    /// Its search field takes the keyboard when it opens.
+    /// Its search field takes the keyboard when it opens, and after a song
+    /// is added, with its text selected so the next title replaces it.
     focus_search: bool,
+    select_search: bool,
+    /// The result the arrow keys point at; Enter adds it.
+    highlight: usize,
     /// Playlist entries whose song this Mac lacks, and what that was
     /// worked out for (library revision, entries).
     missing: (Option<MissingKey>, HashSet<EntryId>),
@@ -177,10 +181,18 @@ impl Workspace {
         if !stale {
             return;
         }
+        if view
+            .searched
+            .as_ref()
+            .is_none_or(|(q, _, _)| *q != view.query)
+        {
+            view.highlight = 0;
+        }
         match library.search(&view.query, RESULTS) {
             Ok(results) => view.results = results,
             Err(e) => self.notice = Some((e, Instant::now())),
         }
+        view.highlight = view.highlight.min(view.results.len().saturating_sub(1));
         view.searched = Some((view.query.clone(), snap.library_revision, Instant::now()));
     }
 
@@ -312,31 +324,72 @@ impl Workspace {
             .collapsible(false)
             .default_size([440.0, 520.0])
             .show(ctx, |ui| self.library_ui(ui, snap));
-        if !open {
+        // Esc closes it, unless the song editor or a confirmation is open
+        // on top.
+        let on_top = self.lyrics.editor.is_some() || self.lyrics.delete.is_some();
+        if !open || (!on_top && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.lyrics.library_open = false;
         }
     }
 
+    /// Adds a song to the playlist and readies the search for the next
+    /// title: focused, its text selected.
+    fn add_from_library(&mut self, song: SongId) {
+        self.run(Command::PlaylistAddSong {
+            song: Ref::from(song),
+            index: None,
+        });
+        self.lyrics.focus_search = true;
+        self.lyrics.select_search = true;
+    }
+
     fn library_ui(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut self.lyrics.query)
-                .hint_text(t("songs-search"))
-                .desired_width(f32::INFINITY),
-        );
+        let search_id = egui::Id::unique("song-library-search");
+        // The arrow keys move through the results while typing.
+        let mut moved = false;
+        if ui.memory(|m| m.has_focus(search_id)) {
+            let count = self.lyrics.results.len();
+            let (down, up) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                )
+            });
+            let view = &mut self.lyrics;
+            if down && view.highlight + 1 < count {
+                view.highlight += 1;
+                moved = true;
+            }
+            if up && view.highlight > 0 {
+                view.highlight -= 1;
+                moved = true;
+            }
+        }
+        let output = egui::TextEdit::singleline(&mut self.lyrics.query)
+            .id(search_id)
+            .hint_text(t("songs-search"))
+            .desired_width(f32::INFINITY)
+            .show(ui);
+        let search = output.response;
         if std::mem::take(&mut self.lyrics.focus_search) {
             search.request_focus();
         }
-        // Enter adds the best match to the playlist.
+        if std::mem::take(&mut self.lyrics.select_search) {
+            let mut state = output.state;
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::select_all_str(
+                    &self.lyrics.query,
+                )));
+            state.store(ui.ctx(), search_id);
+        }
+        // Enter adds the result the arrows point at (the best match).
         if search.lost_focus()
             && ui.input(|i| i.key_pressed(egui::Key::Enter))
-            && let Some(first) = self.lyrics.results.first()
+            && let Some(song) = self.lyrics.results.get(self.lyrics.highlight)
         {
-            let id = first.id;
-            self.run(Command::PlaylistAddSong {
-                song: Ref::from(id),
-                index: None,
-            });
-            search.request_focus();
+            let id = song.id;
+            self.add_from_library(id);
         }
         let selected = snap.live.lyrics.selected.as_ref().map(|s| s.song.id);
         let list_height = (ui.available_height() - 56.0).max(40.0);
@@ -354,17 +407,15 @@ impl Workspace {
                     ui.label(RichText::new(t(key)).small().color(palette::TEXT_DIM));
                 }
                 let results = self.lyrics.results.clone();
-                for song in &results {
-                    ui.horizontal(|ui| {
+                let highlight = self.lyrics.highlight;
+                for (index, song) in results.iter().enumerate() {
+                    let row = ui.horizontal(|ui| {
                         if ui
                             .small_button("+")
                             .on_hover_text(t("song-add-hint"))
                             .clicked()
                         {
-                            self.run(Command::PlaylistAddSong {
-                                song: Ref::from(song.id),
-                                index: None,
-                            });
+                            self.add_from_library(song.id);
                         }
                         let label = if song.authors.is_empty() {
                             RichText::new(&song.title)
@@ -385,10 +436,7 @@ impl Workspace {
                         response.context_menu(|ui| {
                             if ui.button(t("song-add-to-playlist")).clicked() {
                                 ui.close();
-                                self.run(Command::PlaylistAddSong {
-                                    song: Ref::from(song.id),
-                                    index: None,
-                                });
+                                self.add_from_library(song.id);
                             }
                             if ui.button(t("song-edit")).clicked() {
                                 ui.close();
@@ -405,6 +453,19 @@ impl Workspace {
                             }
                         });
                     });
+                    // The result Enter adds is outlined.
+                    if index == highlight {
+                        let rect = row.response.rect.expand(2.0);
+                        ui.painter().rect_stroke(
+                            rect,
+                            4.0,
+                            Stroke::new(1.0, palette::ACCENT),
+                            StrokeKind::Inside,
+                        );
+                        if moved {
+                            row.response.scroll_to_me(None);
+                        }
+                    }
                 }
             });
         ui.add_space(4.0);
@@ -498,15 +559,12 @@ impl Workspace {
                             Some((p, false)) if p == position => TileState::Cleared,
                             _ => TileState::Idle,
                         };
-                        let label = if section.slides.len() > 1 {
-                            format!("{} · {}", section.label, at.slide + 1)
-                        } else {
-                            section.label.clone()
-                        };
+                        // The section on the left, the slide number on the
+                        // right (Samuel, FB-13 follow-up).
                         let response = slide_tile(
                             ui,
                             position + 1,
-                            &label,
+                            &section.label,
                             to_color32(section.grid_color()),
                             song.slide(*at),
                             state,

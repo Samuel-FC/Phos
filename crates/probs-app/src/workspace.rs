@@ -316,6 +316,17 @@ impl Workspace {
         self.canvas_editor = Some(CanvasEditor::new(screen, scene));
     }
 
+    /// Closes the Duplicate… dialog, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn close_duplicate_for_test(&mut self) {
+        self.duplicate = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_source_for_test(&self) -> Option<SourceId> {
+        self.selected_source
+    }
+
     /// Selects an element and closes the canvas editor, for the UI snapshot
     /// test.
     #[cfg(test)]
@@ -2505,85 +2516,77 @@ impl Workspace {
                     }
                     let id = egui::Id::unique(("element", source.id));
                     let selected = self.selected_source == Some(source.id);
-                    let response = ui
-                        .dnd_drag_source(id, source.id, |ui| {
-                            egui::Frame::NONE
-                                .fill(if selected {
-                                    palette::ACCENT_BG
-                                } else {
-                                    palette::BG_RAISED
-                                })
-                                .stroke(Stroke::new(1.0, palette::BORDER))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(10, 6))
-                                .show(ui, |ui| {
-                                    // A fixed size: in a wrapping row a tile
-                                    // would get only what is left of the row
-                                    // and wrap its name one letter per line.
-                                    ui.set_width(ELEMENT_TILE_WIDTH);
-                                    ui.vertical(|ui| {
-                                        ui.add(egui::Label::new(&source.name).truncate());
-                                        let warning = match &source.kind {
-                                            SourceKind::Image { path } => self
-                                                .media_status
-                                                .get(path)
-                                                .filter(|s| **s != MediaStatus::Loading)
-                                                .and_then(status_warning),
-                                            SourceKind::Video { .. } | SourceKind::Audio { .. } => {
-                                                match self.video_status.get(&source.id) {
-                                                    Some(PlayStatus::Failed(why)) => {
-                                                        Some(tf("video-failed", &[("reason", why)]))
-                                                    }
-                                                    _ => None,
+                    let body = ui.scope(|ui| {
+                        egui::Frame::NONE
+                            .fill(if selected {
+                                palette::ACCENT_BG
+                            } else {
+                                palette::BG_RAISED
+                            })
+                            .stroke(Stroke::new(1.0, palette::BORDER))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                // A fixed size: in a wrapping row a tile
+                                // would get only what is left of the row
+                                // and wrap its name one letter per line.
+                                ui.set_width(ELEMENT_TILE_WIDTH);
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::Label::new(&source.name).truncate().selectable(false),
+                                    );
+                                    let warning = match &source.kind {
+                                        SourceKind::Image { path } => self
+                                            .media_status
+                                            .get(path)
+                                            .filter(|s| **s != MediaStatus::Loading)
+                                            .and_then(status_warning),
+                                        SourceKind::Video { .. } | SourceKind::Audio { .. } => {
+                                            match self.video_status.get(&source.id) {
+                                                Some(PlayStatus::Failed(why)) => {
+                                                    Some(tf("video-failed", &[("reason", why)]))
                                                 }
+                                                _ => None,
                                             }
-                                            SourceKind::Slideshow { folder, files, .. } => {
-                                                slideshow_warning(
+                                        }
+                                        SourceKind::Slideshow { folder, files, .. } => {
+                                            slideshow_warning(
+                                                folder.as_deref(),
+                                                probs_render::slide_files(
                                                     folder.as_deref(),
-                                                    probs_render::slide_files(
-                                                        folder.as_deref(),
-                                                        files,
-                                                        &self.slide_folders,
-                                                    ),
-                                                )
-                                            }
-                                            _ => None,
-                                        };
-                                        let detail = match warning {
-                                            Some(warning) => {
-                                                RichText::new(warning).small().color(palette::WARN)
-                                            }
-                                            None => RichText::new(source.kind.label())
-                                                .small()
-                                                .color(palette::TEXT_DIM),
-                                        };
-                                        ui.add(egui::Label::new(detail).truncate());
-                                    });
+                                                    files,
+                                                    &self.slide_folders,
+                                                ),
+                                            )
+                                        }
+                                        _ => None,
+                                    };
+                                    let detail = match warning {
+                                        Some(warning) => {
+                                            RichText::new(warning).small().color(palette::WARN)
+                                        }
+                                        None => RichText::new(source.kind.label())
+                                            .small()
+                                            .color(palette::TEXT_DIM),
+                                    };
+                                    ui.add(egui::Label::new(detail).truncate().selectable(false));
                                 });
-                        })
-                        .response
+                            });
+                    });
+                    // Click selects (the Inspector), drag adds it to a scene,
+                    // right-click opens its menu (FB-15).
+                    let response = ui
+                        .interact(body.response.rect, id, Sense::click_and_drag())
                         .on_hover_text(&source.name);
+                    response.dnd_set_drag_payload(source.id);
+                    if response.dragged() {
+                        drag_ghost(ui.ctx(), &source.name);
+                    }
                     if response.clicked() {
                         self.selected_source = Some(source.id);
                         self.selected_item = None;
                     }
-                    response.context_menu(|ui| {
-                        if ui.button(t("rename")).clicked() {
-                            self.rename = Some(Rename {
-                                target: RenameTarget::Source(source.id),
-                                text: source.name.clone(),
-                            });
-                        }
-                        if ui
-                            .button(t("delete-element"))
-                            .on_hover_text(t("delete-element-hint"))
-                            .clicked()
-                        {
-                            self.run(Command::SourceDelete {
-                                source: Ref::from(source.id),
-                            });
-                        }
-                    });
+                    response.context_menu(|ui| self.element_menu(ui, &snap.project, source));
                 }
             });
             if none_yet {
@@ -2594,6 +2597,72 @@ impl Workspace {
         });
         if empty.clicked() {
             self.close_inspector();
+        }
+    }
+
+    /// Right-click on an element in the Elements library: Rename…,
+    /// Duplicate, the scenes using it, Delete (FB-15).
+    fn element_menu(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
+        if ui.button(t("rename")).clicked() {
+            self.rename = Some(Rename {
+                target: RenameTarget::Source(source.id),
+                text: source.name.clone(),
+            });
+        }
+        if ui.button(t("duplicate-element")).clicked() {
+            ui.close();
+            if let Some(reply) = self.run(Command::SourceDuplicate {
+                source: Ref::from(source.id),
+                name: None,
+            }) {
+                self.selected_source = reply.created.and_then(|id| id.parse().ok());
+                self.selected_item = None;
+            }
+        }
+        // The scenes using it; clicking one shows its layers on the
+        // screens that show the element.
+        let used: Vec<(&SceneDef, Vec<ScreenId>)> = project
+            .scenes
+            .iter()
+            .filter_map(|scene| {
+                let screens: Vec<ScreenId> = project
+                    .screens
+                    .iter()
+                    .filter(|screen| {
+                        screen
+                            .instances
+                            .get(&scene.id)
+                            .is_some_and(|i| i.items.iter().any(|item| item.source == source.id))
+                    })
+                    .map(|screen| screen.id)
+                    .collect();
+                (!screens.is_empty()).then_some((scene, screens))
+            })
+            .collect();
+        ui.menu_button(t("element-used-in"), |ui| {
+            if used.is_empty() {
+                ui.label(RichText::new(t("element-used-nowhere")).color(palette::TEXT_DIM));
+            }
+            for (scene, screens) in &used {
+                if ui.button(&scene.name).clicked() {
+                    ui.close();
+                    for screen in screens {
+                        self.editing.insert(*screen, scene.id);
+                    }
+                    self.active_screen = screens.first().copied();
+                }
+            }
+        });
+        ui.separator();
+        if ui
+            .button(t("delete-element"))
+            .on_hover_text(t("delete-element-hint"))
+            .clicked()
+        {
+            ui.close();
+            self.run(Command::SourceDelete {
+                source: Ref::from(source.id),
+            });
         }
     }
 
@@ -3241,6 +3310,26 @@ impl ElementFilter {
             Self::Timer => matches!(kind, SourceKind::Timer { .. }),
         }
     }
+}
+
+/// The name of what is being dragged, following the pointer.
+fn drag_ghost(ctx: &egui::Context, name: &str) {
+    let Some(pointer) = ctx.pointer_interact_pos() else {
+        return;
+    };
+    egui::Area::new(egui::Id::unique("drag-ghost"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pointer + vec2(12.0, 8.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(palette::BG_RAISED)
+                .stroke(Stroke::new(1.0, palette::ACCENT))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| ui.label(name));
+        });
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
 /// While a `P` is dragged over `row`, draws where it would land and returns

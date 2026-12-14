@@ -392,6 +392,15 @@ pub enum Command {
     /// Deletes a source and every item that shows it.
     #[serde(rename = "source.delete")]
     SourceDelete { source: Ref },
+    /// Makes a separate copy of an element ("Logo copy"), with the same
+    /// file and settings, used by no scene yet. Built-in elements exist
+    /// once and cannot be copied.
+    #[serde(rename = "source.duplicate")]
+    SourceDuplicate {
+        source: Ref,
+        #[serde(default)]
+        name: Option<String>,
+    },
 
     // ── Items (layers) ─────────────────────────────────────────────────
     /// Adds a source to a scene on a screen, on top. Without `transform` it
@@ -544,6 +553,15 @@ pub enum Command {
         entry: EntryId,
         #[serde(default)]
         arrangement: Option<String>,
+    },
+    /// The translation a passage entry is read in, by abbreviation; none:
+    /// the one in Bible Settings, like every other passage. Changing the
+    /// translation in Bible Settings leaves an entry with its own.
+    #[serde(rename = "playlist.set_translation")]
+    PlaylistSetTranslation {
+        entry: EntryId,
+        #[serde(default)]
+        translation: Option<String>,
     },
     /// Selects an entry: its song or passage, whose slides appear. Nothing
     /// changes on screen until a slide is shown.
@@ -730,6 +748,7 @@ impl Command {
                 | Self::PlaylistRemove { .. }
                 | Self::PlaylistMove { .. }
                 | Self::PlaylistSetArrangement { .. }
+                | Self::PlaylistSetTranslation { .. }
                 | Self::PlaylistSelect { .. }
                 | Self::PlaylistNext { .. }
                 | Self::PlaylistPrevious { .. }

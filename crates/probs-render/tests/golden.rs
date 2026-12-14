@@ -873,6 +873,7 @@ fn bible_verse_and_reference_follow_the_passage_on_air() {
         passage,
         split: Split::Verse,
         position: 0,
+        own: false,
     });
     live.bible.on_air = true;
     live.bible.since_ms = 1000;

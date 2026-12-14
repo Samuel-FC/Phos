@@ -1,7 +1,7 @@
-//! The remote's page: scenes and Transition All, the lyrics with the song's
-//! slides to tap, the Bible passage, timers and stage messages. On an iPad
-//! two columns: scenes, timers and messages left, lyrics and Bible right. On
-//! a phone one, with lyrics and Bible before timers (`style.css`).
+//! The remote's page: scenes and Transition All, Lyrics and Bible as two
+//! tabs (each with its playlist and slides to tap), timers and stage
+//! messages. On an iPad two columns: scenes, timers and messages left, the
+//! tabs right. On a phone one, with the tabs before timers (`style.css`).
 
 use leptos::prelude::*;
 use serde_json::json;
@@ -29,8 +29,7 @@ pub fn App() -> impl IntoView {
                     <Messages/>
                 </div>
                 <div class="column">
-                    <Lyrics/>
-                    <Bible/>
+                    <Texts/>
                 </div>
             </div>
             <Show when=move || link.toast.get().is_some()>
@@ -142,25 +141,78 @@ fn SceneButton(scene: Scene) -> impl IntoView {
     }
 }
 
-/// A playlist (FB-13): Previous and Next Song (or Passage), and the
-/// entries to tap; the selected one is marked. Selecting shows nothing yet.
+/// Lyrics or Bible: the remote stays on the tab tapped; until one is, it
+/// shows what the Mac presents. A red dot marks a tab that is on air.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Lyrics,
+    Bible,
+}
+
 #[component]
-fn Playlist(
-    entries: Signal<Vec<Entry>>,
-    selected: Signal<Option<String>>,
-    list: &'static str,
-    what: &'static str,
-) -> impl IntoView {
+fn Texts() -> impl IntoView {
+    let link = link();
+    let chosen = RwSignal::new(None::<Pane>);
+    let presenting = Memo::new(move |_| {
+        link.status.with(|s| {
+            if s.presenting == "bible" {
+                Pane::Bible
+            } else {
+                Pane::Lyrics
+            }
+        })
+    });
+    let pane = move || chosen.get().unwrap_or_else(|| presenting.get());
+    // Anything of it on screen, also when another song or passage is
+    // selected.
+    let on_air = move |p: Pane| {
+        link.status.with(|s| match p {
+            Pane::Lyrics => s.lyrics.current.is_some(),
+            Pane::Bible => s.bible.current.is_some(),
+        })
+    };
+    let tab = move |p: Pane, label: &'static str, icon: &'static str| {
+        view! {
+            <button
+                role="tab"
+                class:active=move || pane() == p
+                aria-selected=move || (pane() == p).to_string()
+                on:click=move |_| chosen.set(Some(p))
+            >
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <path fill="currentColor" d=icon/>
+                </svg>
+                {label}
+                <Show when=move || on_air(p)>
+                    <span class="dot" title="On air"></span>
+                </Show>
+            </button>
+        }
+    };
+    view! {
+        <section class="texts">
+            <div class="tabs" role="tablist">
+                {tab(Pane::Lyrics, "Lyrics", MUSIC_NOTE)}
+                {tab(Pane::Bible, "Bible", BOOK)}
+            </div>
+            <Show when=move || pane() == Pane::Lyrics fallback=|| view! { <Bible/> }>
+                <Lyrics/>
+            </Show>
+        </section>
+    }
+}
+
+/// Two eighth notes.
+const MUSIC_NOTE: &str = "M9 18.5a3 3 0 1 1-2-2.83V5l11-2v11.5a3 3 0 1 1-2-2.83V7.2l-7 1.27v10.03z";
+/// A closed book with a cross.
+const BOOK: &str = "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm5 3v3H8v2h3v7h2v-7h3V8h-3V5h-2z";
+
+/// A playlist (FB-13): the entries to tap; the selected one is marked.
+/// Selecting shows nothing yet. A passage in its own translation shows it.
+#[component]
+fn Playlist(entries: Signal<Vec<Entry>>, selected: Signal<Option<String>>) -> impl IntoView {
     view! {
         <Show when=move || !entries.with(Vec::is_empty)>
-            <div class="row stepper playlist-stepper">
-                <button on:click=move |_| link::send(json!({"type": "playlist.previous", "list": list}))>
-                    {format!("◀ Prev {what}")}
-                </button>
-                <button class="next" on:click=move |_| link::send(json!({"type": "playlist.next", "list": list}))>
-                    {format!("Next {what} ▶")}
-                </button>
-            </div>
             <ol class="playlist">
                 {move || {
                     entries
@@ -175,7 +227,8 @@ fn Playlist(
                                         class:selected=move || selected.with(|s| s.as_deref() == Some(mine.as_str()))
                                         on:click=move |_| link::send(json!({"type": "playlist.select", "entry": id}))
                                     >
-                                        {entry.title}
+                                        <span>{entry.title}</span>
+                                        {entry.translation.map(|t| view! { <span class="abbrev">{t}</span> })}
                                     </button>
                                 </li>
                             }
@@ -224,8 +277,6 @@ fn Lyrics() -> impl IntoView {
             <Playlist
                 entries=Signal::derive(move || lyrics.with(|l| l.playlist.clone()))
                 selected=Signal::derive(move || lyrics.with(|l| l.entry.clone()))
-                list="songs"
-                what="Song"
             />
             <div class="now" class:on-air=move || lyrics.with(|l| l.on_air)>
                 {move || lyrics.with(|l| {
@@ -248,7 +299,8 @@ fn Lyrics() -> impl IntoView {
     }
 }
 
-/// The slides to tap; the one on screen is marked.
+/// The slides to tap; the one on screen is marked. A song's slides carry
+/// their section's colour and number, as on the Mac.
 #[component]
 fn Slides(
     slides: Signal<Vec<Slide>>,
@@ -264,13 +316,20 @@ fn Slides(
                         .into_iter()
                         .enumerate()
                         .map(|(i, slide)| {
+                            let colored = slide.color.is_some();
+                            let style = slide.color.map(|c| format!("--section: {c}"));
                             view! {
                                 <li>
                                     <button
                                         class:on-air=move || at.get() == Some(i)
+                                        class:colored=colored
+                                        style=style
                                         on:click=move |_| link::send(json!({"type": command, "position": i}))
                                     >
-                                        <span class="label">{slide.label}</span>
+                                        <span class="head">
+                                            <span class="label">{slide.label}</span>
+                                            <span class="number">{i + 1}</span>
+                                        </span>
                                         <span class="text">{slide.text}</span>
                                     </button>
                                 </li>
@@ -313,8 +372,6 @@ fn Bible() -> impl IntoView {
             <Playlist
                 entries=Signal::derive(move || bible.with(|b| b.playlist.clone()))
                 selected=Signal::derive(move || bible.with(|b| b.entry.clone()))
-                list="passages"
-                what="Passage"
             />
             <div class="now" class:on-air=move || bible.with(|b| b.on_air)>
                 {move || bible.with(|b| {
