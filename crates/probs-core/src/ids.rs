@@ -81,6 +81,10 @@ id_type!(
     SongId
 );
 id_type!(
+    /// An entry of a playlist (FB-13): a song or a Bible passage.
+    EntryId
+);
+id_type!(
     /// A physical output of a screen on this Mac (a display, later a
     /// DeckLink port or an NDI sender).
     OutputId

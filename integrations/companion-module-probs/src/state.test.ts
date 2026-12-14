@@ -2,7 +2,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { EMPTY_STATUS, definitionKey, rgb, sceneOn, slugs, target, textOn, variableDefinitions, variableValues, type Status } from './state.js'
+import { EMPTY_STATUS, definitionKey, playlistValues, rgb, sceneOn, slugs, target, textOn, variableDefinitions, variableValues, type Status } from './state.js'
 
 const status: Status = {
 	...EMPTY_STATUS,
@@ -75,4 +75,24 @@ test('colours and addresses', () => {
 	assert.deepEqual(target({ bonjour_host: null, host: ' kerk-mac.local ', port: 7070 }), { host: 'kerk-mac.local', port: 7070 })
 	assert.deepEqual(target({ bonjour_host: 'fe80::1:7070' }), { host: 'fe80::1', port: 7070 })
 	assert.equal(target({}), null)
+})
+
+test('playlist variables: the selected entry, the next one and the position', () => {
+	const songs = [
+		{ id: 'a', title: 'Opening' },
+		{ id: 'b', title: 'Offering' },
+		{ id: 'c', title: 'Closing' },
+	]
+	assert.deepEqual(playlistValues('song', songs, null), {
+		playlist_song: '',
+		playlist_song_next: 'Opening',
+		playlist_song_position: '',
+	})
+	assert.deepEqual(playlistValues('song', songs, 'b'), {
+		playlist_song: 'Offering',
+		playlist_song_next: 'Closing',
+		playlist_song_position: '2/3',
+	})
+	assert.equal(playlistValues('song', songs, 'c').playlist_song_next, 'Closing', 'stays at the end')
+	assert.equal(playlistValues('passage', undefined, null).playlist_passage_next, '', 'an older ProBS')
 })

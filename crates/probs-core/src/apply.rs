@@ -2,6 +2,7 @@
 //! synchronous, so every rule is unit-tested without the engine thread.
 //! Undo and redo are the engine's job ([`crate::engine`]).
 
+use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +28,7 @@ pub enum CommandError {
 }
 
 impl CommandError {
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid {
             message: message.into(),
         }
@@ -50,7 +51,7 @@ pub struct Reply {
 }
 
 impl Reply {
-    fn created(id: impl ToString) -> Self {
+    pub(crate) fn created(id: impl ToString) -> Self {
         Self {
             created: Some(id.to_string()),
         }
@@ -202,8 +203,52 @@ pub fn apply(
             }
             Reply::default()
         }
-        Command::SceneDuplicate { scene, name } => {
+        Command::SceneDuplicate {
+            scene,
+            name,
+            copies,
+        } => {
             let id = resolve_scene(project, scene)?;
+            // The elements to copy, and their copies (FB-14).
+            let mut copied: IndexMap<SourceId, Source> = IndexMap::new();
+            for r in copies {
+                let source = resolve_source(project, r)?;
+                let used = project.screens.iter().any(|screen| {
+                    screen
+                        .instances
+                        .get(&id)
+                        .is_some_and(|i| i.items.iter().any(|item| item.source == source))
+                });
+                let element = &project.sources[&source];
+                if !used {
+                    return Err(CommandError::invalid(format!(
+                        "{:?} is not in the scene",
+                        element.name
+                    )));
+                }
+                if element.kind.is_builtin() {
+                    return Err(CommandError::invalid(format!(
+                        "{:?} is built in and can only be shared",
+                        element.name
+                    )));
+                }
+                if copied.contains_key(&source) {
+                    continue;
+                }
+                let name = copy_name(&element.name, |n| {
+                    project
+                        .sources
+                        .values()
+                        .chain(copied.values())
+                        .any(|s: &Source| s.name.eq_ignore_ascii_case(n))
+                });
+                let copy = Source {
+                    id: SourceId::new(),
+                    name,
+                    ..element.clone()
+                };
+                copied.insert(source, copy);
+            }
             let index = project
                 .scenes
                 .iter()
@@ -234,6 +279,7 @@ pub fn apply(
                             .iter()
                             .map(|item| SceneItem {
                                 id: ItemId::new(),
+                                source: copied.get(&item.source).map_or(item.source, |c| c.id),
                                 ..item.clone()
                             })
                             .collect(),
@@ -242,6 +288,9 @@ pub fn apply(
                 screen.instances.insert(new_id, instance);
             }
             project.scenes.insert(index + 1, copy);
+            for element in copied.into_values() {
+                project.sources.insert(element.id, element);
+            }
             Reply::created(new_id)
         }
         Command::SceneDelete { scene } => {
@@ -986,9 +1035,17 @@ pub fn apply(
         | Command::BiblePrevious
         | Command::BibleClear
         | Command::BibleAddTranslation { .. }
-        | Command::BibleDeleteTranslation { .. } => {
+        | Command::BibleDeleteTranslation { .. }
+        | Command::PlaylistAddSong { .. }
+        | Command::PlaylistAddPassage { .. }
+        | Command::PlaylistRemove { .. }
+        | Command::PlaylistMove { .. }
+        | Command::PlaylistSetArrangement { .. }
+        | Command::PlaylistSelect { .. }
+        | Command::PlaylistNext { .. }
+        | Command::PlaylistPrevious { .. } => {
             return Err(CommandError::invalid(
-                "song, lyrics and Bible commands are applied by the engine",
+                "song, lyrics, Bible and playlist commands are applied by the engine",
             ));
         }
     };
@@ -1458,6 +1515,94 @@ mod tests {
 
         f.ok(r#"{"type":"scene.duplicate","scene":"Intro"}"#);
         assert_eq!(f.project.scenes[1].name, "Intro copy 2");
+    }
+
+    /// Samuel's case (FB-14): Image2 is Image1 with its own image, on
+    /// every screen, and the same background.
+    #[test]
+    fn a_duplicate_can_copy_chosen_elements() {
+        let mut f = Fixture::new();
+        for screen in ["LED", "Side", "Stage"] {
+            f.ok(&format!(r#"{{"type":"screen.create","name":"{screen}"}}"#));
+        }
+        f.ok(r#"{"type":"scene.create","name":"Image1"}"#);
+        f.ok(r#"{"type":"source.create","name":"Background","kind":{"type":"color"}}"#);
+        f.ok(r#"{"type":"source.create","name":"image1","kind":{"type":"image","path":"/media/1.png"}}"#);
+        f.ok(r#"{"type":"source.create","name":"Clock","kind":{"type":"clock"}}"#);
+        f.ok(r#"{"type":"item.add","screen":"LED","scene":"Image1","source":"Background"}"#);
+        for screen in ["LED", "Side", "Stage"] {
+            f.ok(&format!(
+                r#"{{"type":"item.add","screen":"{screen}","scene":"Image1","source":"image1"}}"#
+            ));
+        }
+        f.ok(r#"{"type":"item.add","screen":"Stage","scene":"Image1","source":"Clock"}"#);
+        let image1 = f
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "image1")
+            .unwrap()
+            .id;
+        let background = f
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Background")
+            .unwrap()
+            .id;
+
+        let copy: SceneId = f
+            .ok(r#"{"type":"scene.duplicate","scene":"Image1","name":"Image2","copies":["image1"]}"#)
+            .and_then(|id| id.parse().ok())
+            .expect("created");
+        let added: Vec<&Source> = f
+            .project
+            .sources
+            .values()
+            .filter(|s| s.name == "image1 copy")
+            .collect();
+        assert_eq!(added.len(), 1, "one new element for all screens");
+        let new_image = added[0].id;
+        assert_eq!(
+            added[0].kind, f.project.sources[&image1].kind,
+            "same file to start with"
+        );
+        let sources = |screen: usize| -> Vec<SourceId> {
+            f.project.screens[screen].instances[&copy]
+                .items
+                .iter()
+                .map(|i| i.source)
+                .collect()
+        };
+        assert_eq!(
+            sources(0),
+            [background, new_image],
+            "LED: shared background, new image"
+        );
+        assert_eq!(sources(1), [new_image]);
+        assert_eq!(sources(2)[0], new_image);
+        let original = |screen: usize| -> Vec<SourceId> {
+            let image1_scene = f.project.scenes[0].id;
+            f.project.screens[screen].instances[&image1_scene]
+                .items
+                .iter()
+                .map(|i| i.source)
+                .collect()
+        };
+        assert_eq!(original(1), [image1], "Image1 keeps its image");
+
+        for (copies, why) in [(r#"["Clock"]"#, "built in"), (r#"["Nope"]"#, "unknown")] {
+            let json =
+                format!(r#"{{"type":"scene.duplicate","scene":"Image1","copies":{copies}}}"#);
+            let command: Command = serde_json::from_str(&json).unwrap();
+            assert!(f.run(command).is_err(), "{why}");
+        }
+        f.ok(r#"{"type":"source.create","name":"Elsewhere","kind":{"type":"color"}}"#);
+        let command: Command = serde_json::from_str(
+            r#"{"type":"scene.duplicate","scene":"Image1","copies":["Elsewhere"]}"#,
+        )
+        .unwrap();
+        assert!(f.run(command).is_err(), "not in the scene");
     }
 
     /// The scene names, with "# <section>" for each header, as the scene

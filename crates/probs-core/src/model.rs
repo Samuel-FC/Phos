@@ -12,7 +12,9 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SectionId, SourceId, TimerId};
+use crate::ids::{
+    EntryId, ItemId, MessageId, SceneId, ScreenId, SectionId, SongId, SourceId, TimerId,
+};
 use crate::props::{PropValue, PropertyBag, Rgba, keys};
 
 /// The project file format version. Bump it with a migration in
@@ -37,6 +39,51 @@ pub struct Project {
     pub timers: IndexMap<TimerId, TimerDef>,
     pub messages: IndexMap<MessageId, StageMessage>,
     pub settings: ProjectSettings,
+    /// The service's songs and Bible passages, in order (FB-13).
+    #[serde(default)]
+    pub playlists: Playlists,
+}
+
+/// The project's two playlists (FB-13). Songs stay in the Mac's library;
+/// an entry names one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Playlists {
+    #[serde(default)]
+    pub songs: Vec<SongEntry>,
+    #[serde(default)]
+    pub passages: Vec<PassageEntry>,
+}
+
+/// A song in the song playlist.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SongEntry {
+    pub id: EntryId,
+    pub song: SongId,
+    /// The title when it was added: shown when the song is not in this
+    /// Mac's library, and used to find it there by title.
+    pub title: String,
+    /// The arrangement it is sung in; none: the song's own.
+    #[serde(default)]
+    pub arrangement: Option<String>,
+}
+
+/// A Bible passage in the Bible playlist, read in the translation in use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PassageEntry {
+    pub id: EntryId,
+    /// Language-neutral ("JHN 3:16-20"), so any translation reads it.
+    pub reference: String,
+    /// As it read when it was added ("Johannes 3:16-20").
+    pub title: String,
+}
+
+/// Which playlist.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistKind {
+    #[default]
+    Songs,
+    Passages,
 }
 
 impl Default for Project {
@@ -50,6 +97,7 @@ impl Default for Project {
             timers: IndexMap::new(),
             messages: IndexMap::new(),
             settings: ProjectSettings::default(),
+            playlists: Playlists::default(),
         }
     }
 }

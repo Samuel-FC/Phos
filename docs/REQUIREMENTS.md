@@ -37,7 +37,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | What happens when a scene is clicked? | **Linked + unlink.** Clicking a scene switches every *linked* screen at once (as the Stream Deck multi-OBS button did). Each screen has a link toggle to take it out of the group. |
 | Studio vs Single Canvas | **A global toggle plus per-screen override.** Each screen has its own Transition button, and there is a global **Transition All**. |
 | Clicking a lyric while a non-lyrics scene is live | **Only update the text.** The operator switches scenes by hand. |
-| Order of service / playlist | **No.** Scenes plus the song and Bible libraries are enough; the operator picks items directly. |
+| Order of service / playlist | **No.** Scenes plus the song and Bible libraries are enough; the operator picks items directly. *Replaced 2026-12-14 (FB-13): a song playlist and a Bible playlist per project, see Later decisions.* |
 
 ### Round 2: I/O
 | Question | Answer |
@@ -127,6 +127,11 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-14 | M6-03: thumbnails in the API docs? | The docs page shows an image response as the picture, with its type and size. |
 | 2026-12-14 | FB-08: drag a section anywhere? | A section header can be dropped **between any two scenes**: its scenes come along, and the scenes below the drop line up to the next header join it (as with a new header there). |
 | 2026-12-14 | M6-04: where is the Companion package? | Attached to every GitHub release (`companion-probs-<version>.tgz`); Settings → Remote Control gets a **Download** button for the running version. |
+| 2026-12-14 | FB-13: where do the playlists live? | **In the project:** each project has one song playlist and one Bible playlist, saved in the `.probs` file, changed through commands (undo, API). Songs stay in the Mac's library; an entry keeps the song's id and title, and a song missing on another Mac is matched by title or shown as missing. |
+| 2026-12-14 | FB-13: what do Next Song / Previous Song do? | **Select only:** the next or previous song in the playlist is selected and its slides appear; nothing changes on screen until a slide is picked (or Next slide is pressed). The same for Bible passages. |
+| 2026-12-14 | FB-13: adding and managing | **One Library window:** "+ Song" under the playlist opens the Song Library window (search, + per song to add it, New, Import, Edit, Export, Delete). Bible: "+ Passage" opens a window with the reference field and text search; a settings button holds the translation, how slides are built and translation management. Removing an entry from a playlist never deletes the song. |
+| 2026-12-14 | FB-14: duplicating a scene | A dialog lists the scene's elements, each **Shared** (the same element, as before) or **Copy** (a new element of its own, used by every layer of the copy that showed it). Everything starts as Shared; built-in elements (clock, stage message, lyrics, Bible) can only be shared. A timer element can be copied (the copy can then pick another timer). |
+| 2026-12-14 | FB-15: what does renaming from a layer rename? | **The element, everywhere** (Claude's default): right-click Rename in the Elements library or on a layer, or clicking the inspector's title, all rename the element, so every layer that shows it gets the new name. |
 
 ## 3. Derived functional rules
 

@@ -192,3 +192,14 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - The Bible library is per Mac, like the song library (ADR-018). Presenting is live state and goes through `bible.*` commands.
 - **Consequences:** The app is about 13 MB larger (the DMG compresses it). Regenerating a bundled file means raising its `version` so installed copies update. The HSV can be used as soon as the church has a file it may use (REQUIREMENTS §4); it is then imported per Mac.
 
+
+## ADR-020: Samuel's Mac runs the macOS jobs when it is online
+- **Date:** 2026-12-14 · **Status:** Accepted
+- **Context:** GitHub's macOS arm64 runners are often queued for a long time ("capacity constraints"); a PR or release could wait 15–45 minutes for a Mac, and one job was cancelled unstarted. Samuel's MacBook is on most of the time while he works on ProBS.
+- **Decision (Samuel's answers, 2026-12-14):**
+  - Samuel's Mac is a **self-hosted runner** (label `probs-mac`) for this repository, installed by `.github/runner/setup.sh` as a login service (LaunchAgent) in `~/actions-runner`: it takes jobs while he is logged in.
+  - **Routing is automatic:** a small Linux job (`pick-mac.yml`) asks GitHub whether the runner is online and sends the job there, else to `macos-26`. It needs the secret `RUNNER_STATUS_TOKEN` (fine-grained token, Administration read on this repository only); without it, or when the call fails, jobs go to GitHub. The repository variable `MAC_RUNNER` forces `github` or `mine`.
+  - **CI and releases** both use it (the release signs with the repository's secrets in a temporary keychain that is deleted after the job).
+  - **Safety for a public repository:** a fork's pull request is always routed to GitHub, the runner's job-start hook (`~/actions-runner/hooks/job-started.sh`, outside the checkout) refuses every job that is not a push or a same-repository pull request of `Samuel-FC/ProBS`, and workflow runs of outside contributors need approval (repository setting).
+  - **Samuel's home stays his:** on his Mac no cache is uploaded (no `rust-cache`, no npm cache), the signing keychain is never added to his keychain search list, and trunk is not installed over his own (the job checks for 0.22.2).
+- **Consequences:** Mac jobs take minutes instead of waiting for capacity, and `target/` stays between jobs, so builds are incremental. A job uses most CPU cores while it runs. If the Mac sleeps or logs out mid-job, the job fails and needs a re-run; the next jobs go to GitHub. Job logs (public) show the runner's name and paths in Samuel's home folder. The status token expires and must be renewed (the route then warns and falls back to GitHub).

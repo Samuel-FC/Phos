@@ -98,11 +98,23 @@ Later updates installed from inside ProBS don't need these steps.
 
 | File | Trigger | Jobs |
 |---|---|---|
-| `ci.yml` | push to any branch, PRs | **Linux**: fmt, clippy and tests for the platform-independent crates (core, lyrics, bible, api, updater, xtask), `cargo xtask notices --check` · **macOS** (`macos-26`): clippy and tests for the whole workspace (including the offscreen GPU render), `cargo xtask bundle --debug` smoke test |
+| `ci.yml` | push to any branch, PRs | **Linux**: fmt, clippy and tests for the platform-independent crates (core, lyrics, bible, api, updater, xtask), `cargo xtask notices --check` · **Route** (`pick-mac.yml`): picks the Mac · **macOS** (Samuel's Mac or `macos-26`): clippy and tests for the whole workspace (including the offscreen GPU render), `cargo xtask bundle --debug` smoke test |
+| `pick-mac.yml` | called by `ci.yml` and `release.yml` | **Pick a Mac**: Samuel's Mac if its runner is online, else `macos-26` (see below) |
 | `pr-guard.yml` | `pull_request` into `test` or `main` | **PR guard**: fail unless `test` ← `dev` or `main` ← `test` (same repository) |
-| `release.yml` | push to `test` or `main` | **Release (rc/stable)** on `macos-26`: version → import certificate → `cargo xtask dist` → notes → `gh release create` (pre-release or latest) · **Sync main into dev** (`main` only) |
+| `release.yml` | push to `test` or `main` | **Route**, then **Release (rc/stable)** on Samuel's Mac or `macos-26`: version → import certificate → `cargo xtask dist` → notes → `gh release create` (pre-release or latest) · **Sync main into dev** (`main` only) |
 
-Caching uses `Swatinem/rust-cache`. Lint workflow changes locally with `actionlint` (`brew install actionlint`).
+Caching uses `Swatinem/rust-cache` on GitHub's runners only. Lint workflow changes locally with `actionlint` (`brew install actionlint`).
+
+## Samuel's Mac as a runner (ADR-020)
+
+GitHub's Mac runners often queue, so the macOS jobs (CI and releases) run on Samuel's Mac when it is online.
+
+- **Install, update, remove:** `.github/runner/setup.sh` (install, or re-apply the hook and PATH after changing them) and `.github/runner/setup.sh --remove`. It needs `gh` signed in as the repository's admin. The runner lives in `~/actions-runner` (build output in `_work`, excluded from Time Machine) and runs as the LaunchAgent `actions.runner.Samuel-FC-ProBS.probs-mac` while Samuel is logged in. Logs: `~/Library/Logs/actions.runner.Samuel-FC-ProBS.probs-mac/` and `~/actions-runner/_diag/`.
+- **Pause it:** `cd ~/actions-runner && ./svc.sh stop` (`./svc.sh start` to resume); jobs then go to GitHub. Or set the repository variable `MAC_RUNNER` to `github`.
+- **Routing:** `pick-mac.yml` lists the repository's runners with `RUNNER_STATUS_TOKEN` and picks `[self-hosted, probs-mac]` when that runner is online (busy is fine: the job waits for it), else `macos-26`. `MAC_RUNNER=mine` always picks Samuel's Mac (jobs wait while it is off). Forks always get `macos-26`.
+- **Safety:** the hook `~/actions-runner/hooks/job-started.sh` (source: `.github/runner/job-started.sh`) refuses every job but pushes and same-repository pull requests of `Samuel-FC/ProBS`, before any step runs. Outside contributors' workflow runs need approval (Settings → Actions → General); never approve one that changes `.github/` without reading it.
+- **On Samuel's Mac** the jobs use his Rust toolchain (`~/.cargo`, `~/.rustup`) and Homebrew's `gh`, keep `target/` between jobs (`git clean -ffdx -e /target/`), upload no caches, check for trunk 0.22.2 instead of installing it, and sign in a temporary keychain that stays out of his search list and is deleted afterwards.
+- **The status token:** github.com → Settings → Developer settings → Fine-grained tokens → Generate: name "ProBS runner status", repository access only `Samuel-FC/ProBS`, Repository permissions → **Administration: Read-only**, longest expiry. Store it with `gh secret set RUNNER_STATUS_TOKEN --repo Samuel-FC/ProBS` (paste when asked). When it expires, the Route job warns and everything runs on GitHub until it is renewed.
 
 ## Secrets checklist
 
@@ -112,4 +124,5 @@ Caching uses `Swatinem/rust-cache`. Lint workflow changes locally with `actionli
 | `MACOS_SIGN_P12_PASSWORD` | p12 password |
 | `UPDATE_SIGNING_KEY` | minisign secret key (text, Ed25519, encrypted) |
 | `UPDATE_SIGNING_KEY_PASSWORD` | minisign key password |
+| `RUNNER_STATUS_TOKEN` | fine-grained token (Administration: read, this repository) so `pick-mac.yml` can see whether Samuel's Mac is online (ADR-020) |
 | *(later)* `MACOS_DEVELOPER_ID`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | notarization |

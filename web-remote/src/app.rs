@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use serde_json::json;
 
 use crate::link::{self, Link, LinkState};
-use crate::status::{Scene, SceneState, Slide, position};
+use crate::status::{Entry, Scene, SceneState, Slide, position};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -142,6 +142,51 @@ fn SceneButton(scene: Scene) -> impl IntoView {
     }
 }
 
+/// A playlist (FB-13): Previous and Next Song (or Passage), and the
+/// entries to tap; the selected one is marked. Selecting shows nothing yet.
+#[component]
+fn Playlist(
+    entries: Signal<Vec<Entry>>,
+    selected: Signal<Option<String>>,
+    list: &'static str,
+    what: &'static str,
+) -> impl IntoView {
+    view! {
+        <Show when=move || !entries.with(Vec::is_empty)>
+            <div class="row stepper playlist-stepper">
+                <button on:click=move |_| link::send(json!({"type": "playlist.previous", "list": list}))>
+                    {format!("◀ Prev {what}")}
+                </button>
+                <button class="next" on:click=move |_| link::send(json!({"type": "playlist.next", "list": list}))>
+                    {format!("Next {what} ▶")}
+                </button>
+            </div>
+            <ol class="playlist">
+                {move || {
+                    entries
+                        .get()
+                        .into_iter()
+                        .map(|entry| {
+                            let id = entry.id.clone();
+                            let mine = entry.id.clone();
+                            view! {
+                                <li>
+                                    <button
+                                        class:selected=move || selected.with(|s| s.as_deref() == Some(mine.as_str()))
+                                        on:click=move |_| link::send(json!({"type": "playlist.select", "entry": id}))
+                                    >
+                                        {entry.title}
+                                    </button>
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </ol>
+        </Show>
+    }
+}
+
 /// Previous, Next and Clear for lyrics or the Bible.
 #[component]
 fn Stepper(prefix: &'static str) -> impl IntoView {
@@ -176,12 +221,18 @@ fn Lyrics() -> impl IntoView {
     view! {
         <section class="lyrics">
             <h2>{heading}</h2>
+            <Playlist
+                entries=Signal::derive(move || lyrics.with(|l| l.playlist.clone()))
+                selected=Signal::derive(move || lyrics.with(|l| l.entry.clone()))
+                list="songs"
+                what="Song"
+            />
             <div class="now" class:on-air=move || lyrics.with(|l| l.on_air)>
                 {move || lyrics.with(|l| {
                     if l.on_air {
                         l.current.clone().unwrap_or_default()
                     } else if l.song.is_some() {
-                        "(cleared)".to_owned()
+                        "(not on screen)".to_owned()
                     } else {
                         "No song selected.".to_owned()
                     }
@@ -259,6 +310,12 @@ fn Bible() -> impl IntoView {
     view! {
         <section class="bible">
             <h2>{heading}</h2>
+            <Playlist
+                entries=Signal::derive(move || bible.with(|b| b.playlist.clone()))
+                selected=Signal::derive(move || bible.with(|b| b.entry.clone()))
+                list="passages"
+                what="Passage"
+            />
             <div class="now" class:on-air=move || bible.with(|b| b.on_air)>
                 {move || bible.with(|b| {
                     if b.on_air {
@@ -266,13 +323,18 @@ fn Bible() -> impl IntoView {
                         let text = b.current.clone().unwrap_or_default();
                         if reference.is_empty() { text } else { format!("{reference}\n{text}") }
                     } else if b.passage.is_some() {
-                        "(cleared)".to_owned()
+                        "(not on screen)".to_owned()
                     } else {
                         "No passage selected.".to_owned()
                     }
                 })}
             </div>
             <Stepper prefix="bible"/>
+            <Slides
+                slides=Signal::derive(move || bible.with(|b| b.slides.clone()))
+                at=Signal::derive(move || bible.with(|b| if b.on_air { b.position } else { None }))
+                command="bible.show_slide"
+            />
         </section>
     }
 }

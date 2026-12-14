@@ -60,9 +60,20 @@ pub struct Song {
     pub title: String,
 }
 
+/// A playlist entry: a song or a passage.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub id: String,
+    pub title: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Lyrics {
+    /// The project's song playlist (FB-13) and the entry selected.
+    pub playlist: Vec<Entry>,
+    pub entry: Option<String>,
     pub song: Option<Song>,
     pub slides: Vec<Slide>,
     pub position: Option<usize>,
@@ -73,6 +84,9 @@ pub struct Lyrics {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Bible {
+    /// The project's Bible playlist (FB-13) and the entry selected.
+    pub playlist: Vec<Entry>,
+    pub entry: Option<String>,
     pub passage: Option<String>,
     pub translation: Option<String>,
     pub slides: Vec<Slide>,
@@ -168,7 +182,8 @@ mod tests {
                     {"id": "c", "name": "Prayer", "section": "x"}
                 ],
                 "sections": [{"id": "x", "name": "Worship", "color": null, "collapsed": false}],
-                "lyrics": {"slides": [{"label": "V1", "text": "one"}], "position": 0, "on_air": true}
+                "lyrics": {"slides": [{"label": "V1", "text": "one"}], "position": 0, "on_air": true,
+                    "playlist": [{"id": "e1", "title": "Opening"}, {"id": "e2", "title": "Closing"}], "entry": "e2"}
             }"##,
         )
         .unwrap_or_default();
@@ -186,5 +201,7 @@ mod tests {
             "1 / 1"
         );
         assert_eq!(position(None, 4), "");
+        assert_eq!(status.lyrics.playlist[1].title, "Closing");
+        assert_eq!(status.lyrics.entry.as_deref(), Some("e2"));
     }
 }

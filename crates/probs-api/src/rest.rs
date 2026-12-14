@@ -12,6 +12,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use probs_core::ids::ScreenId;
 use probs_core::live::Panic;
+use probs_core::model::PlaylistKind;
 use probs_core::status::{self, Status};
 use probs_core::{Command, Ref, clock};
 use serde::Deserialize;
@@ -190,6 +191,28 @@ pub(crate) async fn lyrics_action(
         "previous" | "prev" => Command::LyricsPrevious,
         "clear" => Command::LyricsClear,
         _ => return not_found(&format!("no lyrics action \"{action}\"")),
+    };
+    run(&state, command).await
+}
+
+/// `POST /api/v1/playlist/{songs|passages}/{next|previous}` (FB-13).
+pub(crate) async fn playlist_step(
+    State(state): State<AppState>,
+    Path((list, action)): Path<(String, String)>,
+) -> Response {
+    let list = match list.as_str() {
+        "songs" => PlaylistKind::Songs,
+        "passages" => PlaylistKind::Passages,
+        _ => {
+            return not_found(&format!(
+                "no playlist \"{list}\"; there are songs and passages"
+            ));
+        }
+    };
+    let command = match action.as_str() {
+        "next" => Command::PlaylistNext { list },
+        "previous" | "prev" => Command::PlaylistPrevious { list },
+        _ => return not_found(&format!("no playlist action \"{action}\"")),
     };
     run(&state, command).await
 }

@@ -22,6 +22,7 @@ use crate::live::LiveState;
 use crate::model::Project;
 use crate::outputs::{Outputs, apply_output};
 use crate::persist::{self, Recovery};
+use crate::playlist;
 use crate::songs::{self, MemoryLibrary, SongLibrary};
 use crate::timers;
 
@@ -282,6 +283,21 @@ impl State {
     }
 
     fn handle(&mut self, command: &Command) -> Result<Reply, CommandError> {
+        // Playlist steps select from the project's playlists (FB-13); the
+        // edits go through the Document branch below.
+        if command.uses_playlist() && command.effect() == Effect::Live {
+            let (reply, presenting) = playlist::apply_step(
+                &self.project,
+                self.library.as_ref(),
+                self.bibles.as_ref(),
+                &mut self.live.lyrics,
+                &mut self.live.bible,
+                command,
+                clock::now_ms(),
+            )?;
+            self.live.presenting = presenting;
+            return Ok(reply);
+        }
         if command.uses_songs() || command.uses_bible() {
             let reply = if command.uses_songs() {
                 songs::apply_songs(
@@ -339,7 +355,17 @@ impl State {
             Effect::Document => {
                 let mut project = self.project.clone();
                 let mut live = self.live.clone();
-                let reply = apply(&mut project, &mut live, command)?;
+                let reply = if command.uses_playlist() {
+                    playlist::apply_edit(
+                        &mut project,
+                        self.library.as_ref(),
+                        self.bibles.as_ref(),
+                        &live.bible,
+                        command,
+                    )?
+                } else {
+                    apply(&mut project, &mut live, command)?
+                };
                 let key = merge_key(command);
                 let now = Instant::now();
                 let merges = matches!(
@@ -607,6 +633,38 @@ mod tests {
             Ok(Event::Failed { .. })
         ));
         assert_eq!(h.snapshot().revision, 1, "a failure changes nothing");
+    }
+
+    /// FB-13: playlist edits are document edits (undo), steps are live.
+    #[test]
+    fn playlist_edits_undo_and_steps_select() {
+        let engine = engine();
+        let h = engine.handle();
+        h.execute(
+            cmd(r#"{"type":"song.create","song":{"title":"Opening","sections":[{"label":"Verse","slides":["a"]}]}}"#),
+            Origin::Ui,
+        )
+        .unwrap();
+        h.execute(
+            cmd(r#"{"type":"playlist.add_song","song":"Opening"}"#),
+            Origin::Api,
+        )
+        .unwrap();
+        let snap = h.snapshot();
+        assert_eq!(snap.project.playlists.songs[0].title, "Opening");
+        assert!(snap.edited && snap.can_undo);
+
+        h.execute(cmd(r#"{"type":"playlist.next"}"#), Origin::Api)
+            .unwrap();
+        let snap = h.snapshot();
+        assert_eq!(
+            snap.live.lyrics.entry,
+            Some(snap.project.playlists.songs[0].id)
+        );
+        assert_eq!(snap.live.presenting, crate::command::Presenting::Lyrics);
+
+        h.execute(cmd(r#"{"type":"undo"}"#), Origin::Ui).unwrap();
+        assert!(h.snapshot().project.playlists.songs.is_empty());
     }
 
     #[test]

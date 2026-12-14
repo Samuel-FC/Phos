@@ -10,10 +10,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::bible::{BibleText, Split};
-use crate::ids::{ItemId, OutputId};
+use crate::ids::{EntryId, ItemId, OutputId};
 use crate::live::Panic;
 use crate::model::{
-    BlendMode, FrameRate, Mode, ModeOverride, SourceKind, TimerKind, Transform, TransitionSpec,
+    BlendMode, FrameRate, Mode, ModeOverride, PlaylistKind, SourceKind, TimerKind, Transform,
+    TransitionSpec,
 };
 use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
@@ -114,12 +115,19 @@ pub enum Command {
     /// Copies a scene to "<name> copy" right below it. On every screen the
     /// copy gets that screen's layers (same elements, new placements) and
     /// whether the screen excludes the scene; the hotkey is not copied.
+    /// The copy's layers share their elements with the original, except the
+    /// elements in `copies` (FB-14): each of those gets one new element
+    /// ("<name> copy") that all the copy's layers showing it use, on every
+    /// screen. Built-in elements can only be shared.
     #[serde(rename = "scene.duplicate")]
     SceneDuplicate {
         scene: Ref,
         /// The copy's name; defaults to "<name> copy".
         #[serde(default)]
         name: Option<String>,
+        /// Elements of the scene that the copy gets new copies of.
+        #[serde(default)]
+        copies: Vec<Ref>,
     },
     #[serde(rename = "scene.delete")]
     SceneDelete { scene: Ref },
@@ -506,6 +514,55 @@ pub enum Command {
     #[serde(rename = "lyrics.clear")]
     LyricsClear,
 
+    // ── Playlists (FB-13) ──────────────────────────────────────────────
+    /// Adds a song of this Mac's library (id or title) to the project's
+    /// song playlist, at `index` or at the end. Replies with the entry's id.
+    #[serde(rename = "playlist.add_song")]
+    PlaylistAddSong {
+        song: Ref,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Adds a Bible passage ("Joh 3:16-20", "Psalm 23") to the Bible
+    /// playlist, at `index` or at the end. It is read in the translation in
+    /// use. Replies with the entry's id.
+    #[serde(rename = "playlist.add_passage")]
+    PlaylistAddPassage {
+        reference: String,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Takes an entry out of its playlist; the song stays in the library.
+    #[serde(rename = "playlist.remove")]
+    PlaylistRemove { entry: EntryId },
+    /// Moves an entry within its playlist (0 = first).
+    #[serde(rename = "playlist.move")]
+    PlaylistMove { entry: EntryId, index: usize },
+    /// The arrangement a song entry is sung in; none: the song's own.
+    #[serde(rename = "playlist.set_arrangement")]
+    PlaylistSetArrangement {
+        entry: EntryId,
+        #[serde(default)]
+        arrangement: Option<String>,
+    },
+    /// Selects an entry: its song or passage, whose slides appear. Nothing
+    /// changes on screen until a slide is shown.
+    #[serde(rename = "playlist.select")]
+    PlaylistSelect { entry: EntryId },
+    /// Selects the next song or passage of a playlist (Next Song), or its
+    /// first when none of it is selected. Nothing changes on screen.
+    #[serde(rename = "playlist.next")]
+    PlaylistNext {
+        #[serde(default)]
+        list: PlaylistKind,
+    },
+    /// Selects the previous song or passage of a playlist (Previous Song).
+    #[serde(rename = "playlist.previous")]
+    PlaylistPrevious {
+        #[serde(default)]
+        list: PlaylistKind,
+    },
+
     // ── Bible (M5) ─────────────────────────────────────────────────────
     /// Makes a passage ("Joh 3:16-18", "1 Kor 13") the one the Bible tab
     /// and `bible.next` work on. Without a translation: the one used last.
@@ -609,7 +666,10 @@ impl Command {
             | Self::BibleShowSlide { .. }
             | Self::BibleNext
             | Self::BiblePrevious
-            | Self::BibleClear => Effect::Live,
+            | Self::BibleClear
+            | Self::PlaylistSelect { .. }
+            | Self::PlaylistNext { .. }
+            | Self::PlaylistPrevious { .. } => Effect::Live,
             Self::SongCreate { .. }
             | Self::SongUpdate { .. }
             | Self::SongDelete { .. }
@@ -660,8 +720,26 @@ impl Command {
         )
     }
 
+    /// Whether the engine applies it with both libraries and the project
+    /// ([`crate::playlist`]).
+    pub fn uses_playlist(&self) -> bool {
+        matches!(
+            self,
+            Self::PlaylistAddSong { .. }
+                | Self::PlaylistAddPassage { .. }
+                | Self::PlaylistRemove { .. }
+                | Self::PlaylistMove { .. }
+                | Self::PlaylistSetArrangement { .. }
+                | Self::PlaylistSelect { .. }
+                | Self::PlaylistNext { .. }
+                | Self::PlaylistPrevious { .. }
+        )
+    }
+
     /// Which of lyrics or Bible this command puts in front: the arrow keys
     /// step through whatever was picked or shown last (Samuel, 2026-12-13).
+    /// A playlist step puts its own playlist in front (decided where it is
+    /// applied).
     pub fn presents(&self) -> Option<Presenting> {
         match self {
             Self::LyricsSelectSong { .. }

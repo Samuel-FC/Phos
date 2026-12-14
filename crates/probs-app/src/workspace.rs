@@ -137,6 +137,25 @@ impl WorkspacePrefs {
     }
 }
 
+/// The inspector's title while it is edited: renames the element (FB-15).
+struct TitleEdit {
+    source: SourceId,
+    /// The name before editing.
+    name: String,
+    text: String,
+    focused: bool,
+}
+
+/// The Duplicate dialog of a scene (FB-14): which elements the copy gets
+/// copies of instead of sharing them.
+struct DuplicateScene {
+    scene: SceneId,
+    /// The column it was opened from: it shows the copy afterwards.
+    screen: ScreenId,
+    name: String,
+    copies: Vec<SourceId>,
+}
+
 /// A rename in progress.
 struct Rename {
     target: RenameTarget,
@@ -175,6 +194,8 @@ pub(crate) struct Workspace {
     pub(crate) prefs: WorkspacePrefs,
     selected_item: Option<ItemId>,
     selected_source: Option<SourceId>,
+    /// The inspector's title being renamed (FB-15).
+    title_edit: Option<TitleEdit>,
     /// The inspector was asked for with nothing selected (toolbar, ⌥⌘I).
     inspector_open: bool,
     /// The scene whose layers each column shows.
@@ -188,6 +209,8 @@ pub(crate) struct Workspace {
     element_filter: ElementFilter,
     element_search: String,
     rename: Option<Rename>,
+    /// The Duplicate dialog of a scene (FB-14).
+    duplicate: Option<DuplicateScene>,
     screen_settings: Option<ScreenId>,
     /// A message for the status bar, e.g. a refused command.
     pub(crate) notice: Option<(String, Instant)>,
@@ -237,6 +260,7 @@ impl Workspace {
             prefs,
             selected_item: None,
             selected_source: None,
+            title_edit: None,
             inspector_open: false,
             editing: HashMap::new(),
             active_screen: None,
@@ -244,6 +268,7 @@ impl Workspace {
             element_filter: ElementFilter::All,
             element_search: String::new(),
             rename: None,
+            duplicate: None,
             screen_settings: None,
             notice: None,
             dialog: None,
@@ -304,6 +329,38 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn open_screen_settings_for_test(&mut self, screen: ScreenId) {
         self.screen_settings = Some(screen);
+    }
+
+    /// Opens the Duplicate dialog of the scene with the most elements, with
+    /// its first own element set to Copy, for the UI snapshot test (FB-14).
+    #[cfg(test)]
+    pub(crate) fn open_duplicate_for_test(&mut self, project: &Project) {
+        self.screen_settings = None;
+        let count = |scene: SceneId| {
+            project
+                .screens
+                .iter()
+                .filter_map(|s| s.instances.get(&scene))
+                .map(|i| i.items.len())
+                .sum::<usize>()
+        };
+        let Some(scene) = project.scenes.iter().max_by_key(|s| count(s.id)) else {
+            return;
+        };
+        let copy = project
+            .screens
+            .iter()
+            .filter_map(|s| s.instances.get(&scene.id))
+            .flat_map(|i| i.items.iter().rev())
+            .filter_map(|item| project.sources.get(&item.source))
+            .find(|source| !source.kind.is_builtin())
+            .map(|source| source.id);
+        self.duplicate = Some(DuplicateScene {
+            scene: scene.id,
+            screen: project.screens[0].id,
+            name: String::new(),
+            copies: copy.into_iter().collect(),
+        });
     }
 
     /// Clears the selection (hiding the inspector), for the UI snapshot test.
@@ -881,14 +938,14 @@ impl Workspace {
                     text: scene.name.clone(),
                 });
             }
-            if ui.button(t("duplicate-scene")).clicked()
-                && let Some(reply) = self.run(Command::SceneDuplicate {
-                    scene: Ref::from(scene.id),
-                    name: None,
-                })
-                && let Some(id) = reply.created.and_then(|id| id.parse().ok())
-            {
-                self.editing.insert(screen.id, id);
+            if ui.button(t("duplicate-scene")).clicked() {
+                self.duplicate = Some(DuplicateScene {
+                    scene: scene.id,
+                    screen: screen.id,
+                    name: String::new(),
+                    copies: Vec::new(),
+                });
+                ui.close();
             }
             ui.menu_button(t("colour"), |ui| {
                 if let Some(color) = colour_menu(ui, scene.color) {
@@ -1534,6 +1591,15 @@ impl Workspace {
                 self.active_screen = Some(screen.id);
             }
             response.context_menu(|ui| {
+                if let Some(source) = project.sources.get(&item.source)
+                    && ui.button(t("rename")).clicked()
+                {
+                    self.rename = Some(Rename {
+                        target: RenameTarget::Source(source.id),
+                        text: source.name.clone(),
+                    });
+                    ui.close();
+                }
                 if ui
                     .add(egui::Button::new(t("copy-layer")).shortcut_text("⌘C"))
                     .clicked()
@@ -1616,8 +1682,7 @@ impl Workspace {
             } else if let Some(source) =
                 self.selected_source.and_then(|id| project.sources.get(&id))
             {
-                ui.label(RichText::new(&source.name).strong())
-                    .on_hover_text(t("global-defaults-hint"));
+                self.element_title(ui, source, &source.name);
                 kind_label(ui, &source.kind, source.kind.label().to_owned());
                 ui.add_space(8.0);
                 self.media_file(ui, source);
@@ -1644,6 +1709,64 @@ impl Workspace {
         });
     }
 
+    /// The inspector's title: click it to rename the element (FB-15).
+    /// `shown` is the layer's name, which is the element's unless the
+    /// layer has its own.
+    fn element_title(&mut self, ui: &mut egui::Ui, source: &Source, shown: &str) {
+        // An edit of another element (the selection changed) is kept.
+        if self
+            .title_edit
+            .as_ref()
+            .is_some_and(|e| e.source != source.id)
+        {
+            self.finish_title_edit();
+        }
+        let Some(edit) = self.title_edit.as_mut() else {
+            let response = ui
+                .add(egui::Label::new(RichText::new(shown).strong()).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::Text)
+                .on_hover_text(t("rename-hint"));
+            if response.clicked() {
+                self.title_edit = Some(TitleEdit {
+                    source: source.id,
+                    name: source.name.clone(),
+                    text: source.name.clone(),
+                    focused: false,
+                });
+            }
+            return;
+        };
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut edit.text)
+                .font(egui::TextStyle::Body)
+                .desired_width(f32::INFINITY),
+        );
+        if !edit.focused {
+            response.request_focus();
+            edit.focused = true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.title_edit = None;
+        } else if response.lost_focus() {
+            self.finish_title_edit();
+        }
+    }
+
+    /// Renames the element to the edited title, if it changed.
+    fn finish_title_edit(&mut self) {
+        let Some(edit) = self.title_edit.take() else {
+            return;
+        };
+        let name = edit.text.trim();
+        if !name.is_empty() && name != edit.name {
+            self.run(Command::SourceUpdate {
+                source: Ref::from(edit.source),
+                name: Some(name.to_owned()),
+                kind: None,
+            });
+        }
+    }
+
     fn item_inspector(
         &mut self,
         ui: &mut egui::Ui,
@@ -1654,7 +1777,7 @@ impl Workspace {
         let Some(source) = project.sources.get(&item.source) else {
             return;
         };
-        ui.label(RichText::new(item_name(project, item)).strong());
+        self.element_title(ui, source, &item_name(project, item));
         kind_label(
             ui,
             &source.kind,
@@ -2487,9 +2610,137 @@ impl Workspace {
 
     // ── Dialogs ────────────────────────────────────────────────────────
 
+    /// Duplicate…: a new name, and Shared or Copy for each of the scene's
+    /// elements (FB-14).
+    fn duplicate_dialog(&mut self, ctx: &egui::Context, project: &Project, mut d: DuplicateScene) {
+        let Some(scene) = project.scene(d.scene) else {
+            return;
+        };
+        // The scene's elements, top layer first, with the screens showing them.
+        let mut elements: Vec<(&Source, Vec<&str>)> = Vec::new();
+        for screen in &project.screens {
+            let Some(instance) = screen.instances.get(&d.scene) else {
+                continue;
+            };
+            for item in instance.items.iter().rev() {
+                let Some(source) = project.sources.get(&item.source) else {
+                    continue;
+                };
+                match elements.iter_mut().find(|(s, _)| s.id == source.id) {
+                    Some((_, screens)) if !screens.contains(&screen.name.as_str()) => {
+                        screens.push(&screen.name);
+                    }
+                    Some(_) => {}
+                    None => elements.push((source, vec![screen.name.as_str()])),
+                }
+            }
+        }
+        let mut done = None;
+        let modal = egui::Modal::new(egui::Id::unique("duplicate-scene")).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.heading(tf("duplicate-scene-title", &[("scene", &scene.name)]));
+            ui.add_space(4.0);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut d.name)
+                    .hint_text(format!("{} {}", scene.name, t("copy-suffix")))
+                    .desired_width(f32::INFINITY),
+            );
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            if elements.is_empty() {
+                ui.label(RichText::new(t("duplicate-no-elements")).color(palette::TEXT_DIM));
+            }
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("duplicate-elements")
+                        .num_columns(3)
+                        .spacing([12.0, 6.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for (source, screens) in &elements {
+                                ui.vertical(|ui| {
+                                    ui.set_width(170.0);
+                                    ui.add(egui::Label::new(&source.name).truncate())
+                                        .on_hover_text(&source.name);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(source.kind.label())
+                                                .small()
+                                                .color(palette::TEXT_DIM),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                                ui.label(
+                                    RichText::new(screens.join(" · ")).color(palette::TEXT_DIM),
+                                );
+                                let copy = d.copies.contains(&source.id);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(!copy, t("duplicate-shared"))
+                                        .on_hover_text(t("duplicate-shared-hint"))
+                                        .clicked()
+                                    {
+                                        d.copies.retain(|id| *id != source.id);
+                                    }
+                                    let builtin = source.kind.is_builtin();
+                                    let button = ui
+                                        .add_enabled(
+                                            !builtin,
+                                            egui::Button::selectable(copy, t("duplicate-copy")),
+                                        )
+                                        .on_hover_text(t("duplicate-copy-hint"))
+                                        .on_disabled_hover_text(t("duplicate-builtin-hint"));
+                                    if button.clicked() && !copy {
+                                        d.copies.push(source.id);
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(t("cancel")).clicked() {
+                    done = Some(false);
+                }
+                if ui.button(t("duplicate-scene-run")).clicked() || enter {
+                    done = Some(true);
+                }
+            });
+        });
+        match done {
+            Some(true) => {
+                let name = d.name.trim();
+                // In the scene's order, so the copies line up in the library.
+                let copies = elements
+                    .iter()
+                    .filter(|(s, _)| d.copies.contains(&s.id))
+                    .map(|(s, _)| Ref::from(s.id))
+                    .collect();
+                if let Some(reply) = self.run(Command::SceneDuplicate {
+                    scene: Ref::from(d.scene),
+                    name: (!name.is_empty()).then(|| name.to_owned()),
+                    copies,
+                }) && let Some(id) = reply.created.and_then(|id| id.parse().ok())
+                {
+                    self.editing.insert(d.screen, id);
+                }
+            }
+            Some(false) => {}
+            None if !modal.should_close() => self.duplicate = Some(d),
+            None => {}
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
-        self.song_dialogs(ctx);
-        self.bible_dialogs(ctx);
+        self.song_dialogs(ctx, snap);
+        self.bible_dialogs(ctx, snap);
+        if let Some(duplicate) = self.duplicate.take() {
+            self.duplicate_dialog(ctx, &snap.project, duplicate);
+        }
         if let Some(mut rename) = self.rename.take() {
             let mut done = None;
             let modal = egui::Modal::new(egui::Id::unique("rename")).show(ctx, |ui| {

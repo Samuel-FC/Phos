@@ -82,6 +82,10 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 		button('lyrics_clear', 'Lyrics: clear', 'CLEAR\nLYRICS', 'lyrics_clear'),
 		button('lyrics_current', 'Lyrics: slide on screen (next on press)', v('lyrics_current'), 'lyrics_next', {}, DARK, '7'),
 	]
+	lyrics.push(
+		button('playlist_song_previous', 'Playlist: previous song', '◀ SONG', 'playlist_song_previous'),
+		button('playlist_song_next', 'Playlist: next song', `SONG ▶\n${v('playlist_song_next')}`, 'playlist_song_next', {}, DARK, '14'),
+	)
 	light('lyrics_clear', 'lyrics_on_air', {}, ACTIVE)
 	light('lyrics_current', 'lyrics_on_air', {}, ACTIVE)
 	const bible = [
@@ -90,6 +94,10 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 		button('bible_clear', 'Bible: clear', 'CLEAR\nBIBLE', 'bible_clear'),
 		button('bible_reference', 'Bible: reference on screen (next on press)', v('bible_reference'), 'bible_next', {}, DARK, '14'),
 	]
+	bible.push(
+		button('playlist_passage_previous', 'Playlist: previous passage', '◀ PASSAGE', 'playlist_passage_previous'),
+		button('playlist_passage_next', 'Playlist: next passage', `PASSAGE ▶\n${v('playlist_passage_next')}`, 'playlist_passage_next', {}, DARK, '14'),
+	)
 	light('bible_clear', 'bible_on_air', {}, ACTIVE)
 	light('bible_reference', 'bible_on_air', {}, ACTIVE)
 

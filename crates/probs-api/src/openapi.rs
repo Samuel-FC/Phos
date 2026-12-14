@@ -263,6 +263,26 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
         "Lyrics",
         "Selects a song by id or title; lyrics.next starts it (lyrics.select_song).",
     ),
+    post(
+        "/api/v1/playlist/songs/next",
+        "Lyrics",
+        "Selects the next song of the project's playlist (playlist.next); nothing goes on air.",
+    ),
+    post(
+        "/api/v1/playlist/songs/previous",
+        "Lyrics",
+        "Selects the previous song of the playlist (playlist.previous). `prev` works too.",
+    ),
+    post(
+        "/api/v1/playlist/passages/next",
+        "Bible",
+        "Selects the next passage of the project's Bible playlist (playlist.next).",
+    ),
+    post(
+        "/api/v1/playlist/passages/previous",
+        "Bible",
+        "Selects the previous passage of the Bible playlist (playlist.previous).",
+    ),
     Endpoint {
         body: Some((
             "ShowPassage",

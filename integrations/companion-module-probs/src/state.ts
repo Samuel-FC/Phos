@@ -48,7 +48,16 @@ export interface Slide {
 	text: string
 }
 
+/** A playlist entry (FB-13): a song or a Bible passage. */
+export interface Entry {
+	id: string
+	title: string
+}
+
 export interface LyricsStatus {
+	/** The project's song playlist and the entry selected (ProBS 0.8+). */
+	playlist?: Entry[]
+	entry?: string | null
 	song: { id: string; title: string } | null
 	arrangement: string | null
 	slides: Slide[]
@@ -59,6 +68,9 @@ export interface LyricsStatus {
 }
 
 export interface BibleStatus {
+	/** The project's Bible playlist and the entry selected (ProBS 0.8+). */
+	playlist?: Entry[]
+	entry?: string | null
 	passage: string | null
 	translation: string | null
 	slides: Slide[]
@@ -143,6 +155,12 @@ export function variableDefinitions(status: Status): VariableDefinition[] {
 		{ id: 'bible_translation', name: 'Bible: translation' },
 		{ id: 'bible_position', name: 'Bible: slide number and count' },
 		{ id: 'bible_on_air', name: 'Bible: on screen (true/false)' },
+		{ id: 'playlist_song', name: 'Playlist: selected song' },
+		{ id: 'playlist_song_next', name: 'Playlist: the song Next Song selects' },
+		{ id: 'playlist_song_position', name: 'Playlist: song number and count ("2/5")' },
+		{ id: 'playlist_passage', name: 'Playlist: selected passage' },
+		{ id: 'playlist_passage_next', name: 'Playlist: the passage Next Passage selects' },
+		{ id: 'playlist_passage_position', name: 'Playlist: passage number and count' },
 		{ id: 'message', name: 'Stage message on screen' },
 		{ id: 'presenting', name: 'What next/previous steps through (lyrics or bible)' },
 		{ id: 'outputs_engaged', name: 'Outputs on air (true/false)' },
@@ -163,6 +181,18 @@ export function variableDefinitions(status: Status): VariableDefinition[] {
 }
 
 export type VariableValues = Record<string, string | number | boolean | undefined>
+
+/** The selected entry, the one Next selects, and "2/5" (FB-13). */
+export function playlistValues(what: string, list: Entry[] | undefined, entry: string | null | undefined): VariableValues {
+	const entries = list ?? []
+	const at = entries.findIndex((e) => e.id === entry)
+	const next = at < 0 ? entries[0] : entries[Math.min(at + 1, entries.length - 1)]
+	return {
+		[`playlist_${what}`]: at < 0 ? '' : entries[at].title,
+		[`playlist_${what}_next`]: next?.title ?? '',
+		[`playlist_${what}_position`]: position(at < 0 ? null : at, entries.length),
+	}
+}
 
 function position(at: number | null, count: number): string {
 	return at === null || count === 0 ? '' : `${at + 1}/${count}`
@@ -186,6 +216,8 @@ export function variableValues(status: Status): VariableValues {
 		bible_translation: bible.translation ?? '',
 		bible_position: position(bible.position, bible.slides.length),
 		bible_on_air: bible.on_air,
+		...playlistValues('song', lyrics.playlist, lyrics.entry),
+		...playlistValues('passage', bible.playlist, bible.entry),
 		message: status.message ?? '',
 		presenting: status.presenting,
 		outputs_engaged: status.outputs_engaged,

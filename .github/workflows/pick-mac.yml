@@ -1,0 +1,60 @@
+# Picks the Mac for a macOS job (ADR-020, docs/RELEASING.md "Samuel's Mac as
+# a runner"): Samuel's own Mac when its runner is online, otherwise GitHub's
+# macos-26. A fork's pull request always gets GitHub's.
+# Called by ci.yml and release.yml; the caller passes its secrets.
+#
+# The repository variable MAC_RUNNER overrides the choice: `github` always
+# uses GitHub's Mac, `mine` always Samuel's (jobs then wait while it is off).
+name: Pick a Mac
+
+on:
+  workflow_call:
+    secrets:
+      RUNNER_STATUS_TOKEN:
+        description: Fine-grained token with Administration read on this repository, to see whether the runner is online.
+        required: false
+    outputs:
+      runs-on:
+        description: The job's runs-on value, as JSON.
+        value: ${{ jobs.pick.outputs.runs-on }}
+
+permissions: {}
+
+jobs:
+  pick:
+    name: Pick a Mac
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      runs-on: ${{ steps.pick.outputs.runs-on }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          CHOICE: ${{ vars.MAC_RUNNER }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          github='"macos-26"'
+          mine='["self-hosted","probs-mac"]'
+          mac=$github
+          if [ "$FORK" = true ]; then
+            echo "A fork's pull request: GitHub's Mac."
+          elif [ "$CHOICE" = github ]; then
+            echo "MAC_RUNNER is github: GitHub's Mac."
+          elif [ "$CHOICE" = mine ]; then
+            mac=$mine
+            echo "MAC_RUNNER is mine: Samuel's Mac."
+          elif [ -z "$GH_TOKEN" ]; then
+            echo "No RUNNER_STATUS_TOKEN secret: GitHub's Mac."
+          elif online=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners" \
+              --jq '[.runners[] | select(.status == "online" and any(.labels[]; .name == "probs-mac"))] | length'); then
+            if [ "$online" -gt 0 ]; then
+              mac=$mine
+              echo "Samuel's Mac is online: it runs the job."
+            else
+              echo "Samuel's Mac is offline: GitHub's Mac."
+            fi
+          else
+            echo "::warning::Could not list the runners (has RUNNER_STATUS_TOKEN expired?): GitHub's Mac."
+          fi
+          echo "runs-on=$mac" >> "$GITHUB_OUTPUT"

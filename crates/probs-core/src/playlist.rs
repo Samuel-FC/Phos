@@ -1,0 +1,478 @@
+//! The project's song and Bible playlists (FB-13). An edit (add, remove,
+//! move, arrangement) changes the project, so it is undone and saved with
+//! it. A step (select, next, previous) selects the entry's song or passage
+//! the way `lyrics.select_song` and `bible.select` do, and remembers the
+//! entry, so Next Song goes on from it. Nothing changes on screen.
+
+use crate::apply::{CommandError, Reply};
+use crate::bible::{self, BibleLibrary, BibleLive};
+use crate::command::{Command, Presenting, Ref};
+use crate::ids::EntryId;
+use crate::model::{PassageEntry, PlaylistKind, Project, SongEntry};
+use crate::songs::{self, LyricsLive, SongLibrary};
+
+/// Applies `playlist.add_*`, `.remove`, `.move` and `.set_arrangement` to
+/// the project. Songs are looked up in `songs`; passages are read in the
+/// translation in use (`bible`).
+pub fn apply_edit(
+    project: &mut Project,
+    songs: &dyn SongLibrary,
+    bibles: &dyn BibleLibrary,
+    bible: &BibleLive,
+    command: &Command,
+) -> Result<Reply, CommandError> {
+    let lists = &mut project.playlists;
+    match command {
+        Command::PlaylistAddSong { song, index } => {
+            let song = songs::resolve_song(songs, song)?;
+            let entry = SongEntry {
+                id: EntryId::new(),
+                song: song.id,
+                title: song.title,
+                arrangement: None,
+            };
+            let id = entry.id;
+            insert(&mut lists.songs, *index, entry);
+            Ok(Reply::created(id))
+        }
+        Command::PlaylistAddPassage { reference, index } => {
+            let reference = reference.trim();
+            if reference.is_empty() {
+                return Err(CommandError::invalid("type a reference, e.g. Joh 3:16-20"));
+            }
+            let translation = bible::pick_translation(bibles, bible, None)?;
+            let passage = bibles
+                .passage(&translation, reference)
+                .map_err(CommandError::invalid)?;
+            let entry = PassageEntry {
+                id: EntryId::new(),
+                reference: passage.spec.clone(),
+                title: passage.title(),
+            };
+            let id = entry.id;
+            insert(&mut lists.passages, *index, entry);
+            Ok(Reply::created(id))
+        }
+        Command::PlaylistRemove { entry } => {
+            let before = lists.songs.len() + lists.passages.len();
+            lists.songs.retain(|e| e.id != *entry);
+            lists.passages.retain(|e| e.id != *entry);
+            if lists.songs.len() + lists.passages.len() == before {
+                return Err(not_found(*entry));
+            }
+            Ok(Reply::default())
+        }
+        Command::PlaylistMove { entry, index } => {
+            if !move_to(&mut lists.songs, |e| e.id == *entry, *index)
+                && !move_to(&mut lists.passages, |e| e.id == *entry, *index)
+            {
+                return Err(not_found(*entry));
+            }
+            Ok(Reply::default())
+        }
+        Command::PlaylistSetArrangement { entry, arrangement } => {
+            let found = lists
+                .songs
+                .iter_mut()
+                .find(|e| e.id == *entry)
+                .ok_or_else(|| not_found(*entry))?;
+            if let Some(name) = arrangement
+                && let Ok(Some(song)) = songs.get(found.song)
+                && song.arrangement_named(name).is_none()
+            {
+                return Err(CommandError::invalid(format!(
+                    "{:?} has no arrangement {name:?}",
+                    song.title
+                )));
+            }
+            found.arrangement.clone_from(arrangement);
+            Ok(Reply::default())
+        }
+        _ => Err(CommandError::invalid(format!(
+            "{} is not a playlist edit",
+            command.name()
+        ))),
+    }
+}
+
+/// Applies `playlist.select`, `.next` and `.previous`: selects the entry's
+/// song (in its arrangement) or passage. Returns what it put in front.
+pub fn apply_step(
+    project: &Project,
+    songs: &dyn SongLibrary,
+    bibles: &dyn BibleLibrary,
+    lyrics: &mut LyricsLive,
+    bible: &mut BibleLive,
+    command: &Command,
+    now_ms: u64,
+) -> Result<(Reply, Presenting), CommandError> {
+    let lists = &project.playlists;
+    let (kind, at) = match command {
+        Command::PlaylistSelect { entry } => {
+            if let Some(at) = lists.songs.iter().position(|e| e.id == *entry) {
+                (PlaylistKind::Songs, at)
+            } else if let Some(at) = lists.passages.iter().position(|e| e.id == *entry) {
+                (PlaylistKind::Passages, at)
+            } else {
+                return Err(not_found(*entry));
+            }
+        }
+        Command::PlaylistNext { list } | Command::PlaylistPrevious { list } => {
+            let (count, current) = match list {
+                PlaylistKind::Songs => (
+                    lists.songs.len(),
+                    lyrics
+                        .entry
+                        .and_then(|id| lists.songs.iter().position(|e| e.id == id)),
+                ),
+                PlaylistKind::Passages => (
+                    lists.passages.len(),
+                    bible
+                        .entry
+                        .and_then(|id| lists.passages.iter().position(|e| e.id == id)),
+                ),
+            };
+            if count == 0 {
+                return Err(CommandError::invalid("the playlist is empty"));
+            }
+            let forward = matches!(command, Command::PlaylistNext { .. });
+            // At either end it stays put, like the slides do.
+            let at = match (current, forward) {
+                (None, true) => 0,
+                (None, false) => count - 1,
+                (Some(at), true) => (at + 1).min(count - 1),
+                (Some(at), false) => at.saturating_sub(1),
+            };
+            (*list, at)
+        }
+        _ => {
+            return Err(CommandError::invalid(format!(
+                "{} is not a playlist step",
+                command.name()
+            )));
+        }
+    };
+    match kind {
+        PlaylistKind::Songs => {
+            let entry = &lists.songs[at];
+            let select = |song: Ref| Command::LyricsSelectSong { song };
+            // Not under its id on this Mac: by its title.
+            if songs::apply_songs(songs, lyrics, &select(Ref::from(entry.song)), now_ms).is_err() {
+                songs::apply_songs(
+                    songs,
+                    lyrics,
+                    &select(Ref::from(entry.title.as_str())),
+                    now_ms,
+                )
+                .map_err(|_| {
+                    CommandError::invalid(format!(
+                        "{:?} is not in this Mac's song library",
+                        entry.title
+                    ))
+                })?;
+            }
+            if entry.arrangement.is_some() {
+                // An arrangement the song no longer has leaves its own.
+                let _ = songs::apply_songs(
+                    songs,
+                    lyrics,
+                    &Command::LyricsSetArrangement {
+                        arrangement: entry.arrangement.clone(),
+                    },
+                    now_ms,
+                );
+            }
+            lyrics.entry = Some(entry.id);
+            Ok((Reply::default(), Presenting::Lyrics))
+        }
+        PlaylistKind::Passages => {
+            let entry = &lists.passages[at];
+            bible::apply_bible(
+                bibles,
+                bible,
+                &Command::BibleSelect {
+                    reference: entry.reference.clone(),
+                    translation: None,
+                },
+                now_ms,
+            )?;
+            bible.entry = Some(entry.id);
+            Ok((Reply::default(), Presenting::Bible))
+        }
+    }
+}
+
+fn insert<T>(list: &mut Vec<T>, index: Option<usize>, entry: T) {
+    let at = index.unwrap_or(list.len()).min(list.len());
+    list.insert(at, entry);
+}
+
+/// Moves the entry `is` finds to `index`; false when there is none.
+fn move_to<T>(list: &mut Vec<T>, is: impl Fn(&T) -> bool, index: usize) -> bool {
+    let Some(from) = list.iter().position(is) else {
+        return false;
+    };
+    let entry = list.remove(from);
+    list.insert(index.min(list.len()), entry);
+    true
+}
+
+fn not_found(entry: EntryId) -> CommandError {
+    CommandError::NotFound {
+        kind: "playlist entry".into(),
+        reference: entry.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bible::{BibleText, Passage, Translation, VerseText};
+    use crate::songs::{Arrangement, MemoryLibrary, Section, Song};
+
+    #[derive(Debug)]
+    struct OneBible;
+
+    impl BibleLibrary for OneBible {
+        fn translations(&self) -> Result<Vec<Translation>, String> {
+            Ok(vec![Translation {
+                abbrev: "SV".into(),
+                name: "Statenvertaling".into(),
+                ..Translation::default()
+            }])
+        }
+
+        fn passage(&self, translation: &str, reference: &str) -> Result<Passage, String> {
+            if !matches!(reference, "Joh 3:16-17" | "JHN 3:16-17") {
+                return Err(format!("unknown {reference}"));
+            }
+            Ok(Passage {
+                translation: Translation {
+                    abbrev: translation.into(),
+                    ..Translation::default()
+                },
+                book: 43,
+                book_name: "Johannes".into(),
+                book_short: "Joh".into(),
+                spec: "JHN 3:16-17".into(),
+                verses: [16, 17]
+                    .map(|verse| VerseText {
+                        chapter: 3,
+                        verse,
+                        text: format!("verse {verse}"),
+                    })
+                    .into(),
+            })
+        }
+
+        fn add(&self, _: &BibleText) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn song(title: &str) -> Song {
+        Song {
+            title: title.into(),
+            sections: vec![
+                Section {
+                    label: "Verse".into(),
+                    color: None,
+                    slides: vec!["v".into()],
+                },
+                Section {
+                    label: "Chorus".into(),
+                    color: None,
+                    slides: vec!["c".into()],
+                },
+            ],
+            arrangements: vec![Arrangement {
+                name: "Short".into(),
+                sections: vec!["Chorus".into()],
+            }],
+            ..Song::default()
+        }
+    }
+
+    struct Service {
+        project: Project,
+        songs: MemoryLibrary,
+        lyrics: LyricsLive,
+        bible: BibleLive,
+    }
+
+    impl Service {
+        fn new(titles: &[&str]) -> Self {
+            let songs = MemoryLibrary::default();
+            for title in titles {
+                songs.put(&song(title)).unwrap();
+            }
+            Self {
+                project: Project::default(),
+                songs,
+                lyrics: LyricsLive::default(),
+                bible: BibleLive::default(),
+            }
+        }
+
+        fn edit(&mut self, json: &str) -> Result<Reply, CommandError> {
+            let command: Command = serde_json::from_str(json).unwrap();
+            apply_edit(
+                &mut self.project,
+                &self.songs,
+                &OneBible,
+                &self.bible,
+                &command,
+            )
+        }
+
+        fn add(&mut self, json: &str) -> EntryId {
+            self.edit(json).unwrap().created.unwrap().parse().unwrap()
+        }
+
+        fn step(&mut self, json: &str) -> Result<Presenting, CommandError> {
+            let command: Command = serde_json::from_str(json).unwrap();
+            apply_step(
+                &self.project,
+                &self.songs,
+                &OneBible,
+                &mut self.lyrics,
+                &mut self.bible,
+                &command,
+                0,
+            )
+            .map(|(_, presenting)| presenting)
+        }
+
+        fn songs(&self) -> Vec<&str> {
+            self.project
+                .playlists
+                .songs
+                .iter()
+                .map(|e| e.title.as_str())
+                .collect()
+        }
+
+        fn selected(&self) -> Option<&str> {
+            self.lyrics.selected.as_ref().map(|s| s.song.title.as_str())
+        }
+    }
+
+    #[test]
+    fn songs_are_added_moved_and_removed_without_touching_the_library() {
+        let mut s = Service::new(&["Opening", "Closing", "Offering"]);
+        s.add(r#"{"type":"playlist.add_song","song":"Opening"}"#);
+        let closing = s.add(r#"{"type":"playlist.add_song","song":"closing"}"#);
+        s.add(r#"{"type":"playlist.add_song","song":"Offering","index":1}"#);
+        assert_eq!(s.songs(), ["Opening", "Offering", "Closing"]);
+        assert!(
+            s.edit(r#"{"type":"playlist.add_song","song":"Nope"}"#)
+                .is_err()
+        );
+
+        s.edit(&format!(
+            r#"{{"type":"playlist.move","entry":"{closing}","index":0}}"#
+        ))
+        .unwrap();
+        assert_eq!(s.songs(), ["Closing", "Opening", "Offering"]);
+        s.edit(&format!(
+            r#"{{"type":"playlist.remove","entry":"{closing}"}}"#
+        ))
+        .unwrap();
+        assert_eq!(s.songs(), ["Opening", "Offering"]);
+        assert_eq!(
+            s.songs.titled("Closing").unwrap().len(),
+            1,
+            "still in the library"
+        );
+        assert!(
+            s.edit(&format!(
+                r#"{{"type":"playlist.remove","entry":"{closing}"}}"#
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn next_song_selects_only_and_stays_at_the_ends() {
+        let mut s = Service::new(&["One", "Two", "Three"]);
+        for title in ["One", "Two", "Three"] {
+            s.add(&format!(
+                r#"{{"type":"playlist.add_song","song":"{title}"}}"#
+            ));
+        }
+        let next = r#"{"type":"playlist.next"}"#;
+        assert_eq!(s.step(next).unwrap(), Presenting::Lyrics);
+        assert_eq!(s.selected(), Some("One"), "the first when none is selected");
+        s.step(next).unwrap();
+        s.step(next).unwrap();
+        assert_eq!(s.selected(), Some("Three"));
+        s.step(next).unwrap();
+        assert_eq!(s.selected(), Some("Three"), "stays at the end");
+        s.step(r#"{"type":"playlist.previous","list":"songs"}"#)
+            .unwrap();
+        assert_eq!(s.selected(), Some("Two"));
+        assert!(s.lyrics.shown.is_none(), "nothing went on air");
+
+        let one = s.project.playlists.songs[0].id;
+        s.step(&format!(r#"{{"type":"playlist.select","entry":"{one}"}}"#))
+            .unwrap();
+        assert_eq!((s.selected(), s.lyrics.entry), (Some("One"), Some(one)));
+    }
+
+    #[test]
+    fn an_entry_keeps_its_arrangement_and_finds_its_song_by_title() {
+        let mut s = Service::new(&["Hymn"]);
+        let hymn = s.add(r#"{"type":"playlist.add_song","song":"Hymn"}"#);
+        let set = |name: &str| {
+            format!(
+                r#"{{"type":"playlist.set_arrangement","entry":"{hymn}","arrangement":"{name}"}}"#
+            )
+        };
+        assert!(s.edit(&set("Long")).is_err(), "no such arrangement");
+        s.edit(&set("Short")).unwrap();
+        s.step(r#"{"type":"playlist.next"}"#).unwrap();
+        let selected = s.lyrics.selected.as_ref().unwrap();
+        assert_eq!(selected.arrangement.as_deref(), Some("Short"));
+
+        // On another Mac the song has another id: found by its title.
+        let other = MemoryLibrary::default();
+        other.put(&song("Hymn")).unwrap();
+        s.songs = other;
+        s.lyrics = LyricsLive::default();
+        s.step(r#"{"type":"playlist.next"}"#).unwrap();
+        assert_eq!(s.selected(), Some("Hymn"));
+        s.songs = MemoryLibrary::default();
+        s.lyrics = LyricsLive::default();
+        assert!(s.step(r#"{"type":"playlist.next"}"#).is_err(), "missing");
+    }
+
+    #[test]
+    fn passages_are_kept_language_neutral_and_selected() {
+        let mut s = Service::new(&[]);
+        let john = s.add(r#"{"type":"playlist.add_passage","reference":"Joh 3:16-17"}"#);
+        let entry = &s.project.playlists.passages[0];
+        assert_eq!(
+            (entry.reference.as_str(), entry.title.as_str()),
+            ("JHN 3:16-17", "Johannes 3:16-17")
+        );
+        assert!(
+            s.edit(r#"{"type":"playlist.add_passage","reference":"Nope 1"}"#)
+                .is_err()
+        );
+        assert!(
+            s.step(r#"{"type":"playlist.next"}"#).is_err(),
+            "the song playlist is empty"
+        );
+        let presenting = s
+            .step(r#"{"type":"playlist.next","list":"passages"}"#)
+            .unwrap();
+        assert_eq!(presenting, Presenting::Bible);
+        assert_eq!(s.bible.entry, Some(john));
+        assert_eq!(s.bible.selected.as_ref().unwrap().verses.len(), 2);
+        assert!(s.bible.shown.is_none(), "nothing went on air");
+    }
+}
