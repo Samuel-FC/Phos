@@ -34,6 +34,20 @@ const status: Status = {
 	],
 }
 
+test('the theme variable names the theme on air', () => {
+	const themed: Status = {
+		...status,
+		themes: [
+			{ id: '00000000-0000-0000-0000-000000000000', name: 'Default' },
+			{ id: 't1', name: 'Sermon' },
+		],
+		theme: 't1',
+	}
+	assert.equal(variableValues(themed).theme, 'Sermon')
+	assert.equal(variableValues({ ...themed, themes: undefined }).theme, '', 'an older ProBS sends no themes')
+	assert.notEqual(definitionKey(themed), definitionKey(status), 'new themes rebuild the presets')
+})
+
 test('variables name screens and timers by readable, unique slugs', () => {
 	const ids = variableDefinitions(status).map((d) => d.id)
 	assert.ok(ids.includes('screen_led_wall_program'))

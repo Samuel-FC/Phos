@@ -25,9 +25,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use probs_core::clock;
-use probs_core::ids::{ItemId, SceneId, SourceId};
+use probs_core::ids::{ItemId, SceneId, SourceId, ThemeId};
 use probs_core::live::{LiveState, Panic, ScreenLive, slide_index};
-use probs_core::model::{BlendMode, Project, SceneItem, Screen, SourceKind, TransitionKind};
+use probs_core::model::{
+    BlendMode, Project, SceneItem, Screen, Source, SourceKind, TransitionKind,
+};
 use probs_core::props::{PropValue, PropertyBag, keys};
 use probs_core::timers::{self, ClockFormat, TimerFormat};
 
@@ -136,8 +138,11 @@ pub struct Renderer {
     /// Two scene buffers per canvas size, for transitions.
     scratch: HashMap<[u32; 2], [TexId; 2]>,
     frame: u64,
-    /// The current frame of each playing video source.
-    videos: HashMap<SourceId, TexId>,
+    /// The current frame of each playing video source, per theme file
+    /// (FB-20; [`ThemeId::DEFAULT`] for its own file and live inputs).
+    videos: HashMap<(SourceId, ThemeId), TexId>,
+    /// The theme of the scene being drawn (FB-20).
+    theme: ThemeId,
     /// The images of each slideshow folder, in show order.
     slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
     /// What is live (slideshows, timers, the stage message), and the time
@@ -177,6 +182,7 @@ impl Renderer {
             scratch: HashMap::new(),
             frame: 0,
             videos: HashMap::new(),
+            theme: ThemeId::DEFAULT,
             slide_folders: HashMap::new(),
             live: LiveState::default(),
             now_ms: 0,
@@ -186,18 +192,27 @@ impl Renderer {
         }
     }
 
-    /// Shows a new frame of a video source (sRGB BGRA rows).
-    pub fn set_video_frame(&mut self, source: SourceId, width: u32, height: u32, bgra: &[u8]) {
-        let id = match self.videos.get(&source) {
+    /// Shows a new frame of a video source's file for `theme` (sRGB BGRA
+    /// rows; [`ThemeId::DEFAULT`]: its own file, or a live input).
+    pub fn set_video_frame(
+        &mut self,
+        source: SourceId,
+        theme: ThemeId,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+    ) {
+        let key = (source, theme);
+        let id = match self.videos.get(&key) {
             Some(id) => self.compositor.update_video(*id, width, height, bgra),
             None => self.compositor.video_from_bgra(width, height, bgra),
         };
-        self.videos.insert(source, id);
+        self.videos.insert(key, id);
     }
 
     /// The video is no longer played: its frame goes.
-    pub fn remove_video(&mut self, source: SourceId) {
-        if let Some(id) = self.videos.remove(&source) {
+    pub fn remove_video(&mut self, source: SourceId, theme: ThemeId) {
+        if let Some(id) = self.videos.remove(&(source, theme)) {
             self.compositor.remove(id);
         }
     }
@@ -248,33 +263,37 @@ impl Renderer {
     ) -> BTreeSet<PathBuf> {
         let mut wanted: BTreeSet<PathBuf> = Self::image_paths(project).into_iter().collect();
         for source in project.sources.values() {
-            let SourceKind::Slideshow {
-                folder,
-                files,
-                interval_ms,
-                fade_ms,
-            } = &source.kind
-            else {
-                continue;
-            };
-            let files = slide_files(folder.as_deref(), files, folders);
-            let pos = live.slideshow(source.id).at(now_ms, *interval_ms, *fade_ms);
-            let around = (pos.current - 1..=pos.current + SLIDES_AHEAD).chain(pos.previous);
-            for n in around {
-                if let Some(i) = slide_index(n, files.len()) {
-                    wanted.insert(files[i].clone());
+            // Every theme's folder, so a theme change finds its slides.
+            for kind in source.all_kinds() {
+                let SourceKind::Slideshow {
+                    folder,
+                    files,
+                    interval_ms,
+                    fade_ms,
+                } = kind.as_ref()
+                else {
+                    continue;
+                };
+                let files = slide_files(folder.as_deref(), files, folders);
+                let pos = live.slideshow(source.id).at(now_ms, *interval_ms, *fade_ms);
+                let around = (pos.current - 1..=pos.current + SLIDES_AHEAD).chain(pos.previous);
+                for n in around {
+                    if let Some(i) = slide_index(n, files.len()) {
+                        wanted.insert(files[i].clone());
+                    }
                 }
             }
         }
         wanted
     }
 
-    /// The folders of the project's slideshows.
+    /// The folders of the project's slideshows, every theme's included.
     pub fn slide_folders(project: &Project) -> BTreeSet<PathBuf> {
         project
             .sources
             .values()
-            .filter_map(|s| match &s.kind {
+            .flat_map(Source::all_kinds)
+            .filter_map(|kind| match kind.as_ref() {
                 SourceKind::Slideshow {
                     folder: Some(folder),
                     ..
@@ -377,7 +396,24 @@ impl Renderer {
         screen: &Screen,
         scene: Option<SceneId>,
     ) {
+        let theme = self.live.theme;
+        self.render_scene_in(encoder, target, project, screen, scene, theme);
+    }
+
+    /// [`Renderer::render_scene`] in a given theme (FB-20): a cued scene in
+    /// the theme it puts on air, or a scene fading out in the old theme.
+    pub fn render_scene_in(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: TexId,
+        project: &Project,
+        screen: &Screen,
+        scene: Option<SceneId>,
+        theme: ThemeId,
+    ) {
+        self.theme = theme;
         let layers = self.scene_layers(project, screen, scene);
+        self.theme = self.live.theme;
         self.compositor.draw_into(encoder, target, BLACK, &layers);
     }
 
@@ -411,14 +447,17 @@ impl Renderer {
         let size = [screen.canvas.width, screen.canvas.height];
         let [a, b] = self.scratch(size);
         let canvas = [0.0, 0.0, size[0] as f32, size[1] as f32];
+        // The scene going out keeps the theme it showed (FB-20).
+        let theme = self.live.theme;
+        let old_theme = transition.from_theme.unwrap_or(theme);
         let layers = match transition.spec.kind {
             TransitionKind::Dip => {
-                let (scene, opacity) = if p < 0.5 {
-                    (transition.from, 1.0 - 2.0 * p)
+                let (scene, opacity, theme) = if p < 0.5 {
+                    (transition.from, 1.0 - 2.0 * p, old_theme)
                 } else {
-                    (live.program, 2.0 * p - 1.0)
+                    (live.program, 2.0 * p - 1.0, theme)
                 };
-                self.render_scene(encoder, a, project, screen, scene);
+                self.render_scene_in(encoder, a, project, screen, scene, theme);
                 let c = transition.spec.color;
                 vec![
                     Layer::solid(canvas, [c.r, c.g, c.b, 255]),
@@ -431,7 +470,7 @@ impl Renderer {
             // Fade (Cut was handled above): an exact crossfade by adding
             // both scenes, each opaque on black, weighted by progress.
             _ => {
-                self.render_scene(encoder, a, project, screen, transition.from);
+                self.render_scene_in(encoder, a, project, screen, transition.from, old_theme);
                 self.render_scene(encoder, b, project, screen, live.program);
                 vec![
                     Layer {
@@ -470,12 +509,14 @@ impl Renderer {
         self.last_text.retain(|_, key| texts.contains_key(key));
     }
 
-    /// The image files the given project shows, for the media loader.
+    /// The image files the given project shows, for the media loader: every
+    /// theme's (FB-20), so a theme change is instant.
     pub fn image_paths(project: &Project) -> Vec<PathBuf> {
         project
             .sources
             .values()
-            .filter_map(|s| match &s.kind {
+            .flat_map(Source::all_kinds)
+            .filter_map(|kind| match kind.as_ref() {
                 SourceKind::Image { path } => Some(path.clone()),
                 _ => None,
             })
@@ -495,14 +536,13 @@ impl Renderer {
     }
 
     fn logo_layers(&mut self, project: &Project, screen: &Screen) -> Vec<Layer> {
-        let Some(SourceKind::Image { path }) = screen
-            .logo
-            .and_then(|id| project.sources.get(&id))
-            .map(|s| &s.kind)
-        else {
+        let Some(logo) = screen.logo.and_then(|id| project.sources.get(&id)) else {
             return Vec::new();
         };
-        let Some(id) = self.images.get(path).copied() else {
+        let SourceKind::Image { path } = logo.kind_in(self.live.theme).into_owned() else {
+            return Vec::new();
+        };
+        let Some(id) = self.images.get(&path).copied() else {
             return Vec::new();
         };
         let Some([w, h]) = self.compositor.size(id) else {
@@ -561,12 +601,13 @@ impl Renderer {
         let Some(source) = project.sources.get(&item.source) else {
             return;
         };
+        let kind = source.kind_in(self.theme);
         let SourceKind::Slideshow {
             folder,
             files,
             interval_ms,
             fade_ms,
-        } = &source.kind
+        } = kind.as_ref()
         else {
             return;
         };
@@ -658,9 +699,10 @@ impl Renderer {
             | SourceKind::ScreenCapture { .. }
             | SourceKind::NdiIn { .. }
             | SourceKind::DeckLinkIn { .. } => {
-                let id = match &source.kind {
+                let theme = source.theme_key(self.theme);
+                let id = match source.kind_in(theme).as_ref() {
                     SourceKind::Image { path } => *self.images.get(path)?,
-                    _ => *self.videos.get(&item.source)?,
+                    _ => *self.videos.get(&(item.source, theme))?,
                 };
                 let [w, h] = self.compositor.size(id)?;
                 let (w, h) = (w as f32, h as f32);

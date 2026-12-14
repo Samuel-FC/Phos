@@ -89,3 +89,46 @@ id_type!(
     /// DeckLink port or an NDI sender).
     OutputId
 );
+
+/// A theme (FB-20): a look the whole service switches to at once, such as
+/// "Sermon". [`ThemeId::DEFAULT`] is the project's own look (every element's
+/// own file); it is not listed in [`crate::model::Project::themes`].
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct ThemeId(pub Uuid);
+
+impl ThemeId {
+    /// The default theme (the nil UUID).
+    pub const DEFAULT: Self = Self(Uuid::nil());
+
+    /// A new random id.
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub fn is_default(self) -> bool {
+        self == Self::DEFAULT
+    }
+}
+
+/// The default theme, unlike the other ids' random default.
+impl Default for ThemeId {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl fmt::Display for ThemeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for ThemeId {
+    type Err = uuid::Error;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Uuid::parse_str(s).map(Self)
+    }
+}

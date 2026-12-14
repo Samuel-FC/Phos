@@ -48,6 +48,7 @@ mod screen_header;
 
 pub(crate) use bible::open_bibles;
 mod text_style;
+mod themes;
 mod timers;
 
 const MIN_COLUMN: f32 = 240.0;
@@ -64,6 +65,8 @@ pub(crate) enum Tab {
     Media,
     Timers,
     Audio,
+    /// FB-20; added after the others, so saved layouts get it at the end.
+    Themes,
 }
 
 impl Tab {
@@ -75,6 +78,7 @@ impl Tab {
             Self::Media => t("tab-media"),
             Self::Timers => t("tab-timers"),
             Self::Audio => t("tab-audio"),
+            Self::Themes => t("tab-themes"),
         }
     }
 }
@@ -106,6 +110,7 @@ impl Default for WorkspacePrefs {
                 Tab::Bible,
                 Tab::Media,
                 Tab::Timers,
+                Tab::Themes,
                 Tab::Audio,
             ]),
         }
@@ -118,10 +123,15 @@ impl WorkspacePrefs {
     }
 
     pub(crate) fn load() -> Self {
-        std::fs::read_to_string(Self::path())
+        let mut prefs: Self = std::fs::read_to_string(Self::path())
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // A layout saved before a tab existed gets it (FB-20: Themes).
+        if prefs.dock.find_tab(&Tab::Themes).is_none() {
+            prefs.dock.push_to_first_leaf(Tab::Themes);
+        }
+        prefs
     }
 
     pub(crate) fn save(&self) {
@@ -253,6 +263,8 @@ pub(crate) struct Workspace {
     timer_edit: Option<timers::TimerEdit>,
     /// The quick message being typed.
     quick_message: String,
+    /// The Themes window (FB-20).
+    themes: themes::ThemesView,
     /// This Mac's song library (`None` if it could not be opened).
     library: Option<Arc<probs_lyrics::Library>>,
     lyrics: lyrics::LyricsView,
@@ -302,6 +314,7 @@ impl Workspace {
             wants_windows: false,
             timer_edit: None,
             quick_message: String::new(),
+            themes: themes::ThemesView::default(),
             library,
             lyrics: lyrics::LyricsView::default(),
             bibles,
@@ -622,6 +635,8 @@ impl Workspace {
                     })
                     .response
                     .on_hover_text(t("transition-default-hint"));
+                    ui.add_space(8.0);
+                    self.theme_picker(ui, snap);
                     // To Black and To Logo are API-only now (FB-12); a panic
                     // started there can still be undone here.
                     let panicked = snap.live.screens.values().any(|s| s.panic.is_some());
@@ -1361,6 +1376,7 @@ impl Workspace {
         if let Some(source) = dropped {
             self.place(screen.id, scene, *source);
         }
+        self.scene_actions(ui, snap, scene);
     }
 
     /// The + of a scene's layers (FB-09): make any kind of element and place
@@ -1719,6 +1735,7 @@ impl Workspace {
                 kind_label(ui, &source.kind, source.kind.label().to_owned());
                 ui.add_space(8.0);
                 self.media_file(ui, source);
+                self.theme_files(ui, project, source);
                 self.live_input(ui, source);
                 self.video_controls(ui, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
@@ -1935,6 +1952,7 @@ impl Workspace {
         ui.add_space(10.0);
         section(ui, t("global-defaults")).on_hover_text(t("global-defaults-hint"));
         self.media_file(ui, source);
+        self.theme_files(ui, project, source);
         self.live_input(ui, source);
         self.video_controls(ui, live, source);
         self.slideshow(ui, live, source);
@@ -2834,6 +2852,7 @@ impl Workspace {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        self.themes_window(ctx, snap);
         self.song_dialogs(ctx, snap);
         self.bible_dialogs(ctx, snap);
         if let Some(duplicate) = self.duplicate.take() {
@@ -3216,6 +3235,7 @@ impl TabViewer for DockViewer<'_> {
             Tab::Bible => self.workspace.bible_tab(ui, self.snap),
             Tab::Media => later(ui, "tab-media-later"),
             Tab::Timers => self.workspace.timers_tab(ui, self.snap),
+            Tab::Themes => self.workspace.themes_tab(ui, self.snap),
             Tab::Audio => later(ui, "tab-audio-later"),
         }
     }

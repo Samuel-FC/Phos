@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::bible::BibleLive;
 use crate::clock;
 use crate::command::Presenting;
-use crate::ids::{OutputId, SceneId, ScreenId, SourceId, TimerId};
+use crate::ids::{OutputId, SceneId, ScreenId, SourceId, ThemeId, TimerId};
 use crate::model::{Project, TransitionKind, TransitionSpec};
 use crate::songs::LyricsLive;
 use crate::timers::{MessageContent, MessageLive, TimerLive};
@@ -46,6 +46,9 @@ pub struct LiveState {
     /// picked or shown last.
     #[serde(default)]
     pub presenting: Presenting,
+    /// The theme on air (FB-20); the default one at launch.
+    #[serde(default)]
+    pub theme: ThemeId,
 }
 
 /// A video's position, anchored in time like a slideshow's: at `since_ms`
@@ -256,6 +259,10 @@ pub struct Transition {
     pub spec: TransitionSpec,
     /// [`clock::now_ms`] when it started.
     pub started_ms: u64,
+    /// The theme `from` shows in when the theme changed with it (FB-20);
+    /// `None`: the theme on air.
+    #[serde(default)]
+    pub from_theme: Option<ThemeId>,
 }
 
 impl Transition {
@@ -277,10 +284,11 @@ pub enum Panic {
 }
 
 impl ScreenLive {
-    /// Puts `scene` on air with a transition, and ends any panic.
-    pub fn go_live(&mut self, scene: Option<SceneId>, spec: TransitionSpec) {
+    /// Puts `scene` on air with a transition, and ends any panic. Returns
+    /// whether anything changed.
+    pub fn go_live(&mut self, scene: Option<SceneId>, spec: TransitionSpec) -> bool {
         if self.program == scene && self.panic.is_none() {
-            return;
+            return false;
         }
         let from = if self.panic.is_some() {
             None
@@ -291,21 +299,24 @@ impl ScreenLive {
             from,
             spec,
             started_ms: clock::now_ms(),
+            from_theme: None,
         });
         self.program = scene;
         self.panic = None;
+        true
     }
 
     /// Takes the preview ("Transition"): it goes on air, and the scene that
     /// was on air goes into Preview, so a second take goes back (FB-16).
     /// Nothing happens without a preview.
-    pub fn take_preview(&mut self, spec: TransitionSpec) {
+    pub fn take_preview(&mut self, spec: TransitionSpec) -> bool {
         let Some(next) = self.preview else {
-            return;
+            return false;
         };
         let was = self.program;
-        self.go_live(Some(next), spec);
+        let changed = self.go_live(Some(next), spec);
         self.preview = was;
+        changed
     }
 }
 

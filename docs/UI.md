@@ -150,6 +150,13 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Inspector → Input:** a camera's device and **format** ("Device default", or e.g. "1920×1080 · 50 fps"); a capture's display or window and **Show pointer**; an NDI input's source. Below it, the state: a green dot with the picture size when live, or Starting…, No signal, Not connected, Camera / Screen Recording access is off (with **Open System Settings**), NDI Runtime not installed (with **Download…**), Not in a scene (an input runs while it is placed in a scene). Choosing another device renames an element still named after the old one.
 - **NDI out:** a screen's settings have **Add NDI** (once per screen): the output is "NDI · ProBS – <screen>", engaged and disengaged like a display; on air it shows how many receivers watch.
 
+## Implemented (FB-20: themes and scene actions)
+- **Theme on air:** the toolbar's **Theme: <name> ▾** lists Default and the project's themes (the one on air checked) and **Manage Themes…**. The **Themes** tab in the dock shows a big button per theme, the one on air lit, and **Manage Themes…**. Switching crossfades each screen with its own transition.
+- **Manage Themes** (a window): add by typing a name and Enter, rename by double-clicking, ↑↓ to order, × to delete (its files and Set theme actions go too). Default is listed first and cannot change.
+- **Inspector:** an image, video or slideshow element shows **PER THEME** under its File once the project has themes: a row per theme with its file (or "Own file"), **Choose…**/**Change…** and × (back to the element's own file).
+- **ACTIONS** under a scene's LAYERS, with **+**: **Set theme ▸** a theme, or **Timer ▸** a timer ▸ Start, Stop, Reset or Set to. Each action is two lines: × and its kind, then its pickers (for Set to, the minutes). They run when the scene goes on air (the click in Direct mode, the Transition in Studio mode); Preview already shows the cued scene in its theme.
+- **Web remote and Companion:** theme chips on the remote (when there is more than one theme, the one on air lit); a Companion action "Set theme", the feedback "Theme on air", the variable `theme`, and a Themes preset per theme.
+
 ## Implemented (feedback batch F)
 - **Transition swaps (FB-16):** in Studio mode, Transition (the screen's button, Transition All, Space, Companion's Take) puts the scene that was live into Preview, so a second Transition goes back. Double-clicking a scene, or taking a named scene over the API, leaves Preview alone.
 - **The web remote takes at once (FB-17):** a tap on a scene puts it on air, also on Studio screens; a scene cued at the desk still shows PREVIEW, and Transition All stays.

@@ -233,6 +233,49 @@ fn fades_and_dips_mix_in_linear_light() {
     assert!(near(middle, [255, 255, 255, 255], 2), "middle {middle:?}");
 }
 
+/// FB-20: an image element shows its file for the theme on air, and a theme
+/// change crossfades from the old file to the new one.
+#[test]
+fn themes_swap_files_with_a_crossfade() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    for json in [
+        r#"{"type":"project.update","transition":{"kind":"fade","duration_ms":1000}}"#,
+        r#"{"type":"source.create","name":"Bg","kind":{"type":"image","path":"/bg.png"}}"#,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"Bg"}"#,
+        r#"{"type":"theme.create","name":"Sermon"}"#,
+        r#"{"type":"source.set_theme_file","source":"Bg","theme":"Sermon","path":"/sermon.png"}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    r.set_image(
+        std::path::Path::new("/bg.png"),
+        4,
+        4,
+        &[0, 255, 0, 255].repeat(16),
+    );
+    r.set_image(
+        std::path::Path::new("/sermon.png"),
+        4,
+        4,
+        &[0, 0, 255, 255].repeat(16),
+    );
+    r.set_live_at(0, 0, &live);
+    let before = program_pixel(&mut r, &project, &live, |s| s + 5000);
+    assert!(near(before, [0, 255, 0, 255], 2), "before {before:?}");
+
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"theme.set","theme":"Sermon"}"#,
+    );
+    r.set_live_at(0, 0, &live);
+    let half = program_pixel(&mut r, &project, &live, |s| s + 500);
+    let end = program_pixel(&mut r, &project, &live, |s| s + 2000);
+    assert!(near(half, [0, 188, 188, 255], 2), "half {half:?}");
+    assert!(near(end, [0, 0, 255, 255], 2), "end {end:?}");
+}
+
 #[test]
 fn panic_shows_black_or_the_logo() {
     let mut r = renderer_or_skip!();

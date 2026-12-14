@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use probs_core::clock;
-use probs_core::ids::{OutputId, SceneId, ScreenId, SourceId};
+use probs_core::ids::{OutputId, SceneId, ScreenId, SourceId, ThemeId};
 use probs_core::model::Mode;
 use probs_core::{EngineHandle, Snapshot};
 
@@ -117,15 +117,17 @@ pub enum RenderMessage {
     DetachOutput(OutputId),
     /// Draw this scene of this screen for the canvas editor, or stop.
     Editor(Option<(ScreenId, SceneId)>),
-    /// A new frame of a video source (sRGB BGRA rows).
+    /// A new frame of a video source (sRGB BGRA rows): of its file for
+    /// `theme` (FB-20; [`ThemeId::DEFAULT`]: its own file, or a live input).
     VideoFrame {
         source: SourceId,
+        theme: ThemeId,
         width: u32,
         height: u32,
         bgra: Arc<Vec<u8>>,
     },
-    /// The video source is no longer played.
-    VideoGone(SourceId),
+    /// The video source's file for a theme is no longer played.
+    VideoGone(SourceId, ThemeId),
     /// The images of a slideshow folder, in show order.
     SlideFolder {
         folder: PathBuf,
@@ -460,11 +462,14 @@ impl Loop {
             }
             RenderMessage::VideoFrame {
                 source,
+                theme,
                 width,
                 height,
                 bgra,
-            } => self.renderer.set_video_frame(source, width, height, &bgra),
-            RenderMessage::VideoGone(source) => self.renderer.remove_video(source),
+            } => self
+                .renderer
+                .set_video_frame(source, theme, width, height, &bgra),
+            RenderMessage::VideoGone(source, theme) => self.renderer.remove_video(source, theme),
             RenderMessage::SlideFolder { folder, files } => {
                 self.renderer.set_slide_folder(folder, files);
             }
@@ -615,12 +620,16 @@ impl Loop {
                 now_ms,
             );
             if snap.project.mode_of(screen) == Mode::Studio {
-                self.renderer.render_scene(
+                // A cued scene shows as it will look after the take: in the
+                // theme it puts on air (FB-20).
+                let theme = snap.project.theme_of(live.preview, snap.live.theme);
+                self.renderer.render_scene_in(
                     &mut encoder,
                     preview,
                     &snap.project,
                     screen,
                     live.preview,
+                    theme,
                 );
             }
             self.renderer.compositor.queue().submit([encoder.finish()]);

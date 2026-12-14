@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::bible::RefStyle;
 use crate::command::Presenting;
 use crate::engine::Snapshot;
-use crate::ids::{EntryId, MessageId, SceneId, ScreenId, SectionId, SongId, TimerId};
+use crate::ids::{EntryId, MessageId, SceneId, ScreenId, SectionId, SongId, ThemeId, TimerId};
 use crate::live::Panic;
-use crate::model::{Mode, SceneSection, TimerKind};
+use crate::model::{Mode, SceneSection, Theme, TimerKind};
 use crate::props::Rgba;
 use crate::timers::{self, TimerFormat};
 
@@ -35,6 +35,13 @@ pub struct Status {
     pub presenting: Presenting,
     /// Whether any output of this Mac is on air.
     pub outputs_engaged: bool,
+    /// The themes in menu order, the default one first, named "Default"
+    /// (FB-20).
+    #[serde(default)]
+    pub themes: Vec<Theme>,
+    /// The theme on air.
+    #[serde(default)]
+    pub theme: ThemeId,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -232,6 +239,13 @@ pub fn status(snapshot: &Snapshot, now_ms: u64, wall_ms: u64) -> Status {
             .map(str::to_owned),
         presenting: live.presenting,
         outputs_engaged: snapshot.outputs.any_engaged(project, live),
+        themes: std::iter::once(Theme {
+            id: ThemeId::DEFAULT,
+            name: "Default".into(),
+        })
+        .chain(project.themes.iter().cloned())
+        .collect(),
+        theme: live.theme,
     }
 }
 

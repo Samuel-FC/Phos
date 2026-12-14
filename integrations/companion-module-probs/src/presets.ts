@@ -120,6 +120,14 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 	messages.push(button('message_hide', 'Hide the stage message', 'HIDE\nMESSAGE', 'message_hide'))
 	light('message_hide', 'message_on_air', { message: '' }, WARN)
 
+	// Themes (FB-20), once there is more than the default one.
+	const themes: string[] = []
+	for (const theme of (status.themes ?? []).length > 1 ? (status.themes ?? []) : []) {
+		const id = button(`theme_${theme.id}`, `Theme: ${theme.name}`, theme.name, 'theme_set', { theme: theme.id }, DARK, '14')
+		light(id, 'theme_on_air', { theme: theme.id }, ACTIVE)
+		themes.push(id)
+	}
+
 	const panic = [
 		button('panic_black', 'Panic: black on every screen', 'BLACK', 'screen_panic', { screen: '', to: 'black' }, 0x000000),
 		button('panic_logo', 'Panic: logo on every screen', 'LOGO', 'screen_panic', { screen: '', to: 'logo' }),
@@ -136,6 +144,7 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 		{ id: 'bible', name: 'Bible', definitions: [simple('bible', 'Bible', bible)] },
 		{ id: 'timers', name: 'Timers', definitions: [simple('timers', 'Timers', timers)] },
 		{ id: 'messages', name: 'Stage messages', definitions: [simple('messages', 'Stage messages', messages)] },
+		{ id: 'themes', name: 'Themes', definitions: [simple('themes', 'Themes', themes)] },
 		{ id: 'panic', name: 'Panic', definitions: [simple('panic', 'Panic', panic)] },
 	]
 	return { structure, presets }

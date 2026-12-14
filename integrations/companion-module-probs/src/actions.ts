@@ -271,6 +271,11 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 			options: [],
 			callback: async () => send({ type: 'message.hide' }),
 		},
+		theme_set: {
+			name: 'Theme: put on air',
+			options: [listField('theme', 'Theme', status.themes ?? [])],
+			callback: async ({ options }) => send({ type: 'theme.set', theme: str(options, 'theme') }),
+		},
 		command: {
 			name: 'Any ProBS command (JSON)',
 			description: 'Every command is listed in the ProBS API docs (Settings → Remote control → Open the API docs).',

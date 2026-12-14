@@ -214,3 +214,14 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - **Inputs run while placed:** a camera, screen capture or NDI input runs while its element is placed in any scene, so it is ready when the scene is taken; its pictures reach the render thread only while its scene is on a program, in a preview, fading out or in the canvas editor, so an unseen camera does not redraw every screen. Failed or lost inputs are tried again every 2 s.
   - **Objective-C exceptions** from AVFoundation (a format a device refuses) are caught (`objc2`'s `exception` feature) and shown as the input's error, so a camera cannot take ProBS down.
 - **Consequences:** NDI pictures cross the CPU (read back, copied, converted by NDI). On an M1 Pro a debug build runs a camera, a screen capture and NDI out and in at about 80 % of one core, most of it NDI's own work. GPU conversion to UYVY (planned for DeckLink, M7-02) can halve that later. Sound over NDI comes with M7-08.
+
+## ADR-022: Themes are resolved when drawn, one theme is on air, and scene actions run on the program change
+- **Date:** 2026-12-14 · **Status:** Accepted
+- **Context:** FB-20. The church shows the same scenes with other backgrounds for a series or a season ("Sermon", "Easter"). Copying scenes per theme would multiply the scene list and every later edit. Samuel also wants a scene to switch the theme (and start a timer) when it goes on air.
+- **Decision (Samuel's answers, 2026-12-14):**
+  - **A theme is a set of files, not a set of scenes:** an image, video or slideshow element can have a file per theme; elements without one keep their own file. A screen's override of the element still wins.
+  - **One theme on air** for every screen (`LiveState.theme`), switched from the toolbar ("Theme: Sermon ▾"), the Themes tab, the remote and Companion. "Default" is built in and cannot be renamed or deleted.
+  - **Resolved when drawn, never copied:** paths are swapped at draw and load time (`Source::kind_in`), every theme's files are preloaded, and video players and textures are keyed per theme. Files stay referenced by path and watched (golden rule).
+  - **A switch crossfades** with each screen's own transition, from the old theme's picture to the new one.
+  - **Scene actions** (Set theme; Timer start, stop, reset, set) run when a command really changes a program to the scene: the click in Direct mode, the Transition in Studio mode; once per command across linked screens. Preview shows a cued scene in the theme it will set.
+- **Consequences:** A theme with large videos costs a decoder per theme only while shown (preloading is for images and slideshow folders). The project file stays small and portable; old projects load unchanged (every new field has a default). Removing a theme cannot leave dangling references, because `theme.delete` removes its files and actions.
