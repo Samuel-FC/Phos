@@ -420,6 +420,8 @@ impl App {
                     name: d.name.clone(),
                     size: d.size,
                     hosts_control: d.hosts_control,
+                    frame: d.frame,
+                    hz: d.hz,
                 })
                 .collect();
         }

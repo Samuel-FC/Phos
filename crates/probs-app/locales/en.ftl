@@ -29,7 +29,6 @@ redo = Redo
 add-screen = + Screen
 screen-default-name = Screen { $n }
 screen-settings = Settings
-screen-settings-title = Screen: { $name }
 linked-on-hint = Linked: switches scenes together with the other linked screens. Click to unlink.
 linked-off-hint = Not linked: switches scenes on its own. Click to link it with the other linked screens.
 output-dot-placeholder-hint = No outputs: this screen shows on the monitors only. Click to add a display in its settings.
@@ -615,3 +614,13 @@ input-sound-matching = Matching: { $input }
 input-sound-gone = Sound input not connected
 input-sound-input-hint = The Mac sound input this camera's sound comes from
 input-sound-none = No sound input with this camera's name: choose one
+
+## Screens & Outputs (M7-09)
+screens-title = Screens & Outputs
+screens-list = SCREENS
+this-mac = THIS MAC
+display-has-controls = ProBS
+this-mac-sound = { $count } sound outputs
+this-mac-ndi = NDI Runtime installed
+scenes-skipped = SCENES SKIPPED ON THIS SCREEN
+scenes-skipped-hint = Click a scene to skip it here: a linked switch to it leaves this screen as it is

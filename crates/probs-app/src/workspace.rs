@@ -46,6 +46,7 @@ mod bible;
 mod inputs;
 mod lyrics;
 mod screen_header;
+mod screens;
 
 pub(crate) use bible::open_bibles;
 mod text_style;
@@ -194,13 +195,16 @@ pub(crate) enum FileAction {
 }
 
 /// A connected display, as the output pickers list it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DisplayChoice {
     pub(crate) uuid: String,
     pub(crate) name: String,
     pub(crate) size: [u32; 2],
     /// This window is on it: an output there covers the controls.
     pub(crate) hosts_control: bool,
+    /// Where macOS arranges it, in points: x, y, width, height.
+    pub(crate) frame: [f32; 4],
+    pub(crate) hz: Option<u32>,
 }
 
 pub(crate) struct Workspace {
@@ -2921,20 +2925,7 @@ impl Workspace {
             }
         }
 
-        if let Some(id) = self.screen_settings
-            && let Some(screen) = snap.project.screen(id)
-        {
-            let mut open = true;
-            egui::Window::new(tf("screen-settings-title", &[("name", &screen.name)]))
-                .id(egui::Id::unique("screen-settings"))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| self.screen_settings_ui(ui, screen));
-            if !open {
-                self.screen_settings = None;
-            }
-        }
+        self.screens_window(ctx, snap);
 
         if let Some(message) = self.dialog.clone() {
             let modal = egui::Modal::new(egui::Id::unique("notice")).show(ctx, |ui| {
@@ -3077,6 +3068,8 @@ impl Workspace {
 
                 ui.label(t("audio"));
                 ui.horizontal(|ui| {
+                    // The theme draws a slider's rail in the panel colour.
+                    ui.visuals_mut().widgets.inactive.bg_fill = palette::BORDER;
                     let mut gain = screen.audio.gain_db;
                     let slider = ui.add_enabled(
                         !screen.audio.muted,

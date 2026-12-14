@@ -33,6 +33,10 @@ pub(crate) struct Display {
     pub(crate) size: [u32; 2],
     /// The control window is on this display.
     pub(crate) hosts_control: bool,
+    /// Where macOS arranges it, in points: x, y, width, height (M7-09).
+    pub(crate) frame: [f32; 4],
+    /// Its refresh rate in Hz, when known.
+    pub(crate) hz: Option<u32>,
     monitor: MonitorHandle,
 }
 
@@ -189,6 +193,15 @@ impl OutputWindows {
                 let id = monitor.native_id();
                 let uuid = probs_platform_macos::displays::display_uuid(id)?;
                 let size = monitor.size();
+                let scale = monitor.scale_factor().max(0.1) as f32;
+                let position = monitor.position();
+                let frame = [
+                    position.x as f32 / scale,
+                    position.y as f32 / scale,
+                    size.width as f32 / scale,
+                    size.height as f32 / scale,
+                ];
+                let hz = monitor.refresh_rate_millihertz().map(|m| (m + 500) / 1000);
                 Some(Display {
                     uuid,
                     name: probs_platform_macos::displays::display_name(id)
@@ -196,6 +209,8 @@ impl OutputWindows {
                         .unwrap_or_else(|| "Display".to_owned()),
                     size: [size.width, size.height],
                     hosts_control: control_display == Some(id),
+                    frame,
+                    hz,
                     monitor,
                 })
             })

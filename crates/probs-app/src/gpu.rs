@@ -794,12 +794,24 @@ mod tests {
             let command: probs_core::Command = serde_json::from_value(command).unwrap();
             h.execute(command, probs_core::Origin::Ui).unwrap();
         }
-        workspace.displays = vec![crate::workspace::DisplayChoice {
-            uuid: "0000-TEST".into(),
-            name: "LED processor".into(),
-            size: [3840, 1080],
-            hosts_control: false,
-        }];
+        workspace.displays = vec![
+            crate::workspace::DisplayChoice {
+                uuid: "built-in".into(),
+                name: "Built-in Retina Display".into(),
+                size: [3024, 1964],
+                hosts_control: true,
+                frame: [0.0, 0.0, 1512.0, 982.0],
+                hz: Some(120),
+            },
+            crate::workspace::DisplayChoice {
+                uuid: "0000-TEST".into(),
+                name: "LED processor".into(),
+                size: [3840, 1080],
+                hosts_control: false,
+                frame: [1512.0, -200.0, 3840.0, 1080.0],
+                hz: Some(50),
+            },
+        ];
         let mut workspace = ui::UiState {
             workspace: Some(workspace),
             api_status: Some("API on port 7070".into()),
