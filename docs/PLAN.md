@@ -141,7 +141,7 @@ Each task below is one Trello card. Card names are prefixed with the ID, e.g. `M
 | ID | Task | Category | Acceptance criteria |
 |---|---|---|---|
 | M7-01 | DeckLink SDK FFI crate and device enumeration | Outputs | Devices, sub-devices and modes listed. Clear message when Desktop Video is missing. |
-| M7-02 | DeckLink playout per connector | Outputs | GPU conversion to UYVY/v210, scheduled playback, no drops at 1080p50 and 2160p50, embedded audio. |
+| M7-02 | DeckLink playout per connector | Outputs | The screen's mode or a chosen one (scaled), scheduled playback, no drops at 1080p50 and 2160p50. Fill only; no embedded audio yet (M7-10, M7-11). |
 | M7-03 | DeckLink input source | Inputs & Media | Capture as a source with mode auto-detect. |
 | M7-04 | NDI runtime loading and NDI output per screen | Outputs | "ProBS – <screen>" visible in NDI tools, with audio. Install hint when the runtime is missing. |
 | M7-05 | NDI input source | Inputs & Media | Browse and receive sources. Low latency. |
@@ -149,6 +149,8 @@ Each task below is one Trello card. Card names are prefixed with the ID, e.g. `M
 | M7-07 | Screen and window capture source (ScreenCaptureKit) | Inputs & Media | Pick a display or window. Permission handled. |
 | M7-08 | Audio routing per screen and embedding into DeckLink/NDI | Audio | Per-screen bus → device and/or embedded channels. Meters. |
 | M7-09 | Screens & Outputs settings UI | UI/UX | Assign targets, modes, fps and the display arrangement view. Per-machine device mapping. |
+| M7-10 | DeckLink fill and key | Outputs | A screen out as fill on one connector and its transparency (key) on another, frame-locked, for an ATEM's downstream or upstream keyer (lyrics over cameras on the livestream). Soon needed: the church is switching to an ATEM. |
+| M7-11 | DeckLink audio embedding | Audio | A screen's program sound embedded on SDI channels 1–2, after its fader and mute, as one more bus per output (ADR-023). |
 
 ### M8 · Hardening & v1.0
 | ID | Task | Category | Acceptance criteria |

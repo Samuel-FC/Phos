@@ -154,6 +154,10 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-14 | FB-21: live vs recorded in the Elements tab | The "Inputs" filter becomes **Live video**, next to Video (files only). Live tiles show a LIVE badge, the input type and the device, with its signal state. |
 | 2026-12-14 | FB-21: order | **Next, before FB-18**, as its own rc, so the DeckLink input (M7 rc 3) is built straight into the Input picker. |
 | 2026-12-14 | FB-18: batch actions | **Scenes:** Delete, Duplicate, Move to a section, Skip or Include on this screen, drag to reorder. **Layers:** Delete, Show or Hide, Lock or Unlock, move together on the canvas (mouse or arrow keys). **Playlists:** Remove, drag to reorder. **Elements:** Delete, Add to the current scene, change a shared property at once (for example one font for several text elements). |
+| 2026-12-14 | M7 rc 3: DeckLink connectors | **Outputs and inputs:** any connector of the 8K Pro can be a ProBS output (a screen over SDI) or an input (a camera as a Live video element), as Desktop Video Setup's profile allows. |
+| 2026-12-14 | M7 rc 3: fill and key | **Fill only for now.** Fill and key (the picture on one connector, its transparency on another, for keying lyrics over cameras in an ATEM) is planned as **M7-10**: the church will soon switch to an ATEM for the livestream. |
+| 2026-12-14 | M7 rc 3: DeckLink video mode | **The screen's, changeable:** an output follows its screen's canvas and frame rate (1920×1080 at 50 fps → 1080p50); its settings can pick another mode the card offers, and ProBS scales the picture to it. |
+| 2026-12-14 | M7 rc 3: SDI audio | **No SDI audio yet:** DeckLink outputs carry pictures only. Embedding a screen's sound is planned as **M7-11**. |
 | 2026-12-14 | FB-22: DeckLink driver versions | The church runs Desktop Video **14.x** (about 14.6); ProBS must work from 14.0 on, while Samuel's Mac has the 16.6 SDK. |
 
 ## 3. Derived functional rules
