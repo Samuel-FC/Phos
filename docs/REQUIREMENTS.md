@@ -145,6 +145,11 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-14 | FB-20: themes, where they are switched | **Both:** a toolbar indicator ("Theme: Sermon ▾", with Manage Themes…) and a Themes tab in the dock with a button per theme. |
 | 2026-12-14 | FB-20: scene actions, first version | **Set theme and Timers** (start, stop, reset, set). An action runs when its scene goes live on program (Direct: on the click; Studio: on the Transition), once per take, also across linked screens. In Studio mode, Preview shows a cued scene in the theme it sets. A theme change crossfades with each screen's transition. |
 | 2026-12-14 | Order after M7 rc 1 | **rc A:** FB-16, FB-17 (remote always Direct), FB-19 (song editor without a height limit); **rc B:** FB-20 themes and scene actions; then **M7 rc 2**; then **FB-18** multi-select. |
+| 2026-12-14 | M7-08: sound controls and meters | **The Audio tab and a mini meter:** the Audio tab in the dock gets a strip per screen (level meter, fader, mute, its sound outputs); each screen column shows a thin meter beside its LIVE monitor. |
+| 2026-12-14 | M7-08: sound over NDI | An NDI output **always** carries its screen's program sound, after the screen's fader and mute; a receiver can ignore it. |
+| 2026-12-14 | M7-08: where a camera's sound comes from | With "Play its sound" on, a camera or capture-card element uses the **Mac sound input with the same name** as the camera (capture cards appear as both); the Inspector can choose any other sound input. |
+| 2026-12-14 | M7-09: Screens & Outputs | **One window, like the Settings mockup:** the screen list on the left, the devices detected on this Mac, then the chosen screen's settings and outputs. A column's gear opens it at that screen; the small per-screen window goes away. |
+| 2026-12-14 | Inbox: "Switching Video input source" | No description yet; Samuel will describe it on the card, and it is classified then. |
 
 ## 3. Derived functional rules
 
