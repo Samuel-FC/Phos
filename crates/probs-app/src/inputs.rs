@@ -11,6 +11,12 @@
 //!
 //! The pickers' lists (cameras, windows, NDI sources) are refreshed in the
 //! background ([`Devices`]).
+//!
+//! Sound (M7-08): every input has a [`LiveVoice`] that the sound side
+//! attaches to the buses of the screens it is on air on, when its "Play its
+//! sound" is on. An NDI source brings its sound with its pictures; a camera
+//! records a Mac sound input (the one with its name, or the one chosen),
+//! which needs the Microphone permission.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,11 +32,13 @@ use probs_core::ids::{SceneId, ScreenId, SourceId, ThemeId};
 use probs_core::live::LiveState;
 use probs_core::model::{Project, SourceKind};
 use probs_media::VideoFrame;
+use probs_media::audio::{LiveVoice, Resampler};
 use probs_media::live::{
     CameraDevice, Cameras, Capture, CaptureMode, FrameSink, OpenError, ScreenTarget, Screens,
     WindowInfo,
 };
 use probs_ndi_sys::{LoadError, Ndi, Received};
+use probs_platform_macos::audio::{self as mac_audio, AudioDevice, InputStream};
 use probs_platform_macos::permissions::{self, Permission, Status};
 use probs_render::thread::{Editor, RenderMessage};
 
@@ -64,6 +72,19 @@ pub(crate) enum InputStatus {
 }
 
 pub(crate) type InputStatuses = Arc<Mutex<HashMap<SourceId, InputStatus>>>;
+
+/// How a camera's sound is doing, while it plays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SoundIn {
+    /// Recording this sound input (its name).
+    Recording(String),
+    /// No sound input has the camera's name (or the chosen one is gone).
+    NoInput,
+    NeedsPermission,
+    Failed(String),
+}
+
+pub(crate) type SoundStatuses = Arc<Mutex<HashMap<SourceId, SoundIn>>>;
 
 /// Whether this kind of element is a live input.
 pub(crate) fn is_input(kind: &SourceKind) -> bool {
@@ -147,6 +168,25 @@ struct Running {
     state: State,
     /// When it last started capturing (shared clock ms).
     since_ms: u64,
+    /// Its sound, played where the sound side attaches it.
+    voice: Arc<LiveVoice>,
+    /// A camera's sound input, while its sound plays.
+    mic: Option<Mic>,
+}
+
+/// A camera's sound input (M7-08).
+enum Mic {
+    Recording {
+        /// The `sound_input` it was opened for (empty: by name).
+        chosen: String,
+        uid: String,
+        name: String,
+        _stream: InputStream,
+    },
+    Waiting {
+        until: Instant,
+        why: SoundIn,
+    },
 }
 
 /// The live inputs, followed by the media thread.
@@ -159,6 +199,9 @@ pub(crate) struct Inputs {
     running: HashMap<SourceId, Running>,
     /// Permissions asked for in this run (macOS asks only once anyway).
     asked: HashSet<Permission>,
+    sounds: SoundStatuses,
+    /// The sound inputs, read when a camera's sound needs one.
+    sound_inputs: Option<(Instant, Vec<AudioDevice>)>,
 }
 
 impl Inputs {
@@ -168,6 +211,7 @@ impl Inputs {
         render: Sender<RenderMessage>,
         editor: Editor,
         statuses: InputStatuses,
+        sounds: SoundStatuses,
     ) -> Self {
         Self {
             cameras,
@@ -177,7 +221,17 @@ impl Inputs {
             statuses,
             running: HashMap::new(),
             asked: HashSet::new(),
+            sounds,
+            sound_inputs: None,
         }
+    }
+
+    /// Every running input's sound, for the sound side to place.
+    pub(crate) fn voices(&self) -> HashMap<SourceId, Arc<LiveVoice>> {
+        self.running
+            .iter()
+            .map(|(id, r)| (*id, Arc::clone(&r.voice)))
+            .collect()
     }
 
     /// Starts and stops inputs to match the project and shows the ones on
@@ -192,10 +246,12 @@ impl Inputs {
             .map(|e| (e.screen, e.scene));
         let shown = shown_sources(&snap.project, &snap.live, editor);
 
+        // Only a change to the picture restarts an input; its sound
+        // settings change in place.
         let stale: Vec<SourceId> = self
             .running
             .iter()
-            .filter(|(id, r)| placed.get(*id) != Some(&r.kind))
+            .filter(|(id, r)| placed.get(*id).map(picture) != Some(picture(&r.kind)))
             .map(|(id, _)| *id)
             .collect();
         for id in stale {
@@ -210,8 +266,13 @@ impl Inputs {
         }
         let now = Instant::now();
         for (id, kind) in &placed {
+            if let Some(running) = self.running.get_mut(id) {
+                running.kind.clone_from(kind);
+            }
             self.running.entry(*id).or_insert_with(|| Running {
                 kind: kind.clone(),
+                voice: LiveVoice::new(),
+                mic: None,
                 feed: Arc::new(Feed {
                     source: *id,
                     render: self.render.clone(),
@@ -234,6 +295,7 @@ impl Inputs {
         for (id, running) in &self.running {
             running.feed.show(shown.contains(id));
         }
+        self.follow_mics(now);
 
         // Statuses: every input element, placed or not.
         let mut statuses: HashMap<SourceId, InputStatus> = snap
@@ -281,7 +343,8 @@ impl Inputs {
             State::Waiting { .. } => {
                 let kind = running.kind.clone();
                 let sink = running.feed.sink();
-                Some(match self.open(&kind, sink) {
+                let voice = Arc::clone(&running.voice);
+                Some(match self.open(&kind, sink, &voice) {
                     Ok(result) => State::Opening(result),
                     Err(why) => State::Waiting {
                         until: now + Duration::from_secs(1),
@@ -295,6 +358,119 @@ impl Inputs {
         }
     }
 
+    /// Records the sound input of each camera whose sound plays; stops the
+    /// others.
+    fn follow_mics(&mut self, now: Instant) {
+        let mut sounds = HashMap::new();
+        let ids: Vec<SourceId> = self.running.keys().copied().collect();
+        for id in ids {
+            let Some(running) = self.running.get(&id) else {
+                continue;
+            };
+            let SourceKind::Camera {
+                name,
+                sound: true,
+                sound_input,
+                ..
+            } = &running.kind
+            else {
+                if let Some(running) = self.running.get_mut(&id) {
+                    running.mic = None;
+                }
+                continue;
+            };
+            if !running.voice.wanted() {
+                if let Some(running) = self.running.get_mut(&id) {
+                    running.mic = None;
+                }
+                continue;
+            }
+            let (camera, chosen) = (name.clone(), sound_input.clone());
+            let voice = Arc::clone(&running.voice);
+            let recording = match &running.mic {
+                Some(Mic::Recording {
+                    chosen: was, uid, ..
+                }) => Some((*was == chosen, uid.clone())),
+                _ => None,
+            };
+            let waiting = matches!(&running.mic, Some(Mic::Waiting { until, .. }) if now < *until);
+            let keep = match recording {
+                Some((same, uid)) => same && self.input_connected(&uid, now),
+                None => waiting,
+            };
+            if !keep {
+                let mic = self.open_mic(&camera, &chosen, &voice, now);
+                if let Some(running) = self.running.get_mut(&id) {
+                    running.mic = Some(mic);
+                }
+            }
+            let status = match self.running.get(&id).and_then(|r| r.mic.as_ref()) {
+                Some(Mic::Recording { name, .. }) => SoundIn::Recording(name.clone()),
+                Some(Mic::Waiting { why, .. }) => why.clone(),
+                None => continue,
+            };
+            sounds.insert(id, status);
+        }
+        *self.sounds.lock().unwrap_or_else(PoisonError::into_inner) = sounds;
+    }
+
+    fn open_mic(
+        &mut self,
+        camera: &str,
+        chosen: &str,
+        voice: &Arc<LiveVoice>,
+        now: Instant,
+    ) -> Mic {
+        let wait = |why| Mic::Waiting {
+            until: now + RETRY,
+            why,
+        };
+        let inputs = self.sound_inputs(now, true);
+        let Some(input) = sound_input_for(&inputs, camera, chosen) else {
+            return wait(SoundIn::NoInput);
+        };
+        if self.permitted(Permission::Microphone).is_err() {
+            return wait(SoundIn::NeedsPermission);
+        }
+        match mac_audio::record(&input.uid, Arc::clone(voice)) {
+            Ok(stream) => {
+                tracing::info!(input = %input.name, "recording a camera's sound");
+                Mic::Recording {
+                    chosen: chosen.to_owned(),
+                    uid: input.uid.clone(),
+                    name: input.name.clone(),
+                    _stream: stream,
+                }
+            }
+            Err(why) => {
+                tracing::warn!(input = %input.name, %why, "cannot record the sound input");
+                wait(SoundIn::Failed(why))
+            }
+        }
+    }
+
+    /// Whether the sound input `uid` is still connected (read every few
+    /// seconds).
+    fn input_connected(&mut self, uid: &str, now: Instant) -> bool {
+        self.sound_inputs(now, false).iter().any(|d| d.uid == uid)
+    }
+
+    /// The sound inputs, read again when older than [`REFRESH`] (or, with
+    /// `fresh`, always: a camera looks for its input).
+    fn sound_inputs(&mut self, now: Instant, fresh: bool) -> Vec<AudioDevice> {
+        let stale = self
+            .sound_inputs
+            .as_ref()
+            .is_none_or(|(at, _)| fresh || now.duration_since(*at) >= REFRESH);
+        if stale {
+            self.sound_inputs = Some((now, mac_audio::input_devices()));
+        }
+        self.sound_inputs
+            .as_ref()
+            .map(|(_, list)| list.clone())
+            .unwrap_or_default()
+    }
+
     /// Starts opening an input on a thread of its own, unless something
     /// stands in its way (a permission, the NDI runtime).
     #[allow(clippy::type_complexity)]
@@ -302,6 +478,7 @@ impl Inputs {
         &mut self,
         kind: &SourceKind,
         sink: FrameSink,
+        voice: &Arc<LiveVoice>,
     ) -> Result<Receiver<Result<Box<dyn Capture>, InputStatus>>, InputStatus> {
         type Opener = Box<dyn FnOnce() -> Result<Box<dyn Capture>, OpenError> + Send>;
         let opener: Opener = match kind {
@@ -309,6 +486,7 @@ impl Inputs {
                 device_uid,
                 name,
                 format,
+                ..
             } => {
                 self.permitted(Permission::Camera)?;
                 let cameras = Arc::clone(&self.cameras);
@@ -324,6 +502,7 @@ impl Inputs {
                 display_uuid,
                 window,
                 cursor,
+                sound,
             } => {
                 let target = match window {
                     Some(w) => ScreenTarget::Window {
@@ -336,9 +515,18 @@ impl Inputs {
                 self.permitted(Permission::ScreenRecording)?;
                 let screens = Arc::clone(&self.screens);
                 let cursor = *cursor;
-                Box::new(move || screens.open(&target, cursor, sink))
+                // Its sound is set up when it starts (a change restarts it).
+                let sound: Option<probs_media::SoundSink> = sound.then(|| {
+                    let voice = Arc::clone(voice);
+                    Arc::new(move |samples: &[f32]| {
+                        if voice.wanted() {
+                            voice.push(samples);
+                        }
+                    }) as probs_media::SoundSink
+                });
+                Box::new(move || screens.open(&target, cursor, sink, sound))
             }
-            SourceKind::NdiIn { name } => {
+            SourceKind::NdiIn { name, .. } => {
                 if name.is_empty() {
                     return Err(InputStatus::NotConnected);
                 }
@@ -347,7 +535,8 @@ impl Inputs {
                     LoadError::Unusable(why) => InputStatus::Failed(why),
                 })?;
                 let name = name.clone();
-                Box::new(move || NdiInput::open(ndi, &name, sink))
+                let voice = Arc::clone(voice);
+                Box::new(move || NdiInput::open(ndi, &name, sink, voice))
             }
             // DeckLink inputs come with M7-03.
             _ => return Err(InputStatus::NotConnected),
@@ -402,6 +591,49 @@ fn status(running: &Running) -> InputStatus {
             }
         }
     }
+}
+
+/// What decides an input's picture: its kind without the sound settings.
+fn picture(kind: &SourceKind) -> SourceKind {
+    let mut kind = kind.clone();
+    match &mut kind {
+        SourceKind::Camera {
+            sound, sound_input, ..
+        } => {
+            *sound = false;
+            sound_input.clear();
+        }
+        SourceKind::NdiIn { sound, .. } | SourceKind::DeckLinkIn { sound, .. } => *sound = false,
+        // A screen capture's sound is set up when it starts.
+        _ => {}
+    }
+    kind
+}
+
+/// The sound input for a camera: the chosen one, else the one with the
+/// camera's name (a capture card's sound has its name; a name that starts
+/// with the other's counts, "Cam Link 4K" and "Cam Link 4K Audio").
+fn sound_input_for<'a>(
+    inputs: &'a [AudioDevice],
+    camera: &str,
+    chosen: &str,
+) -> Option<&'a AudioDevice> {
+    if !chosen.is_empty() {
+        return inputs.iter().find(|d| d.uid == chosen);
+    }
+    let camera = camera.trim().to_lowercase();
+    if camera.is_empty() {
+        return None;
+    }
+    inputs
+        .iter()
+        .find(|d| d.name.trim().to_lowercase() == camera)
+        .or_else(|| {
+            inputs.iter().find(|d| {
+                let name = d.name.trim().to_lowercase();
+                !name.is_empty() && (name.starts_with(&camera) || camera.starts_with(&name))
+            })
+        })
 }
 
 /// The input elements placed in a scene of any screen.
@@ -465,7 +697,12 @@ struct NdiInput {
 }
 
 impl NdiInput {
-    fn open(ndi: Arc<Ndi>, name: &str, sink: FrameSink) -> Result<Box<dyn Capture>, OpenError> {
+    fn open(
+        ndi: Arc<Ndi>,
+        name: &str,
+        sink: FrameSink,
+        voice: Arc<LiveVoice>,
+    ) -> Result<Box<dyn Capture>, OpenError> {
         let receiver = probs_ndi_sys::Receiver::new(ndi, name, "ProBS")
             .ok_or_else(|| OpenError::Failed("NDI could not receive".into()))?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -473,16 +710,26 @@ impl NdiInput {
         let thread = std::thread::Builder::new()
             .name("probs-ndi-in".into())
             .spawn(move || {
+                let mut resampler = Resampler::new();
                 while !running.load(Ordering::Relaxed) {
-                    if let Received::Video(frame) = receiver.capture(100)
-                        && let Some(bgra) = frame.to_bgra()
-                    {
-                        sink(VideoFrame {
-                            pts_ms: 0,
-                            width: frame.width(),
-                            height: frame.height(),
-                            bgra: Arc::new(bgra),
-                        });
+                    match receiver.capture(100, voice.wanted()) {
+                        Received::Video(frame) => {
+                            if let Some(bgra) = frame.to_bgra() {
+                                sink(VideoFrame {
+                                    pts_ms: 0,
+                                    width: frame.width(),
+                                    height: frame.height(),
+                                    bgra: Arc::new(bgra),
+                                });
+                            }
+                        }
+                        Received::Audio(sound) => {
+                            let planes: Vec<&[f32]> = (0..sound.channels().min(2))
+                                .filter_map(|c| sound.channel(c))
+                                .collect();
+                            voice.push(resampler.planar(&planes, sound.rate()));
+                        }
+                        Received::Nothing | Received::Error => {}
                     }
                 }
             })
@@ -513,6 +760,8 @@ pub(crate) struct Devices {
     pub(crate) windows: Option<Result<Vec<WindowInfo>, String>>,
     /// The NDI sources seen on the network; `None` without the runtime.
     pub(crate) ndi_sources: Option<Vec<String>>,
+    /// The Mac's sound inputs (a camera's sound, M7-08).
+    pub(crate) sound_inputs: Vec<AudioDevice>,
 }
 
 /// The pickers' lists, kept current by a thread of their own.
@@ -557,6 +806,7 @@ impl DeviceLists {
                         cameras: cameras.list(),
                         windows,
                         ndi_sources: finder.as_ref().map(probs_ndi_sys::Finder::sources),
+                        sound_inputs: mac_audio::input_devices(),
                     };
                     *current.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(devices);
                     drop(current);
@@ -586,6 +836,43 @@ impl DeviceLists {
 mod tests {
     use super::*;
     use probs_core::Command;
+
+    #[test]
+    fn a_camera_finds_its_sound_input_by_name() {
+        let device = |uid: &str, name: &str| AudioDevice {
+            uid: uid.into(),
+            name: name.into(),
+        };
+        let inputs = [
+            device("mic", "MacBook Pro Microphone"),
+            device("card", "Cam Link 4K Audio"),
+            device("hd60", "Game Capture HD60 X"),
+        ];
+        let find = |camera: &str, chosen: &str| {
+            sound_input_for(&inputs, camera, chosen).map(|d| d.uid.clone())
+        };
+        assert_eq!(find("Game Capture HD60 X", ""), Some("hd60".into()));
+        assert_eq!(find("Cam Link 4K", ""), Some("card".into()));
+        assert_eq!(find("FaceTime HD Camera", ""), None);
+        assert_eq!(find("FaceTime HD Camera", "mic"), Some("mic".into()));
+        assert_eq!(find("Cam Link 4K", "gone"), None);
+        // Sound settings do not restart the picture; a screen's do.
+        let camera = |sound| SourceKind::Camera {
+            device_uid: "c".into(),
+            name: "C".into(),
+            format: None,
+            sound,
+            sound_input: String::new(),
+        };
+        assert_eq!(picture(&camera(true)), picture(&camera(false)));
+        let capture = |sound| SourceKind::ScreenCapture {
+            display_uuid: "d".into(),
+            window: None,
+            cursor: false,
+            sound,
+        };
+        assert_ne!(picture(&capture(true)), picture(&capture(false)));
+    }
 
     #[test]
     fn inputs_run_when_placed_and_show_when_on_screen() {

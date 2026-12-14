@@ -8,6 +8,11 @@
 //! would otherwise move gigabytes a second.
 //!
 //! Capturing needs the Screen Recording permission ([`crate::permissions`]).
+//!
+//! With "Play its sound" (M7-08) the stream also captures sound: the
+//! display's, or the window's app's, at 48 kHz in stereo, without ProBS's
+//! own. ScreenCaptureKit hands it over as planar floats, which are
+//! interleaved for the sink.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +32,10 @@ use objc2_screen_capture_kit::{
     SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate,
     SCStreamOutput, SCStreamOutputType, SCWindow,
 };
-use probs_media::live::{Capture, FrameSink, OpenError, ScreenTarget, Screens, WindowInfo};
+use probs_media::audio::{CHANNELS, SAMPLE_RATE};
+use probs_media::live::{
+    Capture, FrameSink, OpenError, ScreenTarget, Screens, SoundSink, WindowInfo,
+};
 
 /// The largest capture, in pixels (larger displays are scaled down).
 const MAX_PIXELS: f64 = 2560.0 * 1440.0;
@@ -120,6 +128,7 @@ impl Screens for ScreenCaptureKit {
         target: &ScreenTarget,
         cursor: bool,
         sink: FrameSink,
+        sound: Option<SoundSink>,
     ) -> Result<Box<dyn Capture>, OpenError> {
         let content = shareable()?;
         let filter = match target {
@@ -180,9 +189,16 @@ impl Screens for ScreenCaptureKit {
             config.setShowsCursor(cursor);
             config.setQueueDepth(5);
             config.setIgnoreShadowsSingleWindow(true);
+            if sound.is_some() {
+                config.setCapturesAudio(true);
+                config.setSampleRate(SAMPLE_RATE as isize);
+                config.setChannelCount(CHANNELS as isize);
+                config.setExcludesCurrentProcessAudio(true);
+            }
         }
         let alive = Arc::new(AtomicBool::new(true));
-        let output = Output::new(sink);
+        let hears = sound.is_some();
+        let output = Output::new(sink, sound);
         let delegate = StreamDelegate::new(Arc::clone(&alive));
         // SAFETY: a filter and configuration made above; the delegate is
         // kept alive in `Stream`.
@@ -204,6 +220,17 @@ impl Screens for ScreenCaptureKit {
             )
         }
         .map_err(|e| e.localizedDescription().to_string())?;
+        if hears {
+            // SAFETY: as above, for the sound.
+            unsafe {
+                stream.addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(&*output),
+                    SCStreamOutputType::Audio,
+                    Some(&queue),
+                )
+            }
+            .map_err(|e| e.localizedDescription().to_string())?;
+        }
         let (tx, rx) = sync_channel(1);
         let started = RcBlock::new(move |error: *mut NSError| {
             // SAFETY: a valid error or null.
@@ -229,6 +256,9 @@ impl Screens for ScreenCaptureKit {
 
 struct OutputIvars {
     sink: FrameSink,
+    sound: Option<SoundSink>,
+    /// The first sound arrived (logged once).
+    heard: AtomicBool,
 }
 
 define_class!(
@@ -249,6 +279,17 @@ define_class!(
             sample: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
+            if kind == SCStreamOutputType::Audio {
+                if let Some(sound) = &self.ivars().sound
+                    && let Some(samples) = interleaved(sample)
+                {
+                    if !self.ivars().heard.swap(true, Ordering::Relaxed) {
+                        tracing::info!(samples = samples.len(), "screen capture sound started");
+                    }
+                    sound(&samples);
+                }
+                return;
+            }
             if kind != SCStreamOutputType::Screen {
                 return;
             }
@@ -264,9 +305,38 @@ define_class!(
     }
 );
 
+/// A sound sample buffer's samples, as interleaved stereo (it arrives as
+/// one run of floats per channel).
+fn interleaved(sample: &CMSampleBuffer) -> Option<Vec<f32>> {
+    // SAFETY: a valid sample buffer for the length of this call.
+    let (frames, data) = unsafe { (sample.num_samples(), sample.data_buffer()) };
+    let frames = usize::try_from(frames).ok().filter(|n| *n > 0)?;
+    let data = data?;
+    // SAFETY: a valid block buffer.
+    let bytes = unsafe { data.data_length() };
+    let mut planar = vec![0.0f32; bytes / size_of::<f32>()];
+    let channels = planar.len() / frames;
+    if channels == 0 {
+        return None;
+    }
+    let destination = std::ptr::NonNull::new(planar.as_mut_ptr().cast())?;
+    // SAFETY: `planar` has room for that many bytes.
+    let status = unsafe { data.copy_data_bytes(0, planar.len() * size_of::<f32>(), destination) };
+    if status != 0 {
+        return None;
+    }
+    let left = &planar[..frames];
+    let right = planar.get(frames..frames * 2).unwrap_or(left);
+    Some(left.iter().zip(right).flat_map(|(l, r)| [*l, *r]).collect())
+}
+
 impl Output {
-    fn new(sink: FrameSink) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(OutputIvars { sink });
+    fn new(sink: FrameSink, sound: Option<SoundSink>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OutputIvars {
+            sink,
+            sound,
+            heard: AtomicBool::new(false),
+        });
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }
     }
@@ -346,10 +416,17 @@ mod tests {
         let sink: FrameSink = Arc::new(move |frame| {
             let _ = tx.try_send(frame);
         });
-        let capture = ScreenCaptureKit.open(&ScreenTarget::Display(uuid), true, sink);
+        // Sound comes too (silence counts: buffers arrive either way).
+        let (sound_tx, sound_rx) = std::sync::mpsc::sync_channel(64);
+        let sound: SoundSink = Arc::new(move |samples: &[f32]| {
+            let _ = sound_tx.try_send(samples.len());
+        });
+        let capture = ScreenCaptureKit.open(&ScreenTarget::Display(uuid), true, sink, Some(sound));
         assert!(capture.is_ok(), "{:?}", capture.err());
         let frame = rx.recv_timeout(Duration::from_secs(5));
         assert!(frame.is_ok(), "no picture");
+        let heard = sound_rx.recv_timeout(Duration::from_secs(5));
+        assert!(heard.is_ok_and(|n| n > 0 && n % CHANNELS == 0), "no sound");
         if let Ok(frame) = frame {
             assert!(f64::from(frame.width) * f64::from(frame.height) <= MAX_PIXELS + 4096.0);
             assert_eq!(frame.bgra.len(), (frame.width * frame.height * 4) as usize);

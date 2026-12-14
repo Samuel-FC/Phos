@@ -213,7 +213,7 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - **NDI out:** the render thread reads the program back after each frame it draws (a *tap*, `RenderMessage::Tap`, at most three read-backs in flight, never waiting); a thread per output hands the newest picture to NDI as RGBX (opaque), paced by NDI's clock at the screen's rate, and repeats the last picture while nothing changes.
   - **Inputs run while placed:** a camera, screen capture or NDI input runs while its element is placed in any scene, so it is ready when the scene is taken; its pictures reach the render thread only while its scene is on a program, in a preview, fading out or in the canvas editor, so an unseen camera does not redraw every screen. Failed or lost inputs are tried again every 2 s.
   - **Objective-C exceptions** from AVFoundation (a format a device refuses) are caught (`objc2`'s `exception` feature) and shown as the input's error, so a camera cannot take ProBS down.
-- **Consequences:** NDI pictures cross the CPU (read back, copied, converted by NDI). On an M1 Pro a debug build runs a camera, a screen capture and NDI out and in at about 80 % of one core, most of it NDI's own work. GPU conversion to UYVY (planned for DeckLink, M7-02) can halve that later. Sound over NDI comes with M7-08.
+- **Consequences:** NDI pictures cross the CPU (read back, copied, converted by NDI). On an M1 Pro a debug build runs a camera, a screen capture and NDI out and in at about 80 % of one core, most of it NDI's own work. GPU conversion to UYVY (planned for DeckLink, M7-02) can halve that later. Sound over NDI came with M7-08 (ADR-023).
 
 ## ADR-022: Themes are resolved when drawn, one theme is on air, and scene actions run on the program change
 - **Date:** 2026-12-14 · **Status:** Accepted
@@ -225,3 +225,14 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - **A switch crossfades** with each screen's own transition, from the old theme's picture to the new one.
   - **Scene actions** (Set theme; Timer start, stop, reset, set) run when a command really changes a program to the scene: the click in Direct mode, the Transition in Studio mode; once per command across linked screens. Preview shows a cued scene in the theme it will set.
 - **Consequences:** A theme with large videos costs a decoder per theme only while shown (preloading is for images and slideshow folders). The project file stays small and portable; old projects load unchanged (every new field has a default). Removing a theme cannot leave dangling references, because `theme.delete` removes its files and actions.
+
+## ADR-023: Sound goes to one bus per consumer; live inputs play through a jitter buffer
+- **Date:** 2026-12-14 · **Status:** Accepted
+- **Context:** M7-08. A screen's sound must reach several consumers at once: sound devices (CoreAudio, each on its own clock), NDI outputs (paced by the pictures), later DeckLink (its own clock). Live inputs (cameras' sound inputs, NDI sources, screen captures) deliver sound on their own clocks, not from a file that can be read ahead. The realtime callbacks must never wait or allocate.
+- **Decision (with Samuel's answers, 2026-12-14):**
+  - Each consumer has its own `Bus`; a sound source pushes into one lock-free queue per bus. No shared mixer thread: each consumer mixes its queues when it needs sound, on its own clock.
+  - NDI outputs always carry their screen's sound after its fader and mute, one frame's worth per picture.
+  - Live inputs push through a `LiveVoice`: a bus starts playing it once 40 ms is queued and drops what would go beyond 160 ms, so clock drift costs a small click now and then instead of growing delay. Sound is resampled linearly to 48 kHz stereo, which is plenty for cameras and streams.
+  - "Play its sound" is off by default. A camera uses the Mac sound input with its name unless another is chosen.
+  - Meters measure each bus after the gain, so they show what leaves ProBS; the UI shows the loudest of a screen's buses.
+- **Consequences:** Adding DeckLink embedding (M7-02) is one more bus per port, pulled by its scheduled playback. A full mixer later can sit between the sources and the buses without changing the consumers. A source on two consumers is decoded once but queued twice (a few kilobytes). A screen without sound outputs shows no meter, because nothing measures its sound.

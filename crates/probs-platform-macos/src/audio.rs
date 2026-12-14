@@ -17,7 +17,8 @@ use objc2_av_foundation::{AVAssetReader, AVAssetReaderTrackOutput, AVMediaTypeAu
 use objc2_core_media::{CMTime, CMTimeRange, kCMTimePositiveInfinity};
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use probs_media::audio::{
-    AudioChunk, AudioInfo, AudioOpener, AudioReader, Bus, CHANNELS, SAMPLE_RATE,
+    AudioChunk, AudioInfo, AudioOpener, AudioReader, Bus, CHANNELS, LiveVoice, Resampler,
+    SAMPLE_RATE,
 };
 
 /// `kAudioFormatLinearPCM` ('lpcm').
@@ -185,6 +186,63 @@ pub fn output_devices() -> Vec<AudioDevice> {
             Some(AudioDevice { uid, name })
         })
         .collect()
+}
+
+/// The sound inputs connected now: microphones, and the sound of capture
+/// cards and cameras (M7-08).
+pub fn input_devices() -> Vec<AudioDevice> {
+    let host = cpal::default_host();
+    let Ok(devices) = host.input_devices() else {
+        return Vec::new();
+    };
+    devices
+        .filter_map(|device| {
+            let uid = device.id().ok()?.to_string();
+            let name = device
+                .description()
+                .map_or_else(|_| device.to_string(), |d| d.name().to_owned());
+            Some(AudioDevice { uid, name })
+        })
+        .collect()
+}
+
+/// Sound recorded from an input; dropping it stops recording.
+pub struct InputStream {
+    _stream: cpal::Stream,
+}
+
+/// Records the input `uid` into `voice`, as 48 kHz stereo, while the voice
+/// plays somewhere. Needs the Microphone permission.
+pub fn record(uid: &str, voice: Arc<LiveVoice>) -> Result<InputStream, String> {
+    let host = cpal::default_host();
+    let id: cpal::DeviceId = uid.parse().map_err(|_| "unknown device".to_owned())?;
+    let device = host
+        .device_by_id(&id)
+        .ok_or("the sound input is not connected")?;
+    let default = device.default_input_config().map_err(|e| e.to_string())?;
+    let channels = usize::from(default.channels().max(1));
+    let rate = default.sample_rate();
+    let config = cpal::StreamConfig {
+        channels: default.channels(),
+        sample_rate: rate,
+        buffer_size: cpal::BufferSize::Default,
+    };
+    let name = uid.to_owned();
+    let mut resampler = Resampler::new();
+    let stream = device
+        .build_input_stream::<f32, _, _>(
+            config,
+            move |data, _| {
+                if voice.wanted() {
+                    voice.push(resampler.interleaved(data, channels, rate));
+                }
+            },
+            move |error| tracing::warn!(device = %name, %error, "sound input"),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(InputStream { _stream: stream })
 }
 
 /// A bus playing on a device; dropping it stops the sound.

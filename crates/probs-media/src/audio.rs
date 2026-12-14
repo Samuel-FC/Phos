@@ -9,6 +9,11 @@
 //! The callback never waits and never allocates (ARCHITECTURE §9): it
 //! `try_lock`s the voice list (taken only for a moment when voices come and
 //! go) and reads the queues.
+//!
+//! Live inputs (M7-08) push their sound as it arrives through a
+//! [`LiveVoice`]; a bus plays it once a little is queued, so the capture's
+//! and the device's clocks can wobble without clicks. Every bus measures
+//! its peak level for the meters.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -38,6 +43,10 @@ const FLUSH_WAIT: Duration = Duration::from_millis(200);
 /// A file that could not be opened (or has no sound) is tried again after
 /// this long: it may be replaced (Dropbox).
 const RETRY: Duration = Duration::from_secs(3);
+/// A live voice plays once this much is queued (its jitter buffer)…
+const LIVE_START_MS: usize = 40;
+/// …and drops what would queue beyond this (clock drift).
+const LIVE_MAX_MS: usize = 160;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioInfo {
@@ -86,6 +95,9 @@ struct BusVoice {
     player: u64,
     queue: Consumer<f32>,
     flush: Arc<Flush>,
+    /// A live voice waits for its jitter buffer before it plays.
+    live: bool,
+    primed: bool,
 }
 
 /// What one audio output plays: the mix of its voices, times its gain.
@@ -93,6 +105,9 @@ pub struct Bus {
     id: u64,
     voices: Mutex<Vec<BusVoice>>,
     gain: AtomicU32,
+    /// The loudest sample per channel (after the gain) since the meter last
+    /// looked; float bits, which order like the values for positive floats.
+    peaks: [AtomicU32; 2],
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -103,7 +118,16 @@ impl Bus {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             voices: Mutex::new(Vec::new()),
             gain: AtomicU32::new(1f32.to_bits()),
+            peaks: [AtomicU32::new(0), AtomicU32::new(0)],
         })
+    }
+
+    /// The peak level per channel (0–1, left and right) since the last
+    /// call. One reader (the meters) takes them.
+    pub fn take_peaks(&self) -> [f32; 2] {
+        self.peaks
+            .each_ref()
+            .map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
     }
 
     /// The linear gain (0: muted).
@@ -122,6 +146,12 @@ impl Bus {
         let gain = f32::from_bits(self.gain.load(Ordering::Relaxed));
         let frames = out.len() / channels;
         for voice in voices.iter_mut() {
+            if voice.live && !voice.primed {
+                if voice.queue.slots() < LIVE_START_MS * PER_MS {
+                    continue;
+                }
+                voice.primed = true;
+            }
             let asked = voice.flush.asked.load(Ordering::Acquire);
             if voice.flush.done.load(Ordering::Relaxed) != asked {
                 let queued = voice.queue.slots();
@@ -131,6 +161,10 @@ impl Bus {
                 voice.flush.done.store(asked, Ordering::Release);
             }
             let n = voice.queue.slots().min(frames * CHANNELS) / CHANNELS * CHANNELS;
+            if voice.live && n < frames * CHANNELS {
+                // Ran dry: wait for the buffer again.
+                voice.primed = false;
+            }
             let Ok(chunk) = voice.queue.read_chunk(n) else {
                 continue;
             };
@@ -144,6 +178,36 @@ impl Bus {
                 }
             }
             chunk.commit_all();
+        }
+        drop(voices);
+        self.measure(out, channels);
+    }
+
+    fn measure(&self, out: &[f32], channels: usize) {
+        let mut peak = [0.0f32; 2];
+        for frame in out.chunks_exact(channels) {
+            peak[0] = peak[0].max(frame[0].abs());
+            peak[1] = peak[1].max(frame.get(1).unwrap_or(&frame[0]).abs());
+        }
+        for (slot, value) in self.peaks.iter().zip(peak) {
+            slot.fetch_max(value.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn add_voice(&self, player: u64, live: bool) -> PlayerOut {
+        let (producer, consumer) = RingBuffer::new(QUEUE_MS * PER_MS);
+        let flush = Arc::new(Flush::default());
+        self.lock().push(BusVoice {
+            player,
+            queue: consumer,
+            flush: Arc::clone(&flush),
+            live,
+            primed: false,
+        });
+        PlayerOut {
+            bus: self.id,
+            queue: producer,
+            flush,
         }
     }
 
@@ -230,18 +294,8 @@ impl AudioPlayer {
         if buses.iter().any(|b| b.id == bus.id) {
             return;
         }
-        let (producer, consumer) = RingBuffer::new(QUEUE_MS * PER_MS);
-        let flush = Arc::new(Flush::default());
-        bus.lock().push(BusVoice {
-            player: self.id,
-            queue: consumer,
-            flush: Arc::clone(&flush),
-        });
-        self.shared.outs().push(PlayerOut {
-            bus: bus.id,
-            queue: producer,
-            flush,
-        });
+        let out = bus.add_voice(self.id, false);
+        self.shared.outs().push(out);
         self.shared.resync.store(true, Ordering::Release);
         buses.push(Arc::clone(bus));
     }
@@ -292,6 +346,156 @@ impl Drop for AudioPlayer {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+/// Sound that arrives as it happens (a camera's sound input, an NDI
+/// source, a screen capture): the capture pushes it, and every bus it is
+/// attached to plays it a moment later.
+pub struct LiveVoice {
+    id: u64,
+    outs: Mutex<Vec<PlayerOut>>,
+    buses: Mutex<Vec<Arc<Bus>>>,
+    /// Whether it plays anywhere, readable without a lock.
+    wanted: AtomicBool,
+}
+
+impl LiveVoice {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            outs: Mutex::new(Vec::new()),
+            buses: Mutex::new(Vec::new()),
+            wanted: AtomicBool::new(false),
+        })
+    }
+
+    /// Plays on exactly these buses.
+    pub fn set_buses(&self, wanted: &[Arc<Bus>]) {
+        self.wanted.store(!wanted.is_empty(), Ordering::Relaxed);
+        let mut buses = self.buses.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut outs = self.outs.lock().unwrap_or_else(PoisonError::into_inner);
+        buses.retain(|bus| {
+            let keep = wanted.iter().any(|w| w.id == bus.id);
+            if !keep {
+                bus.lock().retain(|v| v.player != self.id);
+                outs.retain(|o| o.bus != bus.id);
+            }
+            keep
+        });
+        for bus in wanted {
+            if !buses.iter().any(|b| b.id == bus.id) {
+                outs.push(bus.add_voice(self.id, true));
+                buses.push(Arc::clone(bus));
+            }
+        }
+    }
+
+    /// Whether it plays anywhere (a capture can skip its sound otherwise).
+    pub fn wanted(&self) -> bool {
+        self.wanted.load(Ordering::Relaxed)
+    }
+
+    /// Queues 48 kHz stereo samples (interleaved) on every bus. Called on
+    /// the capture's thread, which may be a realtime one: it never waits,
+    /// and drops the sound while the buses change.
+    pub fn push(&self, samples: &[f32]) {
+        let Ok(mut outs) = self.outs.try_lock() else {
+            return;
+        };
+        let samples = &samples[..samples.len() / CHANNELS * CHANNELS];
+        for out in outs.iter_mut() {
+            let queued = out.queue.buffer().capacity() - out.queue.slots();
+            let room = (LIVE_MAX_MS * PER_MS).saturating_sub(queued);
+            let n = samples.len().min(room) / CHANNELS * CHANNELS;
+            if let Ok(chunk) = out.queue.write_chunk_uninit(n) {
+                chunk.fill_from_iter(samples.iter().copied());
+            }
+        }
+    }
+}
+
+impl Drop for LiveVoice {
+    fn drop(&mut self) {
+        self.set_buses(&[]);
+    }
+}
+
+/// Turns sound of any rate and channel count into 48 kHz stereo, by linear
+/// interpolation (plenty for a camera or a stream). It keeps its place
+/// between chunks, and its buffers, so it does not allocate once warm.
+#[derive(Default)]
+pub struct Resampler {
+    /// Where the next output frame falls, in input frames after `last`.
+    pos: f64,
+    last: [f32; 2],
+    stereo: Vec<f32>,
+    out: Vec<f32>,
+}
+
+impl Resampler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `input`: interleaved frames of `channels` at `rate` Hz.
+    pub fn interleaved(&mut self, input: &[f32], channels: usize, rate: u32) -> &[f32] {
+        let channels = channels.max(1);
+        self.stereo.clear();
+        for frame in input.chunks_exact(channels) {
+            let left = frame[0];
+            self.stereo.push(left);
+            self.stereo.push(*frame.get(1).unwrap_or(&left));
+        }
+        self.resample(rate)
+    }
+
+    /// `planes`: one slice per channel, at `rate` Hz.
+    pub fn planar(&mut self, planes: &[&[f32]], rate: u32) -> &[f32] {
+        self.stereo.clear();
+        let Some(left) = planes.first() else {
+            return &[];
+        };
+        let right = planes.get(1).unwrap_or(left);
+        for (l, r) in left.iter().zip(right.iter()) {
+            self.stereo.push(*l);
+            self.stereo.push(*r);
+        }
+        self.resample(rate)
+    }
+
+    fn resample(&mut self, rate: u32) -> &[f32] {
+        if rate == SAMPLE_RATE || rate == 0 {
+            if let [.., l, r] = self.stereo[..] {
+                self.last = [l, r];
+            }
+            return &self.stereo;
+        }
+        let step = f64::from(rate) / f64::from(SAMPLE_RATE);
+        let n = self.stereo.len() / CHANNELS;
+        self.out.clear();
+        // Frame 0 is the last one of the previous chunk, 1..=n this one's.
+        let frame = |i: usize, c: usize| {
+            if i == 0 {
+                self.last[c]
+            } else {
+                self.stereo[(i - 1) * CHANNELS + c]
+            }
+        };
+        while self.pos + 1.0 <= n as f64 {
+            let i = self.pos as usize;
+            let t = (self.pos - i as f64) as f32;
+            for c in 0..CHANNELS {
+                let (a, b) = (frame(i, c), frame(i + 1, c));
+                self.out.push(a + (b - a) * t);
+            }
+            self.pos += step;
+        }
+        self.pos -= n as f64;
+        if n > 0 {
+            self.last = [frame(n, 0), frame(n, 1)];
+        }
+        &self.out
     }
 }
 
@@ -625,6 +829,8 @@ mod tests {
             player: 0,
             queue: consumer,
             flush: Arc::default(),
+            live: false,
+            primed: false,
         });
         let mut mono = [0.0f32; 1];
         bus.fill(&mut mono, 1);
@@ -634,6 +840,55 @@ mod tests {
         let mut four = [9.0f32; 4];
         bus.fill(&mut four, 4);
         assert_eq!(four, [0.4, 0.2, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn live_sound_waits_for_its_buffer_and_meters_measure() {
+        let voice = LiveVoice::new();
+        let bus = Bus::new();
+        voice.set_buses(&[Arc::clone(&bus)]);
+        assert!(voice.wanted());
+        let mut out = vec![0.0f32; 480 * CHANNELS];
+        // 20 ms is not enough to start.
+        voice.push(&[0.5; 20 * PER_MS]);
+        bus.fill(&mut out, CHANNELS);
+        assert!(out.iter().all(|s| *s == 0.0));
+        // 40 ms is: 10 ms plays, at the bus's gain.
+        voice.push(&[0.5; 20 * PER_MS]);
+        bus.set_gain(0.5);
+        bus.fill(&mut out, CHANNELS);
+        assert!(out.iter().all(|s| (*s - 0.25).abs() < 1e-6));
+        assert_eq!(bus.take_peaks(), [0.25, 0.25]);
+        assert_eq!(bus.take_peaks(), [0.0, 0.0], "taken");
+        // More than the limit is dropped.
+        voice.push(&vec![0.5; 400 * PER_MS]);
+        let queued = bus.lock()[0].queue.slots();
+        assert_eq!(queued, LIVE_MAX_MS * PER_MS);
+        voice.set_buses(&[]);
+        assert!(bus.lock().is_empty() && !voice.wanted());
+    }
+
+    #[test]
+    fn resamples_to_48k_stereo() {
+        let mut r = Resampler::new();
+        // 44.1 kHz mono, a ramp: one second gives one second.
+        let input: Vec<f32> = (0..44_100).map(|i| i as f32 / 44_100.0).collect();
+        let mut total = 0;
+        let mut last = 0.0;
+        for chunk in input.chunks(441) {
+            let out = r.interleaved(chunk, 1, 44_100);
+            total += out.len();
+            for frame in out.as_chunks::<2>().0 {
+                assert_eq!(frame[0], frame[1], "mono goes to both");
+                assert!(frame[0] + 1e-4 >= last, "still a ramp");
+                last = frame[0];
+            }
+        }
+        assert!((total as i64 - 96_000).abs() <= 4, "{total}");
+        // 48 kHz planar passes through, first two channels.
+        let (a, b, c) = ([0.1f32; 4], [0.2f32; 4], [0.9f32; 4]);
+        let out = r.planar(&[&a, &b, &c], SAMPLE_RATE).to_vec();
+        assert_eq!(out, [0.1, 0.2].repeat(4));
     }
 
     trait AbsDiffF {

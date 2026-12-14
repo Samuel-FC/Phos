@@ -24,11 +24,13 @@ pub mod live;
 pub mod slides;
 pub mod video;
 
-pub use audio::{AudioChunk, AudioInfo, AudioOpener, AudioPlayer, AudioReader, Bus};
+pub use audio::{
+    AudioChunk, AudioInfo, AudioOpener, AudioPlayer, AudioReader, Bus, LiveVoice, Resampler,
+};
 pub use images::{DecodeError, DecodedImage, ImageDecoder, ImageLoader, MediaStatus, MediaUpdate};
 pub use live::{
     CameraDevice, Cameras, Capture, CaptureMode, FrameSink, OpenError, ScreenTarget, Screens,
-    WindowInfo,
+    SoundSink, WindowInfo,
 };
 pub use slides::{Listing, SlideFolders};
 pub use video::{
