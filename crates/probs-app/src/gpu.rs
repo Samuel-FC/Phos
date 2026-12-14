@@ -395,7 +395,9 @@ mod tests {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
     /// Renders one UI frame into `view` through the same painter as the window.
-    /// `time` advances egui's clock so fade-in animations finish.
+    /// `time` advances egui's clock so fade-in animations finish; `events`
+    /// are this frame's input (a click in the interaction checks).
+    #[expect(clippy::too_many_arguments, reason = "a test helper")]
     fn render(
         target: &Target<'_>,
         painter: &mut EguiPainter,
@@ -404,6 +406,7 @@ mod tests {
         updates: &mut UpdateController,
         info: &ui::AppInfo,
         time: f64,
+        events: Vec<egui::Event>,
     ) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -411,6 +414,7 @@ mod tests {
                 egui::vec2(SIZE[0] as f32, SIZE[1] as f32),
             )),
             time: Some(time),
+            events,
             ..Default::default()
         };
         let output = ctx.run_ui(input, |root| ui::show(root, state, info, updates));
@@ -618,22 +622,43 @@ mod tests {
             updates.not_installable = None;
             updates
         };
-        let mut time = 0.0;
-        let mut show = |state: &mut ui::UiState, updates: &mut UpdateController, name: &str| {
+        let time = std::cell::Cell::new(0.0);
+        let frame = |state: &mut ui::UiState, updates: &mut UpdateController, events, dt: f64| {
+            time.set(time.get() + dt);
+            render(
+                &target,
+                &mut painter.borrow_mut(),
+                &ctx,
+                state,
+                updates,
+                &info,
+                time.get(),
+                events,
+            );
+        };
+        let show = |state: &mut ui::UiState, updates: &mut UpdateController, name: &str| {
             // A few frames, one second apart, so fade-ins have finished.
             for _ in 0..3 {
-                time += 1.0;
-                render(
-                    &target,
-                    &mut painter.borrow_mut(),
-                    &ctx,
-                    state,
-                    updates,
-                    &info,
-                    time,
-                );
+                frame(state, updates, Vec::new(), 1.0);
             }
             target.snapshot(name);
+        };
+        // A click: move there, press, release (quickly, or it is no click),
+        // and a frame to settle.
+        let click = |state: &mut ui::UiState,
+                     updates: &mut UpdateController,
+                     at: egui::Pos2,
+                     button: egui::PointerButton| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(state, updates, vec![egui::Event::PointerMoved(at)], 0.05);
+            frame(state, updates, vec![press(true)], 0.05);
+            frame(state, updates, vec![press(false)], 0.05);
+            frame(state, updates, Vec::new(), 0.05);
         };
 
         show(&mut ui::UiState::default(), &mut new_updates(), "main");
@@ -1051,6 +1076,65 @@ mod tests {
             w.open_duplicate_for_test(&h.snapshot().project);
         }
         show(&mut workspace, &mut new_updates(), "duplicate-scene");
+        // The Elements library (FB-15): a click selects an element, a
+        // right-click opens its menu (Rename…, Duplicate, Used in, Delete).
+        if let Some(w) = &mut workspace.workspace {
+            w.close_duplicate_for_test();
+            w.clear_selection_for_test();
+            w.show_tab_for_test(crate::workspace::Tab::Elements);
+        }
+        let mut updates = new_updates();
+        show(&mut workspace, &mut updates, "elements");
+        let logo_id = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Logo")
+            .unwrap()
+            .id;
+        let tile = ctx
+            .read_response(egui::Id::unique(("element", logo_id)))
+            .expect("the Logo tile is drawn")
+            .rect
+            .center();
+        click(
+            &mut workspace,
+            &mut updates,
+            tile,
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(
+            workspace
+                .workspace
+                .as_ref()
+                .and_then(crate::workspace::Workspace::selected_source_for_test),
+            Some(logo_id),
+            "a click selects the element"
+        );
+        click(
+            &mut workspace,
+            &mut updates,
+            tile,
+            egui::PointerButton::Secondary,
+        );
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "a right-click opens the menu"
+        );
+        target.snapshot("element-menu");
+        frame(
+            &mut workspace,
+            &mut updates,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.05,
+        );
         let mut settings = ui::UiState {
             settings_open: true,
             ..Default::default()

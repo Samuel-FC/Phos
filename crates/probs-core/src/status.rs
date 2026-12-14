@@ -92,6 +92,10 @@ pub struct SlideStatus {
     /// The section ("Verse 1") or the verses' reference ("Johannes 3:16").
     pub label: String,
     pub text: String,
+    /// A song section's colour in the slide grid ("#3b82f6"); none for
+    /// Bible slides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgba>,
 }
 
 /// The passage the operator works with, its slides, and where it is.
@@ -121,6 +125,9 @@ pub struct EntryStatus {
     pub id: EntryId,
     /// The song's title, or the passage ("Johannes 3:16-20").
     pub title: String,
+    /// A passage's own translation (abbreviation), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -243,6 +250,7 @@ fn lyrics(snapshot: &Snapshot) -> LyricsStatus {
             .map(|e| EntryStatus {
                 id: e.id,
                 title: e.title.clone(),
+                translation: None,
             })
             .collect(),
         entry: lyrics.entry,
@@ -252,14 +260,13 @@ fn lyrics(snapshot: &Snapshot) -> LyricsStatus {
         status.slides = deck
             .order()
             .into_iter()
-            .map(|at| SlideStatus {
-                label: deck
-                    .song
-                    .sections
-                    .get(at.section)
-                    .map(|s| s.label.clone())
-                    .unwrap_or_default(),
-                text: deck.song.slide(at).to_owned(),
+            .map(|at| {
+                let section = deck.song.sections.get(at.section);
+                SlideStatus {
+                    label: section.map(|s| s.label.clone()).unwrap_or_default(),
+                    text: deck.song.slide(at).to_owned(),
+                    color: section.map(crate::songs::Section::grid_color),
+                }
             })
             .collect();
         status.song = Some(SongSummary {
@@ -288,6 +295,7 @@ fn bible(snapshot: &Snapshot) -> BibleStatus {
             .map(|e| EntryStatus {
                 id: e.id,
                 title: e.title.clone(),
+                translation: e.translation.clone(),
             })
             .collect(),
         entry: bible.entry,
@@ -300,6 +308,7 @@ fn bible(snapshot: &Snapshot) -> BibleStatus {
             .map(|verses| SlideStatus {
                 label: passage.reference(verses, RefStyle::default()),
                 text: passage.text(verses),
+                color: None,
             })
             .collect();
         status.passage = Some(passage.title());
