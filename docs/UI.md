@@ -150,6 +150,14 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Inspector → Input:** a camera's device and **format** ("Device default", or e.g. "1920×1080 · 50 fps"); a capture's display or window and **Show pointer**; an NDI input's source. Below it, the state: a green dot with the picture size when live, or Starting…, No signal, Not connected, Camera / Screen Recording access is off (with **Open System Settings**), NDI Runtime not installed (with **Download…**), Not in a scene (an input runs while it is placed in a scene). Choosing another device renames an element still named after the old one.
 - **NDI out:** a screen's settings have **Add NDI** (once per screen): the output is "NDI · ProBS – <screen>", engaged and disengaged like a display; on air it shows how many receivers watch.
 
+## Implemented (FB-18: multi-select)
+- In a column's **scenes**, a scene's **layers**, the **song and passage playlists** and the **Elements** library: **⌘-click** adds or removes a row, **Shift-click** picks the rows from the last one clicked. A plain click works as before (cue, select, Inspector) and picks that row alone. Picking in one list clears the others.
+- **Scenes** (right-click a picked one): Duplicate, Move to Section ▸, Exclude/Include on This Screen, Delete n Scenes. Dragging a picked scene moves them all there, in their order.
+- **Layers:** right-click: Show, Hide, Lock, Unlock, Remove n Layers. The visibility box of a picked layer sets all of them. In the canvas editor the picked layers are outlined; dragging or nudging (arrow keys) one moves them all.
+- **Playlists:** right-click: Remove n from Playlist; drag to move them together.
+- **Elements:** right-click: Add to "<scene being edited>", Delete n Elements. The Inspector shows "n elements", their names, and for text elements one style editor that changes all of them.
+- Every batch action is one undo step.
+
 ## Implemented (FB-21: live video)
 - **+ Live video** (in + New Element and in a scene's + menu) replaces Camera ▸, Screen capture ▸ and NDI source ▸. It adds an element named "Live video" with no input yet; it shows black and is selected, so the Inspector opens on it.
 - **Inspector → INPUT:** one picker with **No input**, then CAMERAS, DISPLAYS, WINDOWS and NDI SOURCES (DeckLink inputs come with M7 rc 3). It shows "Camera · <device>", "Display · <name>", "Window · <app>" or "NDI input · <source>". Picking one switches the element in place: it stays in its scenes with the same position and crop, keeps its name and "Play its sound", and on air the switch is a cut. Below it: the camera's format, or Show pointer for a display or window; then its status and Play its sound.

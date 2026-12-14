@@ -172,6 +172,7 @@ Live state is autosaved every few seconds for crash recovery.
   - `bible.show`, `timer.start`, `timer.reset`, `message.show`, `output.engage`
   - `slideshow.next`, `slideshow.previous`, `slideshow.go_to`, `slideshow.play`, `slideshow.pause`
   - `project.save`, `undo`, `redo`
+  - `batch {commands}` (FB-18): project edits applied in order on one copy, kept only when all apply, as **one undo step**; the reply has `replies`, one per command. Live, output, library and history commands, and batches, are refused inside. A batch whose edits all merge (several layers dragged together) merges like a single edit. The UI's multi-select sends its batch actions this way, so the API and Companion can too.
 - **Engine actor** (its own thread):
   1. Receive `(Command, Origin)` from a crossbeam channel.
   2. Validate and apply it to `Project`/`LiveState`.

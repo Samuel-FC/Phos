@@ -45,6 +45,7 @@ mod audio;
 mod bible;
 mod inputs;
 mod lyrics;
+mod multi;
 mod screen_header;
 mod screens;
 
@@ -274,6 +275,8 @@ pub(crate) struct Workspace {
     pub(crate) meters: audio::Meters,
     /// How each camera's sound is doing (M7-08).
     pub(crate) input_sound: HashMap<SourceId, crate::inputs::SoundIn>,
+    /// Rows picked with Shift or ⌘ (FB-18).
+    picks: multi::Picks,
     /// This Mac's song library (`None` if it could not be opened).
     library: Option<Arc<probs_lyrics::Library>>,
     lyrics: lyrics::LyricsView,
@@ -326,11 +329,28 @@ impl Workspace {
             themes: themes::ThemesView::default(),
             meters: audio::Meters::default(),
             input_sound: HashMap::new(),
+            picks: multi::Picks::default(),
             library,
             lyrics: lyrics::LyricsView::default(),
             bibles,
             bible: bible::BibleView::default(),
         }
+    }
+
+    /// Picks scenes in a column and elements (FB-18), for the UI snapshot
+    /// test.
+    #[cfg(test)]
+    pub(crate) fn pick_for_test(
+        &mut self,
+        screen: ScreenId,
+        scenes: Vec<SceneId>,
+        elements: Vec<SourceId>,
+    ) {
+        self.picks.scenes.ids = scenes;
+        self.picks.scenes_on = Some(screen);
+        self.picks.elements.ids = elements;
+        self.selected_item = None;
+        self.element_filter = ElementFilter::All;
     }
 
     /// Shows only live video in the Elements tab, for the UI snapshot test.
@@ -954,7 +974,10 @@ impl Workspace {
                     ui.painter().rect_filled(dot, 2.0, to_color32(color));
                 }
                 // Long names are cut off, so the column keeps its width.
-                ui.add(egui::Button::selectable(editing == Some(scene.id), text).truncate())
+                let picked = self.picks.scene_picked(screen.id, scene.id);
+                ui.add(
+                    egui::Button::selectable(editing == Some(scene.id) || picked, text).truncate(),
+                )
             })
             .inner
             .interact(Sense::drag())
@@ -977,7 +1000,20 @@ impl Workspace {
         {
             self.drop_section_at(project, dragged.0, scene, index, below);
         }
-        if response.clicked() {
+        // Shift and ⌘ pick scenes (FB-18); a plain click cues.
+        let plain = response.clicked() && {
+            let order: Vec<SceneId> = scene_rows(project)
+                .into_iter()
+                .filter_map(|row| match row {
+                    SceneRow::Scene(s, _) => Some(s.id),
+                    SceneRow::Header(_) => None,
+                })
+                .collect();
+            let modifiers = ui.input(|i| i.modifiers);
+            self.picks
+                .click_scene(screen.id, scene.id, &order, modifiers)
+        };
+        if plain {
             self.editing.insert(screen.id, scene.id);
             self.active_screen = Some(screen.id);
             if !excluded {
@@ -992,6 +1028,10 @@ impl Workspace {
                 scene: Some(Ref::from(scene.id)),
                 screen: Some(Ref::from(screen.id)),
             });
+        }
+        if self.picks.scene_picked(screen.id, scene.id) {
+            response.context_menu(|ui| self.scenes_menu(ui, snap, screen.id));
+            return;
         }
         response.context_menu(|ui| {
             if ui.button(t("edit-canvas")).clicked() {
@@ -1349,6 +1389,20 @@ impl Workspace {
         let Some(moving) = project.scene(dragged) else {
             return;
         };
+        // Picked scenes move together (FB-18).
+        if self.picks.scenes.many() && self.picks.scenes.contains(dragged) {
+            let order: Vec<SceneId> = project.scenes.iter().map(|s| s.id).collect();
+            let group = self.picks.scenes.in_order(&order);
+            let row = project.scenes_in(section).nth(target).map(|s| s.id);
+            let spot = match (row, after) {
+                (Some(row), false) => multi::SceneSpot::Before(row),
+                (Some(row), true) => multi::SceneSpot::After(row),
+                (None, _) => multi::SceneSpot::End,
+            };
+            let moves = multi::scene_group_moves(project, &group, section, spot);
+            self.run_batch(moves);
+            return;
+        }
         if moving.section == section {
             let Some(from) = project.scenes_in(section).position(|s| s.id == dragged) else {
                 return;
@@ -1616,6 +1670,8 @@ impl Workspace {
     ) {
         let count = items.len();
         let name = item_name(project, item);
+        let of = (screen.id, scene);
+        let picked = self.picks.layers_in(of).contains(&item.id);
         ui.horizontal(|ui| {
             let mut visible = item.visible;
             if ui
@@ -1623,11 +1679,23 @@ impl Workspace {
                 .on_hover_text(t("visible"))
                 .changed()
             {
-                self.run(item_update(item.id, |u| {
-                    if let Command::ItemUpdate { visible: v, .. } = u {
-                        *v = Some(visible);
-                    }
-                }));
+                // On a picked layer, every picked layer follows (FB-18).
+                let targets: Vec<ItemId> = if picked {
+                    self.picks.layers_in(of).to_vec()
+                } else {
+                    vec![item.id]
+                };
+                let commands = targets
+                    .into_iter()
+                    .map(|id| {
+                        item_update(id, |u| {
+                            if let Command::ItemUpdate { visible: v, .. } = u {
+                                *v = Some(visible);
+                            }
+                        })
+                    })
+                    .collect();
+                self.run_batch(commands);
             }
             if item.locked {
                 ui.label(RichText::new(t("locked")).small().color(palette::WARN));
@@ -1637,7 +1705,10 @@ impl Workspace {
                 text = text.color(palette::TEXT_DIM);
             }
             let response = ui
-                .add(egui::Button::selectable(self.selected_item == Some(item.id), text).truncate())
+                .add(
+                    egui::Button::selectable(self.selected_item == Some(item.id) || picked, text)
+                        .truncate(),
+                )
                 .interact(Sense::drag())
                 .on_hover_text(&name);
             // Drag a layer to restack it on this screen; the list shows the
@@ -1656,9 +1727,22 @@ impl Workspace {
                 }
             }
             if response.clicked() {
-                self.selected_item = Some(item.id);
+                // Shift and ⌘ pick layers (FB-18); the clicked one shows
+                // in the Inspector.
+                let order: Vec<ItemId> = items.iter().map(|i| i.id).collect();
+                let modifiers = ui.input(|i| i.modifiers);
+                self.picks.click_layer(of, item.id, &order, modifiers);
+                self.selected_item = if self.picks.layers.contains(item.id) {
+                    Some(item.id)
+                } else {
+                    self.picks.layers.ids.last().copied()
+                };
                 self.selected_source = None;
                 self.active_screen = Some(screen.id);
+            }
+            if picked {
+                response.context_menu(|ui| self.layers_menu(ui, items));
+                return;
             }
             response.context_menu(|ui| {
                 if let Some(source) = project.sources.get(&item.source)
@@ -1749,6 +1833,8 @@ impl Workspace {
             let project = &snap.project;
             if let Some((_, _, item)) = self.selected_item.and_then(|id| project.item(id)) {
                 self.item_inspector(ui, project, &snap.live, item);
+            } else if self.picks.elements.many() {
+                self.elements_inspector(ui, snap);
             } else if let Some(source) =
                 self.selected_source.and_then(|id| project.sources.get(&id))
             {
@@ -2326,18 +2412,28 @@ impl Workspace {
             .filter(|(s, sc, _)| *s == screen_id && *sc == scene_id)
             .map(|(_, _, texture)| texture);
         let canvas = [screen.canvas.width, screen.canvas.height];
+        // The other picked layers move with the selected one (FB-18).
+        let others: Vec<ItemId> = self
+            .picks
+            .layers_in((screen_id, scene_id))
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != selected)
+            .collect();
         let actions = match &mut self.canvas_editor {
-            Some(editor) => editor.show(ui, area, canvas, items, texture, selected),
+            Some(editor) => editor.show(ui, area, canvas, items, texture, selected, &others),
             None => Vec::new(),
         };
+        let mut updates = Vec::new();
         for action in actions {
             match action {
                 EditorAction::Select(item) => {
                     self.selected_item = item;
                     self.selected_source = None;
+                    self.picks.layers.clear();
                 }
                 EditorAction::Update(item, transform) => {
-                    self.run(Command::ItemUpdate {
+                    updates.push(Command::ItemUpdate {
                         item,
                         name: None,
                         transform: Some(transform),
@@ -2349,6 +2445,7 @@ impl Workspace {
                 }
             }
         }
+        self.run_batch(updates);
         let hint = match selected.and_then(|id| items.iter().find(|i| i.id == id)) {
             Some(item) => {
                 let t = item.transform;
@@ -2583,7 +2680,8 @@ impl Workspace {
                         ui.end_row();
                     }
                     let id = egui::Id::unique(("element", source.id));
-                    let selected = self.selected_source == Some(source.id);
+                    let selected = self.selected_source == Some(source.id)
+                        || (self.picks.elements.many() && self.picks.elements.contains(source.id));
                     let body = ui.scope(|ui| {
                         egui::Frame::NONE
                             .fill(if selected {
@@ -2657,10 +2755,23 @@ impl Workspace {
                         drag_ghost(ui.ctx(), &source.name);
                     }
                     if response.clicked() {
-                        self.selected_source = Some(source.id);
+                        // Shift and ⌘ pick elements (FB-18).
+                        let order: Vec<SourceId> = shown.iter().map(|s| s.id).collect();
+                        let modifiers = ui.input(|i| i.modifiers);
+                        self.picks.only(multi::List::Elements);
+                        self.picks.elements.click(source.id, &order, modifiers);
+                        self.selected_source = if self.picks.elements.contains(source.id) {
+                            Some(source.id)
+                        } else {
+                            self.picks.elements.ids.last().copied()
+                        };
                         self.selected_item = None;
                     }
-                    response.context_menu(|ui| self.element_menu(ui, &snap.project, source));
+                    if self.picks.elements.many() && self.picks.elements.contains(source.id) {
+                        response.context_menu(|ui| self.elements_menu(ui, snap));
+                    } else {
+                        response.context_menu(|ui| self.element_menu(ui, &snap.project, source));
+                    }
                 }
             });
             if none_yet {

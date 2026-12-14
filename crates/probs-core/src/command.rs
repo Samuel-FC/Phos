@@ -674,6 +674,14 @@ pub enum Command {
     #[serde(rename = "bible.delete_translation")]
     BibleDeleteTranslation { translation: String },
 
+    // ── Batches (FB-18) ────────────────────────────────────────────────
+    /// Several project edits at once, as one undo step: all of them in
+    /// order, or none when one fails. Only edits (no live, output, library
+    /// or history commands) and no batch inside a batch. Replies with one
+    /// reply per command, in `replies`.
+    #[serde(rename = "batch")]
+    Batch { commands: Vec<Command> },
+
     // ── History ────────────────────────────────────────────────────────
     #[serde(rename = "undo")]
     Undo,

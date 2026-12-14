@@ -19,6 +19,7 @@ use probs_core::{Command, Origin, Snapshot};
 
 use super::Workspace;
 use super::lyrics::{TileState, slide_tile};
+use super::multi::List;
 use super::screen_header::{Icon, icon_button};
 use crate::i18n::{t, tf};
 use crate::theme::palette;
@@ -185,10 +186,13 @@ impl Workspace {
                             .color(palette::TEXT_DIM),
                     );
                 }
+                let order: Vec<EntryId> = entries.iter().map(|e| e.id).collect();
                 for (index, entry) in entries.iter().enumerate() {
+                    let picked =
+                        self.picks.passages.many() && self.picks.passages.contains(entry.id);
                     // A passage with its own translation shows it.
                     let mut button =
-                        egui::Button::selectable(current == Some(entry.id), &entry.title)
+                        egui::Button::selectable(current == Some(entry.id) || picked, &entry.title)
                             .truncate();
                     if let Some(own) = &entry.translation {
                         button =
@@ -198,18 +202,31 @@ impl Workspace {
                         .add(button)
                         .interact(Sense::drag())
                         .on_hover_text(&entry.title);
+                    // Shift and ⌘ pick entries (FB-18); a plain click selects.
                     if response.clicked() {
-                        self.run(Command::PlaylistSelect { entry: entry.id });
+                        let modifiers = ui.input(|i| i.modifiers);
+                        self.picks.only(List::Passages);
+                        if self.picks.passages.click(entry.id, &order, modifiers) {
+                            self.run(Command::PlaylistSelect { entry: entry.id });
+                        }
                     }
                     response.dnd_set_drag_payload(PassageDrag(entry.id));
                     if let Some(below) = super::drop_target::<PassageDrag>(ui, &response)
                         && let Some(dragged) = response.dnd_release_payload::<PassageDrag>()
                         && let Some(from) = entries.iter().position(|e| e.id == dragged.0)
                     {
-                        self.run(Command::PlaylistMove {
-                            entry: dragged.0,
-                            index: super::drop_index(from, index, below),
-                        });
+                        if self.picks.passages.many() && self.picks.passages.contains(dragged.0) {
+                            self.drop_entries(List::Passages, &order, entry.id, below);
+                        } else {
+                            self.run(Command::PlaylistMove {
+                                entry: dragged.0,
+                                index: super::drop_index(from, index, below),
+                            });
+                        }
+                    }
+                    if picked {
+                        response.context_menu(|ui| self.playlist_menu(ui, List::Passages, &order));
+                        continue;
                     }
                     response.context_menu(|ui| {
                         // Its own translation, or the one in Bible Settings.

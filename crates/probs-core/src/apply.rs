@@ -48,12 +48,16 @@ pub struct Reply {
     /// The id of what a `*.create` or `item.add` command made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    /// A `batch`'s replies, one per command (FB-18).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<Reply>,
 }
 
 impl Reply {
     pub(crate) fn created(id: impl ToString) -> Self {
         Self {
             created: Some(id.to_string()),
+            replies: Vec::new(),
         }
     }
 }
@@ -1155,9 +1159,9 @@ pub fn apply(
                 "output commands are applied by the engine",
             ));
         }
-        Command::Undo | Command::Redo => {
+        Command::Undo | Command::Redo | Command::Batch { .. } => {
             return Err(CommandError::invalid(
-                "undo and redo are handled by the engine",
+                "undo, redo and batches are handled by the engine",
             ));
         }
         Command::SongCreate { .. }

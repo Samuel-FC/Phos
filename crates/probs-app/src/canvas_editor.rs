@@ -60,6 +60,8 @@ struct Drag {
     start: Pos2,
     from: Transform,
     last: Transform,
+    /// Other picked layers moving with it, from where they were (FB-18).
+    others: Vec<(ItemId, Transform)>,
     /// The guides the layer snapped to (x, y), drawn while dragging.
     guides: (Option<f32>, Option<f32>),
 }
@@ -105,7 +107,9 @@ impl CanvasEditor {
     }
 
     /// Draws the canvas in `area` with the layers' outlines and handles, and
-    /// returns what the operator did. `items` are bottom first.
+    /// returns what the operator did. `items` are bottom first; `others`
+    /// are the other picked layers, which move with the selected one.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -114,6 +118,7 @@ impl CanvasEditor {
         items: &[SceneItem],
         texture: Option<egui::TextureId>,
         selected: Option<ItemId>,
+        others: &[ItemId],
     ) -> Vec<EditorAction> {
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         let painter = ui.painter_at(area);
@@ -142,9 +147,24 @@ impl CanvasEditor {
                 .or_else(|| hit(items, p).map(|i| (i, Handle::Move)));
             match grabbed {
                 Some((item, handle)) => {
-                    if Some(item.id) != selected {
+                    // A picked layer moves all of them, one alone itself.
+                    let in_group = Some(item.id) == selected || others.contains(&item.id);
+                    if !in_group {
                         actions.push(EditorAction::Select(Some(item.id)));
                     }
+                    let group: Vec<(ItemId, Transform)> = if in_group && handle == Handle::Move {
+                        items
+                            .iter()
+                            .filter(|i| {
+                                i.id != item.id
+                                    && !i.locked
+                                    && (Some(i.id) == selected || others.contains(&i.id))
+                            })
+                            .map(|i| (i.id, i.transform))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     if !item.locked {
                         self.drag = Some(Drag {
                             item: item.id,
@@ -152,6 +172,7 @@ impl CanvasEditor {
                             start: p,
                             from: item.transform,
                             last: item.transform,
+                            others: group,
                             guides: (None, None),
                         });
                     }
@@ -193,6 +214,10 @@ impl CanvasEditor {
             if t != drag.last {
                 drag.last = t;
                 actions.push(EditorAction::Update(drag.item, t));
+                let delta = vec2(t.x - drag.from.x, t.y - drag.from.y);
+                for (id, from) in &drag.others {
+                    actions.push(EditorAction::Update(*id, moved(from, delta)));
+                }
             }
         }
         if response.drag_stopped() {
@@ -230,6 +255,15 @@ impl CanvasEditor {
             });
             if delta != Vec2::ZERO {
                 actions.push(EditorAction::Update(item.id, moved(&item.transform, delta)));
+                for other in items
+                    .iter()
+                    .filter(|i| others.contains(&i.id) && !i.locked && i.visible)
+                {
+                    actions.push(EditorAction::Update(
+                        other.id,
+                        moved(&other.transform, delta),
+                    ));
+                }
             }
         }
 
@@ -289,6 +323,15 @@ impl CanvasEditor {
             .map(|i| i.id);
         for item in items.iter().filter(|i| i.visible) {
             if Some(item.id) == selected {
+                continue;
+            }
+            if others.contains(&item.id) {
+                outline(
+                    &painter,
+                    &item.transform,
+                    view,
+                    Stroke::new(1.5, palette::ACCENT),
+                );
                 continue;
             }
             let colour = if Some(item.id) == hovered {
@@ -785,7 +828,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                for action in editor.show(ui, area, [1920, 1080], items, None, selected) {
+                for action in editor.show(ui, area, [1920, 1080], items, None, selected, &[]) {
                     if let EditorAction::Select(id) = action {
                         selected = id;
                     }
