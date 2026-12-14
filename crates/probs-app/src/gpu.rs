@@ -950,7 +950,10 @@ mod tests {
                 "arrangement":"Default"}}"#,
             r#"{"type":"song.create","song":{"title":"Evening Hymn","authors":"Bob Maker","sections":[{"label":"Verse 1","slides":["The day is over"]}]}}"#,
             r#"{"type":"song.create","song":{"title":"Één Lied","sections":[{"label":"Couplet 1","slides":["Een nieuw lied"]}]}}"#,
-            r#"{"type":"lyrics.select_song","song":"Morning Light"}"#,
+            r#"{"type":"playlist.add_song","song":"Morning Light"}"#,
+            r#"{"type":"playlist.add_song","song":"Evening Hymn"}"#,
+            r#"{"type":"playlist.add_song","song":"Één Lied"}"#,
+            r#"{"type":"playlist.next"}"#,
             r#"{"type":"lyrics.show_slide","position":1}"#,
             r#"{"type":"source.create","name":"Next lyrics","kind":{"type":"lyrics_next"}}"#,
         ] {
@@ -975,6 +978,10 @@ mod tests {
         // a Reference element selected.
         for json in [
             r#"{"type":"bible.select","reference":"Joh 3:14-18","translation":"SV"}"#,
+            r#"{"type":"playlist.add_passage","reference":"Joh 3:14-18"}"#,
+            r#"{"type":"playlist.add_passage","reference":"Ps 23"}"#,
+            r#"{"type":"playlist.add_passage","reference":"1 Kor 13:4-7"}"#,
+            r#"{"type":"playlist.next","list":"passages"}"#,
             r#"{"type":"bible.show_slide","position":2}"#,
             r#"{"type":"source.create","name":"Scripture","kind":{"type":"bible_reference"}}"#,
         ] {
@@ -994,6 +1001,19 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Bible);
         }
         show(&mut workspace, &mut new_updates(), "bible");
+        // FB-13: + Passage and the gear's settings, then the Song Library.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.open_bible_windows_for_test("Ps 23");
+        }
+        show(&mut workspace, &mut new_updates(), "bible-windows");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.open_song_library_for_test();
+            w.show_tab_for_test(crate::workspace::Tab::Lyrics);
+        }
+        show(&mut workspace, &mut new_updates(), "song-library");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.close_song_library_for_test();
+        }
         drop(render);
 
         let mut about = ui::UiState {

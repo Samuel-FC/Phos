@@ -2736,8 +2736,8 @@ impl Workspace {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
-        self.song_dialogs(ctx);
-        self.bible_dialogs(ctx);
+        self.song_dialogs(ctx, snap);
+        self.bible_dialogs(ctx, snap);
         if let Some(duplicate) = self.duplicate.take() {
             self.duplicate_dialog(ctx, &snap.project, duplicate);
         }

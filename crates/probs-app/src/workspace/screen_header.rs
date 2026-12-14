@@ -148,13 +148,13 @@ fn output_dot(ui: &mut egui::Ui, state: OutputState) -> egui::Response {
 }
 
 #[derive(Clone, Copy)]
-enum Icon {
+pub(super) enum Icon {
     Link,
     Gear,
 }
 
 /// A small square button with a drawn icon; `active` fills it with the accent.
-fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
+pub(super) fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
     let painter = ui.painter();
     let background = if active {
