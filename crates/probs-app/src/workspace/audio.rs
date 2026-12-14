@@ -262,7 +262,8 @@ impl Workspace {
                     "NDI · {}",
                     binding.target.ndi_name(&screen.name).unwrap_or_default()
                 ),
-                OutputTarget::Display { .. } => continue,
+                // No sound over SDI yet (M7-11).
+                OutputTarget::Display { .. } | OutputTarget::DeckLink { .. } => continue,
             };
             any = true;
             let engaged = snap.live.engaged.contains(&binding.id);
@@ -335,9 +336,6 @@ impl Workspace {
         let Some(sound) = kind.sound_switch() else {
             return;
         };
-        if matches!(source.kind, SourceKind::DeckLinkIn { .. }) {
-            return;
-        }
         let mut on = *sound;
         if ui
             .checkbox(&mut on, t("input-sound"))

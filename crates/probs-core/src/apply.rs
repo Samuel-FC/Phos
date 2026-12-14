@@ -1152,6 +1152,7 @@ pub fn apply(
         }
 
         Command::OutputAdd { .. }
+        | Command::OutputUpdate { .. }
         | Command::OutputRemove { .. }
         | Command::OutputEngage { .. }
         | Command::OutputDisengage { .. } => {

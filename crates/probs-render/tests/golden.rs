@@ -1082,6 +1082,7 @@ fn taps_read_the_program_back() {
             output,
             screen,
             sink,
+            size: None,
         })
         .unwrap();
     let wait_for = |colour: [u8; 4]| {
@@ -1110,4 +1111,23 @@ fn taps_read_the_program_back() {
     run(r##"{"type":"source.set_prop","source":"R","key":"color","value":{"color":"#0000ff"}}"##);
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(frames.try_recv().is_err(), "untapped");
+    // A DeckLink mode of another shape (M7-02): 400×400, the 16:9 program
+    // fitted in the middle, black above and below.
+    let (sink, scaled) = crossbeam_channel::bounded(2);
+    render
+        .sender()
+        .send(probs_render::thread::RenderMessage::Tap {
+            output,
+            screen,
+            sink,
+            size: Some([400, 400]),
+        })
+        .unwrap();
+    let frame = scaled
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a scaled frame");
+    assert_eq!([frame.width, frame.height], [400, 400]);
+    assert!(near(pixel(&frame.rgba, 400, 200, 200), [0, 0, 255, 255], 2));
+    assert!(near(pixel(&frame.rgba, 400, 200, 20), [0, 0, 0, 255], 2));
+    assert!(near(pixel(&frame.rgba, 400, 200, 380), [0, 0, 0, 255], 2));
 }

@@ -11,7 +11,8 @@
 //! program, a preview or fading out; the player follows the video's
 //! position in the live state.
 //!
-//! Live inputs (M7, [`crate::inputs`]) and NDI outputs ([`crate::ndi_out`])
+//! Live inputs (M7, [`crate::inputs`]), NDI outputs ([`crate::ndi_out`]) and
+//! DeckLink outputs ([`crate::decklink`])
 //! follow the project on the same thread.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -28,6 +29,7 @@ use probs_media::video::PlayheadFn;
 use probs_media::{Listing, Playhead, SlideFolders, VideoEvent, VideoOpener, VideoPlayer};
 use probs_platform_macos::audio::AudioDevice;
 
+use crate::decklink::{DeckLinkOutStatus, DeckLinkOutStatuses, DeckLinkOutputs};
 use crate::inputs::{
     DeviceLists, Devices, InputStatus, InputStatuses, Inputs, SoundIn, SoundStatuses,
 };
@@ -66,6 +68,7 @@ pub(crate) struct Media {
     inputs: InputStatuses,
     input_sounds: SoundStatuses,
     ndi_outputs: NdiOutStatuses,
+    decklink_outputs: DeckLinkOutStatuses,
     devices: DeviceLists,
 }
 
@@ -84,6 +87,7 @@ impl Media {
         let input_statuses: InputStatuses = Arc::default();
         let sound_statuses: SoundStatuses = Arc::default();
         let ndi_statuses: NdiOutStatuses = Arc::default();
+        let decklink_statuses: DeckLinkOutStatuses = Arc::default();
         let devices = DeviceLists::start(Arc::clone(&cameras), Arc::clone(&screens));
         let mut inputs = Inputs::new(
             cameras,
@@ -94,6 +98,8 @@ impl Media {
             Arc::clone(&sound_statuses),
         );
         let mut ndi_outputs = NdiOutputs::new(render.clone(), Arc::clone(&ndi_statuses));
+        let mut decklink_outputs =
+            DeckLinkOutputs::new(render.clone(), Arc::clone(&decklink_statuses));
         let opener: Arc<dyn VideoOpener> = Arc::new(probs_platform_macos::video::AvFoundation);
         let videos: PlayStatuses = Arc::default();
         let audio_devices: Arc<Mutex<Vec<AudioDevice>>> = Arc::default();
@@ -178,7 +184,9 @@ impl Media {
                         last_images = images;
                     }
                     players.follow(&snap);
-                    let changed = inputs.follow(&snap) | ndi_outputs.follow(&snap);
+                    let changed = inputs.follow(&snap)
+                        | ndi_outputs.follow(&snap)
+                        | decklink_outputs.follow(&snap);
                     sound.follow(&snap, &ndi_outputs.buses(), &inputs.voices());
                     if changed {
                         let _ = follow_repaint.send_event(UserEvent::Repaint(Duration::ZERO));
@@ -201,6 +209,7 @@ impl Media {
             inputs: input_statuses,
             input_sounds: sound_statuses,
             ndi_outputs: ndi_statuses,
+            decklink_outputs: decklink_statuses,
             devices,
         }
     }
@@ -224,6 +233,14 @@ impl Media {
     /// How each engaged NDI output is doing.
     pub(crate) fn ndi_statuses(&self) -> HashMap<OutputId, NdiOutStatus> {
         self.ndi_outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// How each engaged DeckLink output is doing.
+    pub(crate) fn decklink_statuses(&self) -> HashMap<OutputId, DeckLinkOutStatus> {
+        self.decklink_outputs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()

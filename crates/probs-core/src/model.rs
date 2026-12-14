@@ -818,9 +818,14 @@ pub enum SourceKind {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         sound_input: String,
     },
+    /// A DeckLink connector's signal (M7-03), by the connector's id on this
+    /// Mac; its mode is detected.
+    #[serde(rename = "decklink_in")]
     DeckLinkIn {
         device: String,
-        port: u32,
+        /// The connector's name when chosen, shown while it is missing.
+        #[serde(default)]
+        name: String,
         #[serde(default)]
         sound: bool,
     },

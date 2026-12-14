@@ -11,6 +11,7 @@ use probs_media::live::CaptureMode;
 use probs_platform_macos::permissions::{self, Permission};
 
 use super::{Workspace, section};
+use crate::decklink::Driver;
 use crate::i18n::t;
 use crate::inputs::InputStatus;
 use crate::theme::palette;
@@ -71,8 +72,8 @@ impl Workspace {
         ui.add_space(10.0);
     }
 
-    /// What the element shows: no input, a camera, a display, a window or
-    /// an NDI source, all in one list (DeckLink inputs join with M7-03).
+    /// What the element shows: no input, a camera, a display, a window, an
+    /// NDI source or a DeckLink connector, all in one list.
     fn input_picker(&mut self, ui: &mut egui::Ui, source: &Source) {
         let devices = std::sync::Arc::clone(&self.devices);
         let current = self.input_name(&source.kind);
@@ -185,6 +186,35 @@ impl Workspace {
                         }
                     }
                 }
+                group(ui, t("input-group-decklink"));
+                let connectors: Vec<&probs_decklink_sys::Device> = devices
+                    .decklink
+                    .devices()
+                    .iter()
+                    .filter(|d| !d.input_modes.is_empty())
+                    .collect();
+                match &devices.decklink {
+                    Driver::Missing => decklink_missing(ui),
+                    Driver::Unusable(why) => warn(ui, why),
+                    Driver::Ready { .. } if connectors.is_empty() => {
+                        dim(ui, t("decklink-no-inputs"));
+                    }
+                    Driver::Ready { .. } => {}
+                }
+                for connector in connectors {
+                    let selected = matches!(&source.kind,
+                        SourceKind::DeckLinkIn { device, .. } if *device == connector.id);
+                    if ui.selectable_label(selected, &connector.name).clicked() {
+                        chosen = Some((
+                            connector.name.clone(),
+                            SourceKind::DeckLinkIn {
+                                device: connector.id.clone(),
+                                name: connector.name.clone(),
+                                sound,
+                            },
+                        ));
+                    }
+                }
             });
         let combo_response = combo.response.on_hover_text(t("input-picker-hint"));
         if combo_response.clicked() {
@@ -255,6 +285,8 @@ impl Workspace {
             device
         };
         let label = match kind {
+            // "DeckLink 8K Pro (3)" says what it is.
+            SourceKind::DeckLinkIn { .. } => return Some(device),
             SourceKind::ScreenCapture {
                 window: Some(_), ..
             } => t("input-window"),
@@ -287,7 +319,12 @@ impl Workspace {
                     .unwrap_or_default(),
             ),
             SourceKind::NdiIn { name, .. } => Some(name.clone()),
-            SourceKind::DeckLinkIn { device, port, .. } => Some(format!("{device} {port}")),
+            SourceKind::DeckLinkIn { device, name, .. } => Some(
+                self.devices
+                    .decklink
+                    .device(device)
+                    .map_or_else(|| name.clone(), |d| d.name.clone()),
+            ),
             _ => None,
         }
     }
@@ -428,6 +465,19 @@ pub(super) fn ndi_runtime_missing(ui: &mut egui::Ui) {
     {
         ui.ctx()
             .open_url(egui::OpenUrl::new_tab(probs_ndi_sys::RUNTIME_DOWNLOAD));
+    }
+}
+
+/// "Desktop Video is not installed", with a link to Blackmagic's downloads.
+pub(super) fn decklink_missing(ui: &mut egui::Ui) {
+    dim(ui, t("decklink-missing"));
+    if ui
+        .small_button(t("decklink-download"))
+        .on_hover_text(probs_decklink_sys::DRIVER_DOWNLOAD)
+        .clicked()
+    {
+        ui.ctx()
+            .open_url(egui::OpenUrl::new_tab(probs_decklink_sys::DRIVER_DOWNLOAD));
     }
 }
 

@@ -63,6 +63,7 @@ cosmic-text = "0.19.0"
 # Media (M2-05): images reload live when their files change (FSEvents on macOS).
 probs-media = { path = "crates/probs-media" }
 probs-ndi-sys = { path = "crates/probs-ndi-sys" }
+probs-decklink-sys = { path = "crates/probs-decklink-sys" }
 notify = "9.0.0"
 # Songs (M4): the song library in SQLite (bundled, with FTS5 search) and the
 # OpenLyrics importer and exporter.
@@ -174,4 +175,7 @@ opt-level = 2
 # The NDI glue copies every received picture pixel by pixel; it rarely changes,
 # so it is optimised too, or a debug build spends a core on one NDI input.
 [profile.dev.package.probs-ndi-sys]
+opt-level = 2
+# Likewise the DeckLink glue: it converts every picture it plays or captures.
+[profile.dev.package.probs-decklink-sys]
 opt-level = 2

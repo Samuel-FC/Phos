@@ -545,10 +545,10 @@ bible-settings-hint = Translation, slides and translations
 
 ## Live inputs (M7-05, M7-06, M7-07) and live video (FB-21)
 kind-live-video = Live video
-live-video-element-hint = A camera, display, window or NDI source of this Mac or network, chosen in the Inspector. It runs while it is placed in a scene.
+live-video-element-hint = A camera, display, window, NDI source or DeckLink input, chosen in the Inspector. It runs while it is placed in a scene.
 filter-inputs = Live video
 input-none = No input
-input-picker-hint = What it shows: a camera or capture card, a display, a window, or an NDI source. Switching keeps it in its scenes.
+input-picker-hint = What it shows: a camera or capture card, a display, a window, an NDI source or a DeckLink input. Switching keeps it in its scenes.
 input-group-cameras = CAMERAS
 input-group-displays = DISPLAYS
 input-group-windows = WINDOWS
@@ -648,3 +648,23 @@ add-to-scene-none = Add to a Scene
 delete-elements = Delete { $count } Elements
 picked-no-shared = No settings they share
 picked-text-only = Style of the { $count } text elements
+
+## DeckLink (M7-01, M7-02, M7-03)
+input-group-decklink = DECKLINK
+decklink-missing = Desktop Video not installed
+decklink-download = Download…
+decklink-no-inputs = No DeckLink inputs
+decklink-no-outputs = No DeckLink outputs free
+decklink-no-outputs-hint = Each connector plays out one screen. Desktop Video Setup decides which connectors are inputs and which outputs.
+output-add-decklink = Add DeckLink…
+decklink-mode = Mode
+decklink-mode-screen = Screen's ({ $mode })
+decklink-mode-hint = The video mode on the cable. "Screen's" follows the screen's canvas and frame rate; another size is scaled to fit.
+decklink-mode-none = No matching mode
+decklink-playing = On air · { $mode }
+decklink-missed = { $count } frames missed
+decklink-missed-hint = Frames the card showed late or dropped since it started
+decklink-in-use = In use by another app
+this-mac-decklink = Desktop Video { $version } · { $count } DeckLink connectors
+decklink-role-input = input
+decklink-role-output = output

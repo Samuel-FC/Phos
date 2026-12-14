@@ -541,7 +541,15 @@ impl Inputs {
                 let voice = Arc::clone(voice);
                 Box::new(move || NdiInput::open(ndi, &name, sink, voice))
             }
-            // DeckLink inputs come with M7-03.
+            SourceKind::DeckLinkIn { device, .. } => {
+                if device.is_empty() {
+                    return Err(InputStatus::NotConnected);
+                }
+                let api = probs_decklink_sys::DeckLink::load()
+                    .map_err(|e| InputStatus::Failed(e.to_string()))?;
+                let (device, voice) = (device.clone(), Arc::clone(voice));
+                Box::new(move || crate::decklink::open_input(&api, &device, sink, voice))
+            }
             _ => return Err(InputStatus::NotConnected),
         };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -766,6 +774,8 @@ pub(crate) struct Devices {
     pub(crate) ndi_sources: Option<Vec<String>>,
     /// The Mac's sound inputs (a camera's sound, M7-08).
     pub(crate) sound_inputs: Vec<AudioDevice>,
+    /// Desktop Video and its DeckLink connectors (inputs and outputs).
+    pub(crate) decklink: crate::decklink::Driver,
 }
 
 /// The pickers' lists, kept current by a thread of their own.
@@ -811,6 +821,7 @@ impl DeviceLists {
                         windows,
                         ndi_sources: finder.as_ref().map(probs_ndi_sys::Finder::sources),
                         sound_inputs: mac_audio::input_devices(),
+                        decklink: crate::decklink::Driver::current(),
                     };
                     *current.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(devices);
                     drop(current);
