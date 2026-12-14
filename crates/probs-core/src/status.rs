@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::bible::RefStyle;
 use crate::command::Presenting;
 use crate::engine::Snapshot;
-use crate::ids::{MessageId, SceneId, ScreenId, SectionId, SongId, TimerId};
+use crate::ids::{EntryId, MessageId, SceneId, ScreenId, SectionId, SongId, TimerId};
 use crate::live::Panic;
 use crate::model::{Mode, SceneSection, TimerKind};
 use crate::props::Rgba;
@@ -73,6 +73,12 @@ pub struct LyricsStatus {
     /// What the Current and Next lyrics elements show now.
     pub current: Option<String>,
     pub next: Option<String>,
+    /// The project's song playlist, in order (FB-13).
+    #[serde(default)]
+    pub playlist: Vec<EntryStatus>,
+    /// The playlist entry selected; Next Song goes on from it.
+    #[serde(default)]
+    pub entry: Option<EntryId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -101,6 +107,20 @@ pub struct BibleStatus {
     /// The verse text and reference on screen now.
     pub current: Option<String>,
     pub reference: Option<String>,
+    /// The project's Bible playlist, in order (FB-13).
+    #[serde(default)]
+    pub playlist: Vec<EntryStatus>,
+    /// The playlist entry selected.
+    #[serde(default)]
+    pub entry: Option<EntryId>,
+}
+
+/// A playlist entry (FB-13): a song or a passage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EntryStatus {
+    pub id: EntryId,
+    /// The song's title, or the passage ("Johannes 3:16-20").
+    pub title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -215,6 +235,17 @@ fn lyrics(snapshot: &Snapshot) -> LyricsStatus {
         on_air: lyrics.on_air,
         current: text.current,
         next: text.next,
+        playlist: snapshot
+            .project
+            .playlists
+            .songs
+            .iter()
+            .map(|e| EntryStatus {
+                id: e.id,
+                title: e.title.clone(),
+            })
+            .collect(),
+        entry: lyrics.entry,
         ..LyricsStatus::default()
     };
     if let Some((deck, position)) = lyrics.deck() {
@@ -249,6 +280,17 @@ fn bible(snapshot: &Snapshot) -> BibleStatus {
         on_air: on_screen.is_some(),
         current: on_screen.as_ref().map(|s| s.text()),
         reference: on_screen.as_ref().map(|s| s.reference(RefStyle::default())),
+        playlist: snapshot
+            .project
+            .playlists
+            .passages
+            .iter()
+            .map(|e| EntryStatus {
+                id: e.id,
+                title: e.title.clone(),
+            })
+            .collect(),
+        entry: bible.entry,
         ..BibleStatus::default()
     };
     if let Some((passage, position)) = bible.deck() {

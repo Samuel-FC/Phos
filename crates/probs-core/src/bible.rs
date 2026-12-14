@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apply::{CommandError, Reply};
 use crate::command::Command;
+use crate::ids::EntryId;
 
 /// A translation in the library.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -200,6 +201,9 @@ pub struct BibleLive {
     pub shown: Option<ShownVerses>,
     #[serde(default)]
     pub on_air: bool,
+    /// The playlist entry `selected` came from (FB-13).
+    #[serde(default)]
+    pub entry: Option<EntryId>,
     /// What was on screen before the last change, for the crossfade.
     #[serde(default)]
     pub previous: Option<OnScreen>,
@@ -357,7 +361,7 @@ fn invalid(message: impl Into<String>) -> CommandError {
 
 /// The translation a command means: the one named, else the one used last,
 /// else the library's first.
-fn pick_translation(
+pub(crate) fn pick_translation(
     library: &dyn BibleLibrary,
     live: &BibleLive,
     named: Option<&str>,
@@ -403,6 +407,7 @@ pub fn apply_bible(
             let found = passage(&abbrev, reference)?;
             live.translation = Some(found.translation.abbrev.clone());
             live.selected = Some(Arc::clone(&found));
+            live.entry = None;
             if matches!(command, Command::BibleShow { .. }) {
                 live.show(&found, 0, now_ms);
             }

@@ -28,7 +28,7 @@ pub enum CommandError {
 }
 
 impl CommandError {
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid {
             message: message.into(),
         }
@@ -51,7 +51,7 @@ pub struct Reply {
 }
 
 impl Reply {
-    fn created(id: impl ToString) -> Self {
+    pub(crate) fn created(id: impl ToString) -> Self {
         Self {
             created: Some(id.to_string()),
         }
@@ -1035,9 +1035,17 @@ pub fn apply(
         | Command::BiblePrevious
         | Command::BibleClear
         | Command::BibleAddTranslation { .. }
-        | Command::BibleDeleteTranslation { .. } => {
+        | Command::BibleDeleteTranslation { .. }
+        | Command::PlaylistAddSong { .. }
+        | Command::PlaylistAddPassage { .. }
+        | Command::PlaylistRemove { .. }
+        | Command::PlaylistMove { .. }
+        | Command::PlaylistSetArrangement { .. }
+        | Command::PlaylistSelect { .. }
+        | Command::PlaylistNext { .. }
+        | Command::PlaylistPrevious { .. } => {
             return Err(CommandError::invalid(
-                "song, lyrics and Bible commands are applied by the engine",
+                "song, lyrics, Bible and playlist commands are applied by the engine",
             ));
         }
     };
