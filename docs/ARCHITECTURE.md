@@ -33,7 +33,7 @@
 | Updater | `ureq` (rustls + platform verifier), `semver`, `minisign-verify`, `ditto` for zips | see `RELEASING.md`, ADR-015 |
 | Web remote | `leptos` (CSR) built with `trunk`, embedded via `rust-embed` | served by `probs-api` |
 | MCP (later) | `rmcp` | tools generated from the Command schema |
-| DeckLink | DeckLink SDK headers + our own C++ shim (`cc` crate) | users install Blackmagic Desktop Video |
+| DeckLink | COM interfaces bound by hand in Rust, `DeckLinkAPI.framework` loaded with `libloading` (ADR-024) | users install Blackmagic Desktop Video 14 or later |
 | NDI | NDI SDK headers, runtime loaded with `libloading` | users install the NDI runtime/Tools; attribution required |
 
 ## 3. Workspace layout
@@ -50,7 +50,7 @@ crates/
   probs-media/          # sources: images (+watch), video (AVAssetReader), slideshow, camera, ScreenCaptureKit
   probs-output/         # OutputSink trait + display/DeckLink/NDI sinks
   probs-platform-macos/ # displays + hot-plug, IOSurface/CVPixelBuffer→wgpu, display link, file flags
-  probs-decklink-sys/   # C++ shim + FFI (DeckLink SDK)
+  probs-decklink-sys/   # DeckLink API bound by hand (vtables), loaded at runtime; pixel conversions
   probs-ndi-sys/        # runtime-loaded NDI bindings
   probs-audio/          # audio graph, device outputs, embedding taps
   probs-lyrics/         # song model, library DB, importers
@@ -102,7 +102,7 @@ struct Project {
 
 struct Screen {
     id, name, canvas: Size, fps: FrameRate,       // 50, 59.94, 60, 25, 29.97, 30
-    outputs: Vec<OutputBinding>,                   // empty = placeholder; each: Display{uuid} | DeckLink{device, port, mode} | Ndi{name} (+ engaged flag)
+    outputs: Vec<OutputBinding>,                   // empty = placeholder; each: Display{uuid} | DeckLink{device, name, mode} | Ndi{name} (+ engaged flag)
     mode_override: ModeOverride,                   // Inherit | Studio | Direct
     linked: bool,
     transition: TransitionSpec,                    // kind + duration
@@ -125,7 +125,7 @@ enum SourceKind {
     Color, Image{path}, Video{path, loop, in_out}, Slideshow{items_or_folder, interval, transition},
     Text, Timer{timer: TimerId}, Clock, StageMessage, LyricsCurrent, LyricsNext,
     BibleVerse, BibleReference, BackgroundAudio{playlist},
-    Camera{device_uid}, DeckLinkIn{device, port}, NdiIn{name}, ScreenCapture{target},
+    Camera{device_uid}, DeckLinkIn{device, name}, NdiIn{name}, ScreenCapture{target},
     NoInput,   // live video without its input yet (FB-21)
 }
 ```
@@ -262,6 +262,12 @@ trait OutputSink { fn describe(&self) -> OutputInfo; fn submit(&mut self, frame:
   - The cursor is hidden, and the output window is excluded from Mission Control.
 - **As built (M2-07, M2-15):** bindings (`probs_core::outputs`) live in `outputs.json` in Application Support, per Mac; `live.engaged` says which are on air, and every launch starts with all outputs off. Commands `output.add/remove/engage/disengage`. The window is borderless at `NSStatusWindowLevel` (above the menu bar), joins all Spaces, ignores the window cycle, and hides the cursor; focus returns to the control window. Displays are rescanned every 2 s (hot-plug) and named by `NSScreen.localizedName`. The updater's live guard follows `Outputs::any_engaged`.
 - **DeckLink:** enumerate devices and sub-devices (each connector of a Duo or Quad is its own device). Each port has its mode (1080p50, 2160p50, …), scheduled playback, 8 or 16 channels of embedded audio, and keying later.
+- **As built (M7-01 to M7-03, ADR-024):**
+  - **Driver.** `probs_decklink_sys::DeckLink::load` opens `/Library/Frameworks/DeckLinkAPI.framework` at runtime (`PROBS_DECKLINK_FRAMEWORK` names a stand-in for tests). It uses the entry points and interface versions Desktop Video 14 has (`CreateDeckLinkIteratorInstance_0004`, `IDeckLinkOutput_v14_2_1`, `IDeckLinkInput_v14_2_1`, `IDeckLinkProfileAttributes_v15_3_1`, …), which 15 and 16 still answer to (FB-22). It reads the version (`BMDDeckLinkAPIVersion`) and refuses a driver older than 14 with a clear message; a missing driver is looked for again every 2 s, a too-old one is remembered until restart.
+  - **Connectors.** `devices()` lists each sub-device (each connector of the 8K Pro, as Desktop Video Setup's profile sets them up) with its id (persistent ID and sub-device index, stable across restarts), name, and the modes it can play out and capture. The device-list thread refreshes them every 2 s (`inputs::Devices.decklink`, a `decklink::Driver`); THIS MAC shows "Desktop Video 14.2.1 · n DeckLink connectors".
+  - **Outputs.** `OutputTarget::DeckLink {device, name, mode}`, serde `decklink`; one output per connector across all screens. `mode` is a four-character code (`Hp50`); empty is the mode that fits the screen (`probs_decklink_sys::pick`: same size and rate, else same rate at the closest size, never interlaced when a whole-frame mode exists). `output.update` changes it (an output keeps its kind). `crate::decklink::DeckLinkOutputs` (media thread) starts one `Output` per engaged binding: the render tap reads the program back at the mode's size (`RenderMessage::Tap.size`: scaled and letterboxed on the GPU when it differs), and scheduled playback keeps 3 frames queued; each completion callback refills the frame that came back with the newest picture and queues it one slot on (late or dropped frames skip a slot to catch up). A picture is converted only into frames that don't hold it yet, as BGRA (`bmdFormat8BitBGRA`) when the card takes it, else 8-bit 4:2:2 (Rec. 709, video range) on the CPU. A failed start (not connected, in use, no driver) shows in Screen settings and is retried every 3 s. Fill only, no sound (M7-10, M7-11).
+  - **Inputs.** `SourceKind::DeckLinkIn {device, name, sound}`, serde `decklink_in`, chosen in the Input picker's DECKLINK group (FB-21). Capture starts in 1080p50 with format detection; on `VideoInputFormatChanged` it restarts in the detected mode, as 4:2:2 for YUV or BGRA (ARGB) for RGB, as the SDK's CapturePreview sample does. Frames are converted to BGRA for the video texture; frames flagged `bmdFrameHasNoInputSource` are dropped, so the element shows "No signal". Sound: channels 1–2 at 48 kHz, into the element's `LiveVoice` when "Play its sound" is on.
+  - **Checked without hardware** against a stand-in driver compiled from the SDK headers (not in the repo): Rust calls it through the vtables, and it calls the Rust callbacks back as C++ virtual calls; `crates/probs-decklink-sys/tests/driver.rs` (ignored) runs the same checks against any driver.
 - **NDI:** `NDIlib_send` per screen, named "ProBS – <screen>". Video is UYVY or BGRA, with audio. Clocked by the canvas.
 - **As built (M7-04, ADR-021):** `OutputTarget::Ndi {name}` (empty: "ProBS – <screen>", following renames). The render thread's tap reads the program back after every frame drawn (three buffers in flight at most); `crate::ndi_out` runs a sender thread per engaged output that sends the newest picture as RGBX at the screen's `FrameRate::ratio()`, paced by NDI, repeating the last one while nothing changes. Screen settings show "On air · n watching". Its sound: see §9 "As built (M7-08)".
 - **Placeholder:** renders only for the monitors in the UI.

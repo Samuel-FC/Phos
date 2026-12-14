@@ -208,7 +208,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 |---|---|
 | Interop between wgpu and Metal/IOSurface is fiddly | Spike it early in M2 (M2-02, M2-06). Fall back to a CPU upload path for images. |
 | egui performance with many monitors | Monitors are native textures, so egui only draws quads. Previews are throttled. |
-| DeckLink C++ SDK FFI | A thin C shim with a minimal surface. Test it on Samuel's hardware early, possibly as a spike right after M2. |
+| DeckLink C++ SDK FFI | Bound by hand in Rust to Desktop Video 14's interfaces (ADR-024), checked against a stand-in driver compiled from the SDK headers; the real test is on the church Mac mini (M7 rc 3). |
 | Unsigned app UX | Self-signed stable identity (ADR-003), clear README, updates without quarantine. |
 | Copyright of Bible and lyrics content | Only public-domain texts are bundled. Users import their licensed files. |
 | A live service interrupted by an update or a crash | Live guard on updates, autosaved live state, and the output thread isolated from the UI. |

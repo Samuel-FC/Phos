@@ -236,3 +236,15 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - "Play its sound" is off by default. A camera uses the Mac sound input with its name unless another is chosen.
   - Meters measure each bus after the gain, so they show what leaves ProBS; the UI shows the loudest of a screen's buses.
 - **Consequences:** Adding DeckLink embedding (M7-02) is one more bus per port, pulled by its scheduled playback. A full mixer later can sit between the sources and the buses without changing the consumers. A source on two consumers is decoded once but queued twice (a few kilobytes). A screen without sound outputs shows no meter, because nothing measures its sound.
+
+## ADR-024: DeckLink through hand-written Rust bindings to Desktop Video 14's interfaces
+- **Date:** 2026-12-15 · **Status:** Accepted (replaces the C++ shim planned in ARCHITECTURE §2)
+- **Context:** M7-01 to M7-03 and FB-22. The DeckLink API is a set of COM-style C++ interfaces. A C++ shim would need the SDK headers at build time, but the SDK may not be committed, and CI and the release runner would each need it installed. The church Mac mini runs Desktop Video 14, while the current SDK (16.6) declares interfaces that changed after 14: a build against them fails on 14 (FB-22). There is no DeckLink card or driver on the development Mac.
+- **Decision:**
+  - Bind the interfaces by hand in Rust (`probs-decklink-sys/src/raw.rs`): one `#[repr(C)]` vtable struct per interface, with unused methods kept as reserved slots. Slots, interface IDs and constants were read off by compiling the headers on arm64 macOS (IUnknown first, then each class's methods, then its virtual destructor's two slots). ProBS's own callbacks are Rust objects with such a vtable and an atomic reference count.
+  - Use the versions Desktop Video 14 has: `CreateDeckLinkIteratorInstance_0004`, `IDeckLinkOutput_v14_2_1`, `IDeckLinkInput_v14_2_1`, the `_v14_2_1` frames and callbacks, `IDeckLinkProfileAttributes_v15_3_1` (falling back to the current one). Newer drivers keep answering to them, so one build serves 14 to 16.
+  - Load `DeckLinkAPI.framework` with `libloading`, like NDI (ADR-021): ProBS runs without Desktop Video, and says when it is missing or older than 14.
+  - The SDK headers' licence notice, which their derivative works must carry, is `crates/probs-decklink-sys/SDK-NOTICE.txt`.
+  - Before the church test, check the bindings against a stand-in driver compiled from the SDK headers on the development Mac (kept out of the repo), which checks every call it gets and calls the Rust callbacks as C++ does.
+- **Consequences:** No SDK, C++ compiler or Xcode is needed to build, and CI is unchanged. A binding mistake is a crash, not a compile error, so each slot is checked against the headers and the stand-in, and the ignored driver tests can run on a Mac with a card. Newer API features (the v15+ video buffers, HDR metadata) are out of reach until the minimum Desktop Video version is raised.
+
