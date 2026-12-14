@@ -12,10 +12,12 @@ mod canvas_editor;
 mod fonts;
 mod gpu;
 mod i18n;
+mod inputs;
 mod licences;
 mod logging;
 mod media;
 mod menu;
+mod ndi_out;
 mod outputs;
 #[cfg(target_os = "macos")]
 mod permissions_ui;

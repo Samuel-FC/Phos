@@ -344,6 +344,12 @@ fn about_dialog(
                     .small(),
             );
             ui.hyperlink_to("github.com/Samuel-FC/ProBS", REPO_URL);
+            ui.hyperlink_to(
+                RichText::new(t("about-ndi"))
+                    .color(palette::TEXT_DIM)
+                    .small(),
+                "https://ndi.video",
+            );
             ui.add_space(4.0);
             ui.label(RichText::new(&info.gpu).color(palette::TEXT_DIM).small());
             ui.add_space(12.0);

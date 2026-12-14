@@ -13,16 +13,23 @@
 //!   and go (M2-12).
 //! - [`video`]: one player per video source, following its playhead through
 //!   a platform [`VideoOpener`] (M2-06).
+//! - [`live`]: cameras, screen capture and NDI inputs (M7), through the
+//!   platform's [`Cameras`] and [`Screens`].
 //!
 //! Design: `docs/ARCHITECTURE.md` §7.
 
 pub mod audio;
 pub mod images;
+pub mod live;
 pub mod slides;
 pub mod video;
 
 pub use audio::{AudioChunk, AudioInfo, AudioOpener, AudioPlayer, AudioReader, Bus};
 pub use images::{DecodeError, DecodedImage, ImageDecoder, ImageLoader, MediaStatus, MediaUpdate};
+pub use live::{
+    CameraDevice, Cameras, Capture, CaptureMode, FrameSink, OpenError, ScreenTarget, Screens,
+    WindowInfo,
+};
 pub use slides::{Listing, SlideFolders};
 pub use video::{
     Playhead, VideoEvent, VideoFrame, VideoInfo, VideoOpener, VideoPlayer, VideoReader,

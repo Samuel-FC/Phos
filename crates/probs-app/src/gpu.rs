@@ -1067,7 +1067,28 @@ mod tests {
             .find(|s| s.name == "LED wall")
             .unwrap()
             .id;
+        // An NDI output on air with two receivers watching (M7-04).
+        for command in [
+            serde_json::json!({"type":"output.add","screen":"LED wall","target":{"type":"ndi"}}),
+            serde_json::json!({"type":"output.engage","screen":"LED wall"}),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(command).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let ndi_output = h
+            .snapshot()
+            .outputs
+            .bindings
+            .iter()
+            .find(|b| matches!(b.target, probs_core::outputs::OutputTarget::Ndi { .. }))
+            .unwrap()
+            .id;
         if let Some(w) = &mut workspace.workspace {
+            w.ndi_installed = true;
+            w.ndi_status.insert(
+                ndi_output,
+                crate::ndi_out::NdiOutStatus::Sending { watching: 2 },
+            );
             w.open_screen_settings_for_test(led);
         }
         show(&mut workspace, &mut new_updates(), "screen-settings");
@@ -1135,6 +1156,44 @@ mod tests {
             }],
             0.05,
         );
+        // Live inputs (M7): a camera element with its device, its format
+        // and how it is doing; an NDI input without the runtime.
+        let made = h
+            .execute(
+                serde_json::from_value(serde_json::json!({"type":"source.create",
+                    "name":"Studio camera","kind":{"type":"camera","device_uid":"cam-1",
+                    "name":"Studio camera","format":{"width":1920,"height":1080,"fps":50.0}}}))
+                .unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap();
+        let camera: probs_core::ids::SourceId = made.created.unwrap().parse().unwrap();
+        if let Some(w) = &mut workspace.workspace {
+            let mode = |width, height, fps| probs_media::CaptureMode { width, height, fps };
+            w.devices = std::sync::Arc::new(crate::inputs::Devices {
+                cameras: vec![probs_media::CameraDevice {
+                    uid: "cam-1".into(),
+                    name: "Studio camera".into(),
+                    modes: vec![
+                        mode(1920, 1080, 50.0),
+                        mode(1920, 1080, 25.0),
+                        mode(1280, 720, 50.0),
+                    ],
+                }],
+                windows: None,
+                ndi_sources: None,
+            });
+            w.input_status.insert(
+                camera,
+                crate::inputs::InputStatus::Live {
+                    width: 1920,
+                    height: 1080,
+                },
+            );
+            w.select_source_for_test(camera);
+        }
+        show(&mut workspace, &mut new_updates(), "camera-inspector");
+
         let mut settings = ui::UiState {
             settings_open: true,
             ..Default::default()

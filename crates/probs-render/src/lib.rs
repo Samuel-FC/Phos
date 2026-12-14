@@ -651,7 +651,13 @@ impl Renderer {
                     ..base(Content::Solid)
                 })
             }
-            SourceKind::Image { .. } | SourceKind::Video { .. } => {
+            // Live inputs (M7) arrive like video frames, per element.
+            SourceKind::Image { .. }
+            | SourceKind::Video { .. }
+            | SourceKind::Camera { .. }
+            | SourceKind::ScreenCapture { .. }
+            | SourceKind::NdiIn { .. }
+            | SourceKind::DeckLinkIn { .. } => {
                 let id = match &source.kind {
                     SourceKind::Image { path } => *self.images.get(path)?,
                     _ => *self.videos.get(&item.source)?,
