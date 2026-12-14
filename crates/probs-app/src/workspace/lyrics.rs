@@ -286,6 +286,19 @@ impl Workspace {
         self.lyrics.library_open = false;
     }
 
+    /// Opens the song editor on the first song titled `title`, or closes it.
+    #[cfg(test)]
+    pub(crate) fn edit_song_for_test(&mut self, title: Option<&str>) {
+        let id = title.and_then(|title| {
+            let library = self.library.as_ref()?;
+            library.titled(title).ok()?.into_iter().next()
+        });
+        match id {
+            Some(id) => self.edit_song(id),
+            None => self.lyrics.editor = None,
+        }
+    }
+
     /// Which playlist entries name a song this Mac's library lacks (by id
     /// and by title), worked out again when the library or playlist changes.
     fn find_missing_songs(&mut self, snap: &Snapshot) {
@@ -958,19 +971,32 @@ fn song_editor_ui(ui: &mut egui::Ui, editor: &mut SongEditor) -> Option<bool> {
     } else {
         text::parse_arrangements(&editor.arrangements)
     };
+    // The lyrics and the preview take the window's height, less the rows
+    // below them (FB-19): a taller window shows more without scrolling.
+    let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let messages = usize::from(arrangements.is_err()) + usize::from(editor.error.is_some());
+    let footer = 6.0 + row * (1.0 + messages as f32);
+    let body = (ui.available_height() - footer).max(240.0);
     ui.columns(2, |columns| {
         let ui = &mut columns[0];
+        let mono = ui.text_style_height(&egui::TextStyle::Monospace);
+        let gap = ui.spacing().item_spacing.y;
+        // The label, the arrangements (three lines), and "Starts in".
+        let below = 6.0 + row + (mono * 3.0 + 8.0 + gap) + row;
+        let text_height = (body - row - below).max(120.0);
         ui.label(RichText::new(t("song-lyrics")).strong())
             .on_hover_text(t("song-lyrics-hint"));
         egui::ScrollArea::vertical()
             .id_salt("song-text")
-            .max_height(300.0)
+            .max_height(text_height)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut editor.lyrics)
                         .font(egui::TextStyle::Monospace)
                         .desired_rows(16)
                         .desired_width(f32::INFINITY)
+                        .min_size(vec2(0.0, text_height))
                         .hint_text(t("song-lyrics-placeholder")),
                 );
             });
@@ -1008,8 +1034,8 @@ fn song_editor_ui(ui: &mut egui::Ui, editor: &mut SongEditor) -> Option<bool> {
         ui.label(RichText::new(t("song-preview")).strong());
         egui::ScrollArea::vertical()
             .id_salt("song-preview")
-            .max_height(420.0)
-            .auto_shrink([false, true])
+            .max_height((body - row).max(120.0))
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 if preview.sections.is_empty() {
                     ui.label(RichText::new(t("song-no-slides")).color(palette::TEXT_DIM));

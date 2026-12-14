@@ -480,9 +480,15 @@ pub fn apply(
                     continue;
                 };
                 let slot = live.screens.entry(id).or_default();
-                let next = scene.or(slot.preview);
-                if let Some(next) = next.filter(|n| !s.excludes(*n)) {
-                    slot.go_live(Some(next), project.transition_of(s));
+                match scene {
+                    Some(next) if !s.excludes(next) => {
+                        slot.go_live(Some(next), project.transition_of(s));
+                    }
+                    Some(_) => {}
+                    None if slot.preview.is_some_and(|p| !s.excludes(p)) => {
+                        slot.take_preview(project.transition_of(s));
+                    }
+                    None => {}
                 }
             }
             Reply::default()
@@ -492,9 +498,7 @@ pub fn apply(
                 let Some(screen) = project.screen(*id) else {
                     continue;
                 };
-                if slot.preview.is_some() {
-                    slot.go_live(slot.preview, project.transition_of(screen));
-                }
+                slot.take_preview(project.transition_of(screen));
             }
             Reply::default()
         }
@@ -2190,6 +2194,39 @@ mod tests {
             f.run(serde_json::from_str(r#"{"type":"media.play","source":"Red"}"#).expect("json"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn taking_the_preview_swaps_it_with_program() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"A"}"#);
+        f.ok(r#"{"type":"scene.create","name":"B"}"#);
+        f.ok(r#"{"type":"scene.create","name":"C"}"#);
+        let wall = f.project.screens[0].id;
+        let [a, b, c] = [0, 1, 2].map(|i| f.project.scenes[i].id);
+        let on = |f: &Fixture| {
+            let live = f.live.screen(wall);
+            (live.program, live.preview)
+        };
+
+        f.ok(r#"{"type":"scene.take","scene":"A"}"#);
+        f.ok(r#"{"type":"scene.cue","scene":"B"}"#);
+        assert_eq!(on(&f), (Some(a), Some(b)));
+        f.ok(r#"{"type":"scene.take"}"#);
+        assert_eq!(on(&f), (Some(b), Some(a)), "A waits in Preview");
+        f.ok(r#"{"type":"transition.all"}"#);
+        assert_eq!(on(&f), (Some(a), Some(b)), "a second take goes back");
+
+        f.ok(r#"{"type":"scene.take","scene":"C"}"#);
+        assert_eq!(on(&f), (Some(c), Some(b)), "a named take leaves Preview");
+
+        f.ok(r#"{"type":"screen.clear"}"#);
+        f.ok(r#"{"type":"scene.cue","scene":"A"}"#);
+        f.ok(r#"{"type":"scene.take"}"#);
+        assert_eq!(on(&f), (Some(a), None), "nothing was on air");
+        f.ok(r#"{"type":"scene.take"}"#);
+        assert_eq!(on(&f), (Some(a), None), "no preview: nothing happens");
     }
 
     #[test]

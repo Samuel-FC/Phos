@@ -205,7 +205,9 @@ pub enum Command {
         screen: Option<Ref>,
     },
     /// Puts a scene on program, or with no `scene` the cued preview
-    /// ("Take"). Targets screens like `scene.cue`.
+    /// ("Take"). Taking the preview puts the scene that was on program into
+    /// Preview, so a second take goes back; a named scene leaves Preview
+    /// alone. Targets screens like `scene.cue`.
     #[serde(rename = "scene.take")]
     SceneTake {
         #[serde(default)]
@@ -213,7 +215,8 @@ pub enum Command {
         #[serde(default)]
         screen: Option<Ref>,
     },
-    /// Takes the preview of every screen that has one ("Transition All").
+    /// Takes the preview of every screen that has one ("Transition All"),
+    /// swapping it with program like `scene.take` without a scene.
     #[serde(rename = "transition.all")]
     TransitionAll,
     /// Clears program and preview of a screen (or all screens).

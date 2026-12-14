@@ -120,14 +120,16 @@ fn SceneButton(scene: Scene) -> impl IntoView {
         .as_deref()
         .map(|c| format!("--scene: {}", &c[..c.len().min(7)]))
         .unwrap_or_default();
-    let cue = scene.id.clone();
+    // A tap puts the scene on program at once, also on Studio screens
+    // (FB-17): the remote works as in Direct mode.
+    let take = scene.id.clone();
     view! {
         <button
             class="scene"
             class:live=move || state.get() == SceneState::Live
             class:cued=move || state.get() == SceneState::Cued
             style=stripe
-            on:click=move |_| link::send(json!({"type": "scene.cue", "scene": cue}))
+            on:click=move |_| link::send(json!({"type": "scene.take", "scene": take}))
         >
             <span class="name">{scene.name}</span>
             <span class="tag">
