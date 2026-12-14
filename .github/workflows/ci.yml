@@ -70,15 +70,31 @@ jobs:
       - name: Package (the release attaches this)
         run: npx companion-module-build
 
+  route:
+    name: Route
+    uses: ./.github/workflows/pick-mac.yml
+    secrets:
+      RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
+  # Runs on Samuel's Mac when its runner is online, else on GitHub's (ADR-020).
+  # On his Mac nothing is cached to GitHub (his home stays his) and target/
+  # stays between jobs instead.
   macos:
     name: macOS
-    runs-on: macos-26
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on) }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          clean: false
+      - name: Clean the checkout, keeping target/ (Samuel's Mac)
+        if: runner.environment == 'self-hosted'
+        run: git clean -ffdx -e /target/ && rm -rf target/dist
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
       - name: Clippy (workspace)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Clippy (web remote, WebAssembly)
@@ -88,8 +104,14 @@ jobs:
       # The bundle builds the web remote first (M6-05). Pinned with
       # `cargo install trunk --version` in docs/DEV_SETUP.md.
       - uses: taiki-e/install-action@v2
+        if: runner.environment == 'github-hosted'
         with:
           tool: trunk@0.22.2
+      - name: Check trunk 0.22.2 (Samuel's Mac)
+        if: runner.environment == 'self-hosted'
+        run: |
+          grep -qx 'trunk 0.22.2' <<<"$(trunk --version)" ||
+            { echo "::error::This Mac needs trunk 0.22.2: cargo install trunk --version 0.22.2 --locked"; exit 1; }
       # Signs the smoke-test bundle the way release.yml does, with a throwaway
       # certificate, so a broken signing path fails here and not in a release.
       - name: Import a throwaway signing certificate
@@ -119,3 +141,9 @@ jobs:
           echo "$requirement"
           grep -q 'certificate leaf' <<<"$requirement"
           echo "ProBS.app $version: bundle, Info.plist, signature and binary OK"
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          if [ -n "${PROBS_SIGN_KEYCHAIN:-}" ]; then
+            security delete-keychain "$PROBS_SIGN_KEYCHAIN" || true
+          fi
