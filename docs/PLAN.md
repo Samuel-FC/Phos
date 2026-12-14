@@ -160,7 +160,7 @@ Each task below is one Trello card. Card names are prefixed with the ID, e.g. `M
 | M8-05 | v1.0.0 release checklist | Distribution & Updates | All M0–M7 cards done, release notes written, tag `v1.0.0`. |
 
 ### Feedback (FB): Samuel's Bugs, Changes and Wishes
-Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses the app. Each session, Claude classifies them, gives them an `FB-xx` ID, writes the plan on the card, and moves them to **To Do** or **Backlog** (process: `TRACKING.md`). The order was decided on 2026-12-13: **batch A** (bugs and quick fixes), then **batch B** (FB-08, FB-09, FB-11 and the FB-05 follow-up), then **M6**, then **batch C**. Batch D (FB-12) came after M6; **batch E** (2026-12-14) is FB-15, FB-14, FB-13 in that order, before FB-10.
+Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses the app. Each session, Claude classifies them, gives them an `FB-xx` ID, writes the plan on the card, and moves them to **To Do** or **Backlog** (process: `TRACKING.md`). The order was decided on 2026-12-13: **batch A** (bugs and quick fixes), then **batch B** (FB-08, FB-09, FB-11 and the FB-05 follow-up), then **M6**, then **batch C**. Batch D (FB-12) came after M6; **batch E** (2026-12-14) is FB-15, FB-14, FB-13 in that order, before FB-10. After M7 rc 1 (2026-12-14): **batch F** (FB-16, FB-17, FB-19) as rc A, **FB-20** as rc B, then M7 rc 2, then FB-18.
 
 | ID | Task | Category | Batch | Acceptance |
 |---|---|---|---|---|
@@ -179,6 +179,11 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-13 | Playlists for lyrics and Bible | Lyrics | E (third) | A song playlist and a Bible playlist per project; "+ Song"/"+ Passage" windows; Next/Previous Song and Passage (select only) in the app, API, remote and Companion. Plan on the card. |
 | FB-14 | Duplicate a scene with shared or copied elements | Core Model | E (second) | `scene.duplicate` with `copies`; a dialog lists the scene's elements as Shared or Copy. |
 | FB-15 | Rename elements from a layer or the inspector | UI/UX | E (first) | Rename… on a layer's right-click menu; click the inspector title to rename the element. |
+| FB-16 | Studio mode: Transition swaps Preview and Program | Core Model | F (rc A) | Taking the preview puts the old program into Preview; a second Transition goes back. Named takes leave Preview alone. |
+| FB-17 | The web remote always works as in Direct mode | API & Control | F (rc A) | A tap on a scene in the remote puts it on program (`scene.take`), skipping Preview. |
+| FB-19 | Song editor without a height limit | Lyrics | F (rc A) | The lyrics text and the preview fill the window's height; a taller window shows more without scrolling. |
+| FB-20 | Themes and scene actions | Core Model | G (rc B) | Themes per project, one on air; media elements get a file per theme; toolbar indicator and Themes tab; ACTIONS under LAYERS (Set theme, Timers) run on take; `theme.*` and action commands for the API, Companion and remote. Decisions in REQUIREMENTS. |
+| FB-18 | Multi-select | UI/UX | after M7 rc 2 | Shift and ⌘ selection in scenes, layers, playlists and the Elements library, with batch actions (asked when built). |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

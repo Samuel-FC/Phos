@@ -1038,6 +1038,11 @@ mod tests {
         show(&mut workspace, &mut new_updates(), "song-library");
         if let Some(w) = workspace.workspace.as_mut() {
             w.close_song_library_for_test();
+            w.edit_song_for_test(Some("Morning Light"));
+        }
+        show(&mut workspace, &mut new_updates(), "song-editor");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.edit_song_for_test(None);
         }
         drop(render);
 

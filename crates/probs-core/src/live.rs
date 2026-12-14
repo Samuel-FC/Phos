@@ -295,6 +295,18 @@ impl ScreenLive {
         self.program = scene;
         self.panic = None;
     }
+
+    /// Takes the preview ("Transition"): it goes on air, and the scene that
+    /// was on air goes into Preview, so a second take goes back (FB-16).
+    /// Nothing happens without a preview.
+    pub fn take_preview(&mut self, spec: TransitionSpec) {
+        let Some(next) = self.preview else {
+            return;
+        };
+        let was = self.program;
+        self.go_live(Some(next), spec);
+        self.preview = was;
+    }
 }
 
 impl LiveState {

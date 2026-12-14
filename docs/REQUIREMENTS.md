@@ -139,6 +139,12 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-14 | M7: finding NDI | ProBS loads the **NDI Runtime** from its standard place (`/usr/local/lib/libndi.dylib`, or `NDI_RUNTIME_DIR_V6`) and shows an install hint (ndi.link/NDIRedistV6Apple) when it is missing. It does not borrow the copies inside other apps. |
 | 2026-12-14 | M7: sound from live inputs | Camera/capture, NDI, DeckLink and screen-capture elements get **"Play its sound"**, off by default; when on, the sound joins the program audio of the screens it is on air on (and their DeckLink/NDI embedding), like a video's sound. |
 | 2026-12-14 | M7: releases | **An rc per batch:** (1) camera, screen capture, NDI out and in; (2) audio routing and embedding, input sound, Screens & Outputs settings; (3) DeckLink. |
+| 2026-12-14 | FB-16: Studio mode Transition | **Always swap:** taking the preview (Transition, Transition All, Space, Companion's Take without a scene) puts the scene that was on program into Preview, so a second Transition goes back. Taking a named scene (double-click, `scene.take` with `scene`) leaves Preview alone. |
+| 2026-12-14 | FB-18: multi-select, where | **Scenes, the layers of a scene, the playlists and the Elements library** (Shift selects a range, ⌘ adds or removes one). The batch actions per list are asked when FB-18 is built. |
+| 2026-12-14 | FB-20: themes, what changes | **The media file first:** an image, video or slideshow folder element can have a version per theme; an element without one keeps its default. Built so other properties can follow later. A screen's own value (override) still wins over the theme's. |
+| 2026-12-14 | FB-20: themes, where they are switched | **Both:** a toolbar indicator ("Theme: Sermon ▾", with Manage Themes…) and a Themes tab in the dock with a button per theme. |
+| 2026-12-14 | FB-20: scene actions, first version | **Set theme and Timers** (start, stop, reset, set). An action runs when its scene goes live on program (Direct: on the click; Studio: on the Transition), once per take, also across linked screens. In Studio mode, Preview shows a cued scene in the theme it sets. A theme change crossfades with each screen's transition. |
+| 2026-12-14 | Order after M7 rc 1 | **rc A:** FB-16, FB-17 (remote always Direct), FB-19 (song editor without a height limit); **rc B:** FB-20 themes and scene actions; then **M7 rc 2**; then **FB-18** multi-select. |
 
 ## 3. Derived functional rules
 
