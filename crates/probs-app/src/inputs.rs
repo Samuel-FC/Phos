@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use probs_core::Snapshot;
 use probs_core::clock;
-use probs_core::ids::{SceneId, ScreenId, SourceId};
+use probs_core::ids::{SceneId, ScreenId, SourceId, ThemeId};
 use probs_core::live::LiveState;
 use probs_core::model::{Project, SourceKind};
 use probs_media::VideoFrame;
@@ -100,6 +100,7 @@ impl Feed {
     fn send(&self, frame: &VideoFrame) {
         let _ = self.render.send(RenderMessage::VideoFrame {
             source: self.source,
+            theme: ThemeId::DEFAULT,
             width: frame.width,
             height: frame.height,
             bgra: Arc::clone(&frame.bgra),
@@ -202,7 +203,9 @@ impl Inputs {
             // picture until the new one comes.
             self.running.remove(&id);
             if !placed.contains_key(&id) {
-                let _ = self.render.send(RenderMessage::VideoGone(id));
+                let _ = self
+                    .render
+                    .send(RenderMessage::VideoGone(id, ThemeId::DEFAULT));
             }
         }
         let now = Instant::now();

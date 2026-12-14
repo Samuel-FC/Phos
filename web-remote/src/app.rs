@@ -1,5 +1,5 @@
-//! The remote's page: scenes and Transition All, Lyrics and Bible as two
-//! tabs (each with its playlist and slides to tap), timers and stage
+//! The remote's page: scenes and Transition All, themes, Lyrics and Bible
+//! as two tabs (each with its playlist and slides to tap), timers and stage
 //! messages. On an iPad two columns: scenes, timers and messages left, the
 //! tabs right. On a phone one, with the tabs before timers (`style.css`).
 
@@ -25,6 +25,7 @@ pub fn App() -> impl IntoView {
                     <button class="transition" on:click=|_| link::send(json!({"type": "transition.all"}))>
                         "TRANSITION ALL"
                     </button>
+                    <Themes/>
                     <Timers/>
                     <Messages/>
                 </div>
@@ -395,6 +396,36 @@ fn Bible() -> impl IntoView {
                 command="bible.show_slide"
             />
         </section>
+    }
+}
+
+/// The themes (FB-20), the one on air lit; shown once the project has
+/// themes besides the default one.
+#[component]
+fn Themes() -> impl IntoView {
+    let link = link();
+    let themes = Memo::new(move |_| link.status.with(|s| s.themes.clone()));
+    let on_air = Memo::new(move |_| link.status.with(|s| s.theme.clone()));
+    view! {
+        <Show when=move || themes.with(|t| t.len() > 1)>
+            <section class="themes">
+                <h2>"THEME"</h2>
+                <div class="chips">
+                    <For each=move || themes.get() key=|t| t.clone() let:theme>
+                        {
+                            let id = theme.id.clone();
+                            let lit = theme.id.clone();
+                            view! {
+                                <button class="chip" class:on-air=move || on_air.get() == lit
+                                    on:click=move |_| link::send(json!({"type": "theme.set", "theme": id}))>
+                                    {theme.name}
+                                </button>
+                            }
+                        }
+                    </For>
+                </div>
+            </section>
+        </Show>
     }
 }
 

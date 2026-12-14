@@ -5,6 +5,7 @@
 //! per Mac in the app settings, keyed by screen id, so a project opened on
 //! another Mac does not fight over devices.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -13,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
-    EntryId, ItemId, MessageId, SceneId, ScreenId, SectionId, SongId, SourceId, TimerId,
+    EntryId, ItemId, MessageId, SceneId, ScreenId, SectionId, SongId, SourceId, ThemeId, TimerId,
 };
 use crate::props::{PropValue, PropertyBag, Rgba, keys};
 
@@ -42,6 +43,42 @@ pub struct Project {
     /// The service's songs and Bible passages, in order (FB-13).
     #[serde(default)]
     pub playlists: Playlists,
+    /// The themes besides the default one, in menu order (FB-20).
+    #[serde(default)]
+    pub themes: Vec<Theme>,
+}
+
+/// A theme (FB-20): a named look, such as "Sermon". Image, video and
+/// slideshow elements can have a file for it
+/// ([`Source::theme_files`]); while it is on air they show that file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Theme {
+    pub id: ThemeId,
+    pub name: String,
+}
+
+/// Something a scene does when it goes on air (FB-20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SceneAction {
+    /// Puts a theme on air ([`ThemeId::DEFAULT`]: the default one).
+    SetTheme { theme: ThemeId },
+    /// Starts, stops, resets or sets a timer (`seconds` for `set`).
+    Timer {
+        timer: TimerId,
+        op: TimerOp,
+        #[serde(default)]
+        seconds: i64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerOp {
+    Start,
+    Stop,
+    Reset,
+    Set,
 }
 
 /// The project's two playlists (FB-13). Songs stay in the Mac's library;
@@ -101,6 +138,7 @@ impl Default for Project {
             messages: IndexMap::new(),
             settings: ProjectSettings::default(),
             playlists: Playlists::default(),
+            themes: Vec::new(),
         }
     }
 }
@@ -127,6 +165,20 @@ impl Project {
 
     pub fn scene(&self, id: SceneId) -> Option<&SceneDef> {
         self.scenes.iter().find(|s| s.id == id)
+    }
+
+    pub fn theme(&self, id: ThemeId) -> Option<&Theme> {
+        self.themes.iter().find(|t| t.id == id)
+    }
+
+    /// The theme a scene shows in: the one it puts on air, else `on_air`.
+    /// A cued scene shows in Preview as it will look after the take.
+    pub fn theme_of(&self, scene: Option<SceneId>, on_air: ThemeId) -> ThemeId {
+        scene
+            .and_then(|s| self.scene(s))
+            .and_then(SceneDef::sets_theme)
+            .filter(|t| t.is_default() || self.theme(*t).is_some())
+            .unwrap_or(on_air)
     }
 
     pub fn section(&self, id: SectionId) -> Option<&SceneSection> {
@@ -475,6 +527,9 @@ pub struct SceneDef {
     /// The section it is in (`None`: above the first header).
     #[serde(default)]
     pub section: Option<SectionId>,
+    /// What it does when it goes on air (FB-20), in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<SceneAction>,
 }
 
 impl SceneDef {
@@ -485,7 +540,17 @@ impl SceneDef {
             color: None,
             hotkey: None,
             section: None,
+            actions: Vec::new(),
         }
+    }
+
+    /// The theme this scene puts on air, if one of its actions sets one
+    /// (the last, if several do).
+    pub fn sets_theme(&self) -> Option<ThemeId> {
+        self.actions.iter().rev().find_map(|a| match a {
+            SceneAction::SetTheme { theme } => Some(*theme),
+            SceneAction::Timer { .. } => None,
+        })
     }
 }
 
@@ -627,6 +692,10 @@ pub struct Source {
     /// The global defaults of its properties.
     #[serde(default)]
     pub props: PropertyBag,
+    /// Its file per theme (FB-20): an image's or video's file, or a
+    /// slideshow's folder. A theme without one shows the element's own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub theme_files: BTreeMap<ThemeId, PathBuf>,
 }
 
 impl Source {
@@ -637,7 +706,51 @@ impl Source {
             name: name.into(),
             kind,
             props,
+            theme_files: BTreeMap::new(),
         }
+    }
+
+    /// The theme whose file it shows while `theme` is on air: `theme` when
+    /// it has a file for it, else the default.
+    pub fn theme_key(&self, theme: ThemeId) -> ThemeId {
+        if self.theme_files.contains_key(&theme) {
+            theme
+        } else {
+            ThemeId::DEFAULT
+        }
+    }
+
+    /// What it shows while `theme` is on air: its kind, with the theme's
+    /// file in place of its own.
+    pub fn kind_in(&self, theme: ThemeId) -> Cow<'_, SourceKind> {
+        let Some(file) = self.theme_files.get(&theme) else {
+            return Cow::Borrowed(&self.kind);
+        };
+        let mut kind = self.kind.clone();
+        match &mut kind {
+            SourceKind::Image { path } | SourceKind::Video { path, .. } => *path = file.clone(),
+            SourceKind::Slideshow { folder, .. } => *folder = Some(file.clone()),
+            _ => return Cow::Borrowed(&self.kind),
+        }
+        Cow::Owned(kind)
+    }
+
+    /// Every file it may show: its own and one per theme (for loading
+    /// ahead, so a theme change is instant).
+    pub fn all_kinds(&self) -> impl Iterator<Item = Cow<'_, SourceKind>> {
+        std::iter::once(ThemeId::DEFAULT)
+            .chain(self.theme_files.keys().copied())
+            .map(|theme| self.kind_in(theme))
+    }
+}
+
+impl SourceKind {
+    /// Whether it can have a file per theme (FB-20).
+    pub fn themeable(&self) -> bool {
+        matches!(
+            self,
+            Self::Image { .. } | Self::Video { .. } | Self::Slideshow { .. }
+        )
     }
 }
 

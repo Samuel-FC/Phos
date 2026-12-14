@@ -102,6 +102,26 @@ export function feedbackDefinitions(self: ProbsInstance, status: Status): Compan
 				return now().messages.some((m) => matches(m, wanted) && m.on_air)
 			},
 		},
+		theme_on_air: {
+			type: 'boolean',
+			name: 'Theme is on air',
+			defaultStyle: { bgcolor: ACTIVE, color: WHITE },
+			options: [
+				{
+					id: 'theme',
+					type: 'dropdown',
+					label: 'Theme',
+					choices: (status.themes ?? []).map((t) => ({ id: t.id, label: t.name })),
+					default: status.themes?.[0]?.id ?? '',
+					allowCustom: true,
+				},
+			],
+			callback: ({ options }) => {
+				const wanted = str(options, 'theme')
+				const theme = (now().themes ?? []).find((t) => matches(t, wanted))
+				return theme !== undefined && theme.id === now().theme
+			},
+		},
 		panic: {
 			type: 'boolean',
 			name: 'Panic is active',

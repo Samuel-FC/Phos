@@ -219,8 +219,10 @@ impl Sound {
     }
 }
 
+/// The file whose sound plays: the theme on air's (FB-20).
 fn media_path(snap: &Snapshot, source: SourceId) -> Option<PathBuf> {
-    match &snap.project.sources.get(&source)?.kind {
+    let source = snap.project.sources.get(&source)?;
+    match source.kind_in(snap.live.theme).as_ref() {
         SourceKind::Video { path, .. } | SourceKind::Audio { path, .. } => Some(path.clone()),
         _ => None,
     }

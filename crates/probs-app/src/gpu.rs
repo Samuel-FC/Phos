@@ -963,6 +963,42 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "timers");
 
+        // Themes (FB-20): two themes, the logo with a Sermon file, the
+        // Worship scene setting Sermon and starting the walk-in countdown.
+        let sermon = h
+            .execute(
+                serde_json::from_str(r#"{"type":"theme.create","name":"Sermon"}"#).unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap()
+            .created
+            .unwrap();
+        for command in [
+            serde_json::json!({"type":"theme.create","name":"Easter"}),
+            serde_json::json!({"type":"source.set_theme_file","source":"Logo","theme":"Sermon","path":logo}),
+            serde_json::json!({"type":"scene.add_action","scene":"Worship",
+                "action":{"type":"set_theme","theme":sermon}}),
+            serde_json::json!({"type":"scene.add_action","scene":"Worship",
+                "action":{"type":"timer","timer":walk_in,"op":"start"}}),
+            serde_json::json!({"type":"theme.set","theme":"Sermon"}),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(command).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let logo_source = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Logo")
+            .unwrap()
+            .id;
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(logo_source);
+            w.show_tab_for_test(crate::workspace::Tab::Themes);
+        }
+        show(&mut workspace, &mut new_updates(), "themes");
+
         // Lyrics: a song (invented text) with an arrangement, its second
         // slide on air, a Next lyrics element selected.
         for json in [

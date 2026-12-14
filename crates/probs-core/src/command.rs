@@ -6,6 +6,8 @@
 //! an id or a unique name (case-insensitive), so Stream Deck buttons stay
 //! readable.
 
+use std::path::PathBuf;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,8 +15,8 @@ use crate::bible::{BibleText, Split};
 use crate::ids::{EntryId, ItemId, OutputId};
 use crate::live::Panic;
 use crate::model::{
-    BlendMode, FrameRate, Mode, ModeOverride, PlaylistKind, SourceKind, TimerKind, Transform,
-    TransitionSpec,
+    BlendMode, FrameRate, Mode, ModeOverride, PlaylistKind, SceneAction, SourceKind, TimerKind,
+    Transform, TransitionSpec,
 };
 use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
@@ -193,6 +195,52 @@ pub enum Command {
         scene: Ref,
         excluded: bool,
     },
+
+    // ── Themes and scene actions (FB-20) ──────────────────────────────
+    /// Adds a theme; replies with its id.
+    #[serde(rename = "theme.create")]
+    ThemeCreate { name: String },
+    #[serde(rename = "theme.rename")]
+    ThemeRename { theme: Ref, name: String },
+    /// Removes a theme, the elements' files for it and the scene actions
+    /// that set it. While it is on air, the default theme comes on.
+    #[serde(rename = "theme.delete")]
+    ThemeDelete { theme: Ref },
+    /// Moves a theme to `index` in the menu.
+    #[serde(rename = "theme.move")]
+    ThemeMove { theme: Ref, index: usize },
+    /// Puts a theme on air: "Default", a name or an id. Elements with a file
+    /// for it show that file, crossfading with each screen's transition.
+    #[serde(rename = "theme.set")]
+    ThemeSet { theme: Ref },
+    /// Sets an image, video or slideshow element's file (a slideshow's
+    /// folder) for a theme; without `path`, removes it.
+    #[serde(rename = "source.set_theme_file")]
+    SourceSetThemeFile {
+        source: Ref,
+        theme: Ref,
+        #[serde(default)]
+        path: Option<PathBuf>,
+    },
+    /// Adds an action to a scene, run when the scene goes on air (a take,
+    /// or a click in Direct mode): once per take, also across linked
+    /// screens. Without `index`, at the end.
+    #[serde(rename = "scene.add_action")]
+    SceneAddAction {
+        scene: Ref,
+        action: SceneAction,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Replaces a scene's action at `index`.
+    #[serde(rename = "scene.update_action")]
+    SceneUpdateAction {
+        scene: Ref,
+        index: usize,
+        action: SceneAction,
+    },
+    #[serde(rename = "scene.remove_action")]
+    SceneRemoveAction { scene: Ref, index: usize },
 
     // ── Live ───────────────────────────────────────────────────────────
     /// Cues a scene: preview on Studio screens, program at once on Direct
@@ -690,7 +738,8 @@ impl Command {
             | Self::BibleClear
             | Self::PlaylistSelect { .. }
             | Self::PlaylistNext { .. }
-            | Self::PlaylistPrevious { .. } => Effect::Live,
+            | Self::PlaylistPrevious { .. }
+            | Self::ThemeSet { .. } => Effect::Live,
             Self::SongCreate { .. }
             | Self::SongUpdate { .. }
             | Self::SongDelete { .. }

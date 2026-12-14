@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock;
 use crate::command::{Command, Ref};
-use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SectionId, SourceId, TimerId};
-use crate::live::LiveState;
+use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SectionId, SourceId, ThemeId, TimerId};
+use crate::live::{LiveState, Transition};
 use crate::model::{
-    Mode, Project, SceneDef, SceneInstance, SceneItem, SceneSection, Screen, Size, Source,
-    SourceKind, StageMessage, TimerDef, TimerKind, Transform,
+    Mode, Project, SceneAction, SceneDef, SceneInstance, SceneItem, SceneSection, Screen, Size,
+    Source, SourceKind, StageMessage, Theme, TimerDef, TimerKind, TimerOp, Transform,
 };
 use crate::timers::{self, MessageContent, TimerAction};
 
@@ -455,6 +455,7 @@ pub fn apply(
 
         Command::SceneCue { scene, screen } => {
             let scene = resolve_scene(project, scene)?;
+            let mut went = Vec::new();
             for id in targets(project, screen.as_ref())? {
                 let Some(s) = project.screen(id) else {
                     continue;
@@ -465,9 +466,14 @@ pub fn apply(
                 let slot = live.screens.entry(id).or_default();
                 match project.mode_of(s) {
                     Mode::Studio => slot.preview = Some(scene),
-                    Mode::Direct => slot.go_live(Some(scene), project.transition_of(s)),
+                    Mode::Direct => {
+                        if slot.go_live(Some(scene), project.transition_of(s)) {
+                            went.push((id, scene));
+                        }
+                    }
                 }
             }
+            on_air(project, live, &went);
             Reply::default()
         }
         Command::SceneTake { scene, screen } => {
@@ -475,31 +481,145 @@ pub fn apply(
                 .as_ref()
                 .map(|r| resolve_scene(project, r))
                 .transpose()?;
+            let mut went = Vec::new();
             for id in targets(project, screen.as_ref())? {
                 let Some(s) = project.screen(id) else {
                     continue;
                 };
                 let slot = live.screens.entry(id).or_default();
-                match scene {
+                let changed = match scene {
                     Some(next) if !s.excludes(next) => {
-                        slot.go_live(Some(next), project.transition_of(s));
+                        slot.go_live(Some(next), project.transition_of(s))
                     }
-                    Some(_) => {}
+                    Some(_) => false,
                     None if slot.preview.is_some_and(|p| !s.excludes(p)) => {
-                        slot.take_preview(project.transition_of(s));
+                        slot.take_preview(project.transition_of(s))
                     }
-                    None => {}
+                    None => false,
+                };
+                if let (true, Some(program)) = (changed, slot.program) {
+                    went.push((id, program));
                 }
             }
+            on_air(project, live, &went);
             Reply::default()
         }
         Command::TransitionAll => {
+            let mut went = Vec::new();
             for (id, slot) in &mut live.screens {
                 let Some(screen) = project.screen(*id) else {
                     continue;
                 };
-                slot.take_preview(project.transition_of(screen));
+                if slot.take_preview(project.transition_of(screen))
+                    && let Some(program) = slot.program
+                {
+                    went.push((*id, program));
+                }
             }
+            on_air(project, live, &went);
+            Reply::default()
+        }
+
+        Command::ThemeCreate { name } => {
+            let name = theme_name(project, name, None)?;
+            let theme = Theme {
+                id: ThemeId::new(),
+                name,
+            };
+            let id = theme.id;
+            project.themes.push(theme);
+            Reply::created(id)
+        }
+        Command::ThemeRename { theme, name } => {
+            let id = own_theme(project, theme)?;
+            let name = theme_name(project, name, Some(id))?;
+            if let Some(theme) = project.themes.iter_mut().find(|t| t.id == id) {
+                theme.name = name;
+            }
+            Reply::default()
+        }
+        Command::ThemeDelete { theme } => {
+            let id = own_theme(project, theme)?;
+            project.themes.retain(|t| t.id != id);
+            for source in project.sources.values_mut() {
+                source.theme_files.remove(&id);
+            }
+            for scene in &mut project.scenes {
+                scene
+                    .actions
+                    .retain(|a| *a != SceneAction::SetTheme { theme: id });
+            }
+            if live.theme == id {
+                set_theme(project, live, ThemeId::DEFAULT, &[]);
+            }
+            Reply::default()
+        }
+        Command::ThemeMove { theme, index } => {
+            let id = own_theme(project, theme)?;
+            move_to(&mut project.themes, |t| t.id == id, *index);
+            Reply::default()
+        }
+        Command::ThemeSet { theme } => {
+            let id = resolve_theme(project, theme)?;
+            set_theme(project, live, id, &[]);
+            Reply::default()
+        }
+        Command::SourceSetThemeFile {
+            source,
+            theme,
+            path,
+        } => {
+            let id = resolve_source(project, source)?;
+            let theme = own_theme(project, theme)?;
+            let source = project
+                .sources
+                .get_mut(&id)
+                .ok_or_else(|| CommandError::not_found("source", id))?;
+            if !source.kind.themeable() {
+                return Err(CommandError::invalid(format!(
+                    "{} has no file to vary per theme: only image, video and slideshow elements do",
+                    source.name
+                )));
+            }
+            match path {
+                Some(path) => source.theme_files.insert(theme, path.clone()),
+                None => source.theme_files.remove(&theme),
+            };
+            Reply::default()
+        }
+        Command::SceneAddAction {
+            scene,
+            action,
+            index,
+        } => {
+            let id = resolve_scene(project, scene)?;
+            check_action(project, action)?;
+            let actions = &mut scene_mut(project, id)?.actions;
+            let at = index.unwrap_or(actions.len()).min(actions.len());
+            actions.insert(at, *action);
+            Reply::default()
+        }
+        Command::SceneUpdateAction {
+            scene,
+            index,
+            action,
+        } => {
+            let id = resolve_scene(project, scene)?;
+            check_action(project, action)?;
+            let slot = scene_mut(project, id)?
+                .actions
+                .get_mut(*index)
+                .ok_or_else(|| CommandError::not_found("action", index))?;
+            *slot = *action;
+            Reply::default()
+        }
+        Command::SceneRemoveAction { scene, index } => {
+            let id = resolve_scene(project, scene)?;
+            let actions = &mut scene_mut(project, id)?.actions;
+            if *index >= actions.len() {
+                return Err(CommandError::not_found("action", index));
+            }
+            actions.remove(*index);
             Reply::default()
         }
         Command::ScreenPanic { screen, to } => {
@@ -643,16 +763,6 @@ pub fn apply(
         | Command::TimerSet { timer, .. }
         | Command::TimerAdjust { timer, .. } => {
             let id = resolve_timer(project, timer)?;
-            let def = project
-                .timers
-                .get(&id)
-                .ok_or_else(|| CommandError::not_found("timer", id))?;
-            if matches!(def.kind, TimerKind::CountdownTo { .. }) {
-                return Err(CommandError::invalid(format!(
-                    "{} counts down to a time of day: change its time instead",
-                    def.name
-                )));
-            }
             let action = match command {
                 Command::TimerStart { .. } => TimerAction::Start,
                 Command::TimerStop { .. } => TimerAction::Stop,
@@ -661,8 +771,7 @@ pub fn apply(
                 Command::TimerAdjust { seconds, .. } => TimerAction::Adjust(*seconds),
                 _ => return Err(CommandError::invalid("not a timer action")),
             };
-            let next = timers::act(def, &live.timer(id), action, clock::now_ms());
-            live.timers.insert(id, next);
+            act_on_timer(project, live, id, action)?;
             Reply::default()
         }
         Command::MessageCreate { name, text } => {
@@ -1241,6 +1350,168 @@ fn item_mut(project: &mut Project, id: ItemId) -> Result<&mut SceneItem, Command
     project
         .item_mut(id)
         .ok_or_else(|| CommandError::not_found("item", id))
+}
+
+fn scene_mut(project: &mut Project, id: SceneId) -> Result<&mut SceneDef, CommandError> {
+    project
+        .scenes
+        .iter_mut()
+        .find(|s| s.id == id)
+        .ok_or_else(|| CommandError::not_found("scene", id))
+}
+
+fn act_on_timer(
+    project: &Project,
+    live: &mut LiveState,
+    id: TimerId,
+    action: TimerAction,
+) -> Result<(), CommandError> {
+    let def = project
+        .timers
+        .get(&id)
+        .ok_or_else(|| CommandError::not_found("timer", id))?;
+    if matches!(def.kind, TimerKind::CountdownTo { .. }) {
+        return Err(CommandError::invalid(format!(
+            "{} counts down to a time of day: change its time instead",
+            def.name
+        )));
+    }
+    let next = timers::act(def, &live.timer(id), action, clock::now_ms());
+    live.timers.insert(id, next);
+    Ok(())
+}
+
+/// Runs the actions of the scenes that just went on air (`went`: the
+/// screens and their new programs), once per scene, in scene-list order
+/// (FB-20). An action that cannot run (a timer counting down to a time of
+/// day) is skipped: the take itself stands.
+fn on_air(project: &Project, live: &mut LiveState, went: &[(ScreenId, SceneId)]) {
+    for scene in project
+        .scenes
+        .iter()
+        .filter(|s| went.iter().any(|(_, w)| *w == s.id))
+    {
+        for action in &scene.actions {
+            match *action {
+                SceneAction::SetTheme { theme } => {
+                    if theme.is_default() || project.theme(theme).is_some() {
+                        set_theme(project, live, theme, went);
+                    }
+                }
+                SceneAction::Timer { timer, op, seconds } => {
+                    let action = match op {
+                        TimerOp::Start => TimerAction::Start,
+                        TimerOp::Stop => TimerAction::Stop,
+                        TimerOp::Reset => TimerAction::Reset,
+                        TimerOp::Set => TimerAction::Set(seconds),
+                    };
+                    let _ = act_on_timer(project, live, timer, action);
+                }
+            }
+        }
+    }
+}
+
+/// Puts `theme` on air. The screens in `went` just started a transition to
+/// a new scene: the scene going out keeps the old theme. Every other screen
+/// whose program shows an element with another file in the new theme fades
+/// to it with its transition.
+fn set_theme(
+    project: &Project,
+    live: &mut LiveState,
+    theme: ThemeId,
+    went: &[(ScreenId, SceneId)],
+) {
+    let old = live.theme;
+    if old == theme {
+        return;
+    }
+    live.theme = theme;
+    let now = clock::now_ms();
+    for screen in &project.screens {
+        let Some(slot) = live.screens.get_mut(&screen.id) else {
+            continue;
+        };
+        if went.iter().any(|(s, _)| *s == screen.id) {
+            if let Some(transition) = &mut slot.transition {
+                transition.from_theme = Some(old);
+            }
+            continue;
+        }
+        let Some(program) = slot.program.filter(|_| slot.panic.is_none()) else {
+            continue;
+        };
+        let changes = screen.instances.get(&program).is_some_and(|instance| {
+            instance.items.iter().filter(|i| i.visible).any(|item| {
+                project
+                    .sources
+                    .get(&item.source)
+                    .is_some_and(|s| s.theme_key(old) != s.theme_key(theme))
+            })
+        });
+        if changes {
+            slot.transition = Some(Transition {
+                from: Some(program),
+                spec: project.transition_of(screen),
+                started_ms: now,
+                from_theme: Some(old),
+            });
+        }
+    }
+}
+
+/// A theme by "Default", name or id.
+pub fn resolve_theme(project: &Project, r: &Ref) -> Result<ThemeId, CommandError> {
+    let wanted = r.0.trim();
+    if wanted.eq_ignore_ascii_case("default") || wanted == ThemeId::DEFAULT.to_string() {
+        return Ok(ThemeId::DEFAULT);
+    }
+    resolve(
+        "theme",
+        r,
+        project.themes.iter().map(|t| (t.id, t.name.clone())),
+    )
+}
+
+/// A theme other than the default one.
+fn own_theme(project: &Project, r: &Ref) -> Result<ThemeId, CommandError> {
+    let id = resolve_theme(project, r)?;
+    if id.is_default() {
+        return Err(CommandError::invalid(
+            "the default theme is the elements' own files: change those instead",
+        ));
+    }
+    Ok(id)
+}
+
+/// A free theme name ("Default" is taken by the default theme).
+fn theme_name(project: &Project, name: &str, own: Option<ThemeId>) -> Result<String, CommandError> {
+    let name = non_empty(name)?;
+    let taken = name.eq_ignore_ascii_case("default")
+        || project
+            .themes
+            .iter()
+            .any(|t| Some(t.id) != own && t.name.eq_ignore_ascii_case(&name));
+    if taken {
+        return Err(CommandError::invalid(format!(
+            "there is already a theme called {name}"
+        )));
+    }
+    Ok(name)
+}
+
+fn check_action(project: &Project, action: &SceneAction) -> Result<(), CommandError> {
+    match action {
+        SceneAction::SetTheme { theme }
+            if !theme.is_default() && project.theme(*theme).is_none() =>
+        {
+            Err(CommandError::not_found("theme", theme))
+        }
+        SceneAction::Timer { timer, .. } if !project.timers.contains_key(timer) => {
+            Err(CommandError::not_found("timer", timer))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn non_empty(text: &str) -> Result<String, CommandError> {
@@ -2194,6 +2465,100 @@ mod tests {
             f.run(serde_json::from_str(r#"{"type":"media.play","source":"Red"}"#).expect("json"))
                 .is_err()
         );
+    }
+
+    /// Samuel's case (FB-20): one background element on every scene, with a
+    /// Sermon file; the Sermon scene puts the theme on air and starts the
+    /// countdown, and the scenes taken after it keep the Sermon background.
+    #[test]
+    fn themes_switch_files_and_scene_actions_run_on_take() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"screen.create","name":"Side"}"#);
+        for scene in ["Welcome", "Sermon", "Image 2"] {
+            f.ok(&format!(r#"{{"type":"scene.create","name":"{scene}"}}"#));
+        }
+        f.ok(r#"{"type":"source.create","name":"Bg","kind":{"type":"image","path":"/bg.png"}}"#);
+        for scene in ["Welcome", "Sermon", "Image 2"] {
+            for screen in ["Wall", "Side"] {
+                f.ok(&format!(
+                    r#"{{"type":"item.add","screen":"{screen}","scene":"{scene}","source":"Bg"}}"#
+                ));
+            }
+        }
+        let sermon = f
+            .ok(r#"{"type":"theme.create","name":"Sermon"}"#)
+            .expect("theme id");
+        f.ok(r#"{"type":"source.set_theme_file","source":"Bg","theme":"Sermon","path":"/sermon.png"}"#);
+        let countdown = f
+            .ok(r#"{"type":"timer.create","name":"Countdown","kind":{"type":"countdown","seconds":1800}}"#)
+            .expect("timer id");
+        f.ok(&format!(
+            r#"{{"type":"scene.add_action","scene":"Sermon","action":{{"type":"set_theme","theme":"{sermon}"}}}}"#
+        ));
+        f.ok(&format!(
+            r#"{{"type":"scene.add_action","scene":"Sermon","action":{{"type":"timer","timer":"{countdown}","op":"start"}}}}"#
+        ));
+        let sermon: ThemeId = sermon.parse().expect("uuid");
+        let countdown: TimerId = countdown.parse().expect("uuid");
+        let [welcome, sermon_scene, image] = [0, 1, 2].map(|i| f.project.scenes[i].id);
+        let wall = f.project.screens[0].id;
+        let bg = |f: &Fixture| {
+            let source = f.project.sources.values().next().expect("Bg");
+            match source.kind_in(f.live.theme).into_owned() {
+                SourceKind::Image { path } => path,
+                other => panic!("an image, not {other:?}"),
+            }
+        };
+
+        f.ok(r#"{"type":"scene.take","scene":"Welcome"}"#);
+        assert_eq!(f.live.theme, ThemeId::DEFAULT);
+        assert_eq!(bg(&f), std::path::Path::new("/bg.png"));
+        assert_eq!(
+            f.project.theme_of(Some(sermon_scene), f.live.theme),
+            sermon,
+            "Preview shows it"
+        );
+
+        f.ok(r#"{"type":"scene.cue","scene":"Sermon"}"#);
+        assert_eq!(f.live.theme, ThemeId::DEFAULT, "cueing runs nothing");
+        f.ok(r#"{"type":"scene.take"}"#);
+        assert_eq!(f.live.theme, sermon);
+        assert_eq!(bg(&f), std::path::Path::new("/sermon.png"));
+        assert!(f.live.timer(countdown).running, "the countdown started");
+        let t = f.live.screen(wall).transition.expect("a take");
+        assert_eq!(
+            (t.from, t.from_theme),
+            (Some(welcome), Some(ThemeId::DEFAULT))
+        );
+
+        f.ok(r#"{"type":"scene.take","scene":"Image 2"}"#);
+        assert_eq!(f.live.theme, sermon, "the theme stays");
+        let t = f.live.screen(wall).transition.expect("a take");
+        assert_eq!((t.from, t.from_theme), (Some(sermon_scene), None));
+
+        f.ok(r#"{"type":"theme.set","theme":"default"}"#);
+        assert_eq!(bg(&f), std::path::Path::new("/bg.png"));
+        let t = f
+            .live
+            .screen(wall)
+            .transition
+            .expect("a fade to the old file");
+        assert_eq!((t.from, t.from_theme), (Some(image), Some(sermon)));
+
+        f.ok(r#"{"type":"theme.delete","theme":"Sermon"}"#);
+        assert!(f.project.themes.is_empty());
+        assert!(
+            f.project
+                .scene(sermon_scene)
+                .expect("scene")
+                .sets_theme()
+                .is_none()
+        );
+        assert!(f.project.sources.values().all(|s| s.theme_files.is_empty()));
+        let taken: Command =
+            serde_json::from_str(r#"{"type":"theme.create","name":"default"}"#).expect("json");
+        assert!(f.run(taken).is_err(), "Default is the built-in theme");
     }
 
     #[test]

@@ -84,6 +84,7 @@ h1 { margin: 0; font-size: 20px; font-weight: 700; }
 .scenes-part { order: 1; }
 .transition { order: 2; }
 .texts { order: 3; }
+.themes { order: 4; }
 .timers { order: 5; }
 .messages { order: 6; }
 @media (min-width: 760px) {

@@ -20,6 +20,17 @@ pub struct Status {
     pub outputs_engaged: bool,
     /// What next/previous step through: "lyrics" or "bible".
     pub presenting: String,
+    /// The themes, the default one first (FB-20).
+    pub themes: Vec<Theme>,
+    /// The theme on air.
+    pub theme: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(default)]
+pub struct Theme {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

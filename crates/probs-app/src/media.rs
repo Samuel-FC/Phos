@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use probs_core::Snapshot;
 use probs_core::clock;
-use probs_core::ids::{OutputId, SourceId};
+use probs_core::ids::{OutputId, SourceId, ThemeId};
 use probs_core::live::LiveState;
 use probs_core::model::{Project, SourceKind};
 use probs_media::video::PlayheadFn;
@@ -254,38 +254,42 @@ struct Players {
     engine: EngineHandle,
     statuses: PlayStatuses,
     repaint: EventLoopProxy<UserEvent>,
-    playing: HashMap<SourceId, (PathBuf, VideoPlayer)>,
+    /// Per video element and theme file (FB-20): while a theme changes,
+    /// the old and new files play side by side for the crossfade.
+    playing: HashMap<(SourceId, ThemeId), (PathBuf, VideoPlayer)>,
 }
 
 impl Players {
     /// Starts players for the videos that are shown and stops the others.
     fn follow(&mut self, snap: &Snapshot) {
         let wanted = shown_videos(&snap.project, &snap.live);
-        let gone: Vec<SourceId> = self
+        let gone: Vec<(SourceId, ThemeId)> = self
             .playing
             .iter()
-            .filter(|(id, (path, _))| wanted.get(id) != Some(path))
-            .map(|(id, _)| *id)
+            .filter(|(key, (path, _))| wanted.get(key) != Some(path))
+            .map(|(key, _)| *key)
             .collect();
-        for id in gone {
+        for key @ (id, theme) in gone {
             // Dropping the player stops its thread.
-            self.playing.remove(&id);
-            let _ = self.render.send(RenderMessage::VideoGone(id));
-            self.statuses
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
+            self.playing.remove(&key);
+            let _ = self.render.send(RenderMessage::VideoGone(id, theme));
+            if !self.playing.keys().any(|(other, _)| *other == id) {
+                self.statuses
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+            }
         }
-        for (id, path) in wanted {
-            if self.playing.contains_key(&id) {
+        for (key, path) in wanted {
+            if self.playing.contains_key(&key) {
                 continue;
             }
-            let player = self.start(id, path.clone());
-            self.playing.insert(id, (path, player));
+            let player = self.start(key, path.clone());
+            self.playing.insert(key, (path, player));
         }
     }
 
-    fn start(&self, id: SourceId, path: PathBuf) -> VideoPlayer {
+    fn start(&self, (id, theme): (SourceId, ThemeId), path: PathBuf) -> VideoPlayer {
         let playhead = playhead(self.engine.clone(), id);
         let render = self.render.clone();
         let statuses = Arc::clone(&self.statuses);
@@ -295,6 +299,7 @@ impl Players {
                 VideoEvent::Frame(frame) => {
                     let _ = render.send(RenderMessage::VideoFrame {
                         source: id,
+                        theme,
                         width: frame.width,
                         height: frame.height,
                         bgra: frame.bgra,
@@ -317,26 +322,32 @@ impl Players {
 }
 
 /// The video sources in a scene that is on a program, in a preview or
-/// fading out, with their files.
-fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<SourceId, PathBuf> {
+/// fading out, with the file each shows there: its own or a theme's (FB-20).
+fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<(SourceId, ThemeId), PathBuf> {
     let now = clock::now_ms();
     let mut shown = BTreeMap::new();
     for screen in &project.screens {
         let slot = live.screen(screen.id);
-        let from = slot
-            .transition
-            .filter(|t| t.progress(now) < 1.0)
-            .and_then(|t| t.from);
-        let scenes = [slot.program, slot.preview, from];
-        for scene in scenes.into_iter().flatten() {
-            let Some(instance) = screen.instances.get(&scene) else {
+        let fading = slot.transition.filter(|t| t.progress(now) < 1.0);
+        let scenes = [
+            (slot.program, live.theme),
+            (slot.preview, project.theme_of(slot.preview, live.theme)),
+            (
+                fading.and_then(|t| t.from),
+                fading.and_then(|t| t.from_theme).unwrap_or(live.theme),
+            ),
+        ];
+        for (scene, theme) in scenes {
+            let Some(instance) = scene.and_then(|s| screen.instances.get(&s)) else {
                 continue;
             };
             for item in instance.items.iter().filter(|i| i.visible) {
-                if let Some(SourceKind::Video { path, .. }) =
-                    project.sources.get(&item.source).map(|s| &s.kind)
-                {
-                    shown.insert(item.source, path.clone());
+                let Some(source) = project.sources.get(&item.source) else {
+                    continue;
+                };
+                let key = source.theme_key(theme);
+                if let SourceKind::Video { path, .. } = source.kind_in(key).as_ref() {
+                    shown.insert((item.source, key), path.clone());
                 }
             }
         }

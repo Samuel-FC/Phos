@@ -15,6 +15,15 @@ export interface Status {
 	message: string | null
 	presenting: 'lyrics' | 'bible'
 	outputs_engaged: boolean
+	/** The themes, the default one first (FB-20; absent before ProBS 0.8). */
+	themes?: ThemeStatus[]
+	/** The theme on air. */
+	theme?: string
+}
+
+export interface ThemeStatus {
+	id: string
+	name: string
 }
 
 export interface ScreenStatus {
@@ -108,6 +117,8 @@ export const EMPTY_STATUS: Status = {
 	message: null,
 	presenting: 'lyrics',
 	outputs_engaged: false,
+	themes: [],
+	theme: '',
 }
 
 /** "Walk-in timer" → "walk_in_timer". */
@@ -164,6 +175,7 @@ export function variableDefinitions(status: Status): VariableDefinition[] {
 		{ id: 'message', name: 'Stage message on screen' },
 		{ id: 'presenting', name: 'What next/previous steps through (lyrics or bible)' },
 		{ id: 'outputs_engaged', name: 'Outputs on air (true/false)' },
+		{ id: 'theme', name: 'Theme on air' },
 	]
 	const screens = slugs(status.screens)
 	for (const screen of status.screens) {
@@ -221,6 +233,7 @@ export function variableValues(status: Status): VariableValues {
 		message: status.message ?? '',
 		presenting: status.presenting,
 		outputs_engaged: status.outputs_engaged,
+		theme: status.themes?.find((t) => t.id === status.theme)?.name ?? '',
 	}
 	const screens = slugs(status.screens)
 	for (const screen of status.screens) {
@@ -248,6 +261,7 @@ export function definitionKey(status: Status): string {
 		status.sections.map((s) => [s.id, s.name, s.color]),
 		status.timers.map((t) => [t.id, t.name]),
 		status.messages.map((m) => [m.id, m.name]),
+		(status.themes ?? []).map((t) => [t.id, t.name]),
 	])
 }
 
