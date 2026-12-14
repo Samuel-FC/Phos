@@ -138,8 +138,10 @@ fn take_token_from_url() {
     let Some(token) = hash.strip_prefix("#token=") else {
         return;
     };
+    // Settings encodes it: a typed token may hold `#`, `&` or `%` (M6-02).
+    let token = js_sys::decode_uri_component(token).map_or_else(|_| token.to_owned(), String::from);
     if let Some(s) = storage() {
-        let _ = s.set_item(TOKEN_KEY, token);
+        let _ = s.set_item(TOKEN_KEY, &token);
     }
     if let Ok(history) = window.history() {
         let path = window.location().pathname().unwrap_or_default();

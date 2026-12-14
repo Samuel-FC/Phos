@@ -67,6 +67,22 @@ impl ApiSettings {
         uuid::Uuid::new_v4().simple().to_string()
     }
 
+    /// A token typed by hand (M6-02): trimmed, 1 to 64 visible characters
+    /// without spaces, so it fits in a header and a link. The error is a
+    /// locale key.
+    pub(crate) fn valid_token(typed: &str) -> Result<String, &'static str> {
+        let token = typed.trim();
+        if token.is_empty() {
+            Err("api-token-empty")
+        } else if token.chars().count() > 64 {
+            Err("api-token-long")
+        } else if !token.chars().all(|c| c.is_ascii_graphic()) {
+            Err("api-token-characters")
+        } else {
+            Ok(token.to_owned())
+        }
+    }
+
     /// The token the server checks, if any.
     pub(crate) fn token(&self) -> Option<String> {
         (self.require_token && !self.token.is_empty()).then(|| self.token.clone())
@@ -128,6 +144,31 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_token_can_be_an_easy_password() {
+        assert_eq!(
+            ApiSettings::valid_token("  kerk2026 "),
+            Ok("kerk2026".into())
+        );
+        assert_eq!(
+            ApiSettings::valid_token("Kerk#1&2%"),
+            Ok("Kerk#1&2%".into())
+        );
+        assert_eq!(ApiSettings::valid_token("   "), Err("api-token-empty"));
+        assert_eq!(
+            ApiSettings::valid_token("two words"),
+            Err("api-token-characters")
+        );
+        assert_eq!(
+            ApiSettings::valid_token("kérk"),
+            Err("api-token-characters")
+        );
+        assert_eq!(
+            ApiSettings::valid_token(&"x".repeat(65)),
+            Err("api-token-long")
+        );
+    }
 
     #[test]
     fn missing_fields_take_their_defaults() {
