@@ -1,6 +1,7 @@
-//! Live input elements in the workspace (M7-05, M7-06, M7-07): Camera,
-//! Screen capture and NDI source in the new-element menus, and in the
-//! Inspector the device, format or target, and how the input is doing.
+//! Live video elements in the workspace (M7-05, M7-06, M7-07, FB-21):
+//! "Live video" in the new-element menus, and in the Inspector one Input
+//! picker for every camera, display, window and NDI source, the format or
+//! pointer, and how the input is doing.
 
 use egui::RichText;
 use probs_core::Command;
@@ -15,120 +16,51 @@ use crate::inputs::InputStatus;
 use crate::theme::palette;
 
 impl Workspace {
-    /// Camera ▸, Screen capture ▸ and NDI source ▸ for the new-element
-    /// menus. Returns the element to make: its name and kind.
+    /// "Live video" for the new-element menus (FB-21): an element without
+    /// its input yet, chosen afterwards in the Inspector. Returns the
+    /// element to make: its name and kind.
     pub(super) fn input_menus(&mut self, ui: &mut egui::Ui) -> Option<(String, SourceKind)> {
-        let devices = std::sync::Arc::clone(&self.devices);
-        let mut chosen = None;
-        ui.menu_button(t("kind-camera"), |ui| {
-            if devices.cameras.is_empty() {
-                dim(ui, t("no-cameras"));
-            }
-            for camera in &devices.cameras {
-                if ui.button(&camera.name).clicked() {
-                    ui.close();
-                    chosen = Some((
-                        camera.name.clone(),
-                        SourceKind::Camera {
-                            device_uid: camera.uid.clone(),
-                            name: camera.name.clone(),
-                            format: None,
-                            sound: false,
-                            sound_input: String::new(),
-                        },
-                    ));
-                }
-            }
-        });
-        ui.menu_button(t("kind-screen-capture"), |ui| {
-            for display in &self.displays {
-                if ui.button(&display.name).clicked() {
-                    ui.close();
-                    chosen = Some((
-                        display.name.clone(),
-                        SourceKind::ScreenCapture {
-                            display_uuid: display.uuid.clone(),
-                            window: None,
-                            cursor: true,
-                            sound: false,
-                        },
-                    ));
-                }
-            }
-            ui.menu_button(t("capture-window"), |ui| {
-                self.wants_windows = true;
-                match &devices.windows {
-                    None => waiting(ui),
-                    Some(Err(_)) => screen_permission(ui),
-                    Some(Ok(windows)) if windows.is_empty() => dim(ui, t("no-windows")),
-                    Some(Ok(windows)) => {
-                        egui::ScrollArea::vertical()
-                            .max_height(360.0)
-                            .show(ui, |ui| {
-                                for window in windows {
-                                    let label = format!("{} — {}", window.app_name, window.title);
-                                    if ui.button(label).clicked() {
-                                        ui.close();
-                                        chosen = Some((
-                                            window.app_name.clone(),
-                                            SourceKind::ScreenCapture {
-                                                display_uuid: String::new(),
-                                                window: Some(CaptureWindow {
-                                                    app: window.app.clone(),
-                                                    title: window.title.clone(),
-                                                }),
-                                                cursor: false,
-                                                sound: false,
-                                            },
-                                        ));
-                                    }
-                                }
-                            });
-                    }
-                }
-            });
-        });
-        ui.menu_button(t("kind-ndi"), |ui| match &devices.ndi_sources {
-            None => ndi_runtime_missing(ui),
-            Some(sources) if sources.is_empty() => dim(ui, t("ndi-none-found")),
-            Some(sources) => {
-                for name in sources {
-                    if ui.button(name).clicked() {
-                        ui.close();
-                        chosen = Some((
-                            name.clone(),
-                            SourceKind::NdiIn {
-                                name: name.clone(),
-                                sound: false,
-                            },
-                        ));
-                    }
-                }
-            }
-        });
-        chosen
+        ui.button(t("kind-live-video"))
+            .on_hover_text(t("live-video-element-hint"))
+            .clicked()
+            .then(|| {
+                ui.close();
+                (
+                    t("kind-live-video").to_owned(),
+                    SourceKind::NoInput { sound: false },
+                )
+            })
     }
 
-    /// An input element's device, format or target, and how it is doing.
+    /// A live video element's input (one picker for every kind), its
+    /// format or pointer, and how it is doing.
     pub(super) fn live_input(&mut self, ui: &mut egui::Ui, source: &Source) {
         if !crate::inputs::is_input(&source.kind) {
             return;
         }
         section(ui, t("input"));
+        self.input_picker(ui, source);
         match &source.kind {
             SourceKind::Camera {
                 device_uid,
                 name,
                 format,
                 ..
-            } => self.camera_settings(ui, source, device_uid, name, *format),
-            SourceKind::ScreenCapture {
-                display_uuid,
-                window,
-                cursor,
-                ..
-            } => self.capture_settings(ui, source, display_uuid, window.as_ref(), *cursor),
-            SourceKind::NdiIn { name, .. } => self.ndi_settings(ui, source, name),
+            } => self.camera_format(ui, source, device_uid, name, *format),
+            SourceKind::ScreenCapture { cursor, .. } => {
+                let mut show = *cursor;
+                if ui.checkbox(&mut show, t("capture-cursor")).changed() {
+                    let mut kind = source.kind.clone();
+                    if let SourceKind::ScreenCapture { cursor, .. } = &mut kind {
+                        *cursor = show;
+                    }
+                    self.run(Command::SourceUpdate {
+                        source: Ref::from(source.id),
+                        name: None,
+                        kind: Some(kind),
+                    });
+                }
+            }
             _ => {}
         }
         let status = self.input_status.get(&source.id).cloned();
@@ -139,7 +71,229 @@ impl Workspace {
         ui.add_space(10.0);
     }
 
-    fn camera_settings(
+    /// What the element shows: no input, a camera, a display, a window or
+    /// an NDI source, all in one list (DeckLink inputs join with M7-03).
+    fn input_picker(&mut self, ui: &mut egui::Ui, source: &Source) {
+        let devices = std::sync::Arc::clone(&self.devices);
+        let current = self.input_name(&source.kind);
+        let sound = source.kind.plays_sound();
+        let mut chosen: Option<(String, SourceKind)> = None;
+        let combo = egui::ComboBox::from_id_salt(("input-of", source.id))
+            .selected_text(
+                current
+                    .clone()
+                    .unwrap_or_else(|| t("input-none").to_owned()),
+            )
+            .width(260.0)
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                self.wants_windows = true;
+                let none = matches!(source.kind, SourceKind::NoInput { .. });
+                if ui.selectable_label(none, t("input-none")).clicked() {
+                    chosen = Some((String::new(), SourceKind::NoInput { sound }));
+                }
+                group(ui, t("input-group-cameras"));
+                if devices.cameras.is_empty() {
+                    dim(ui, t("no-cameras"));
+                }
+                for camera in &devices.cameras {
+                    let selected = matches!(&source.kind,
+                        SourceKind::Camera { device_uid, .. } if *device_uid == camera.uid);
+                    if ui.selectable_label(selected, &camera.name).clicked() {
+                        let sound_input = match &source.kind {
+                            SourceKind::Camera { sound_input, .. } => sound_input.clone(),
+                            _ => String::new(),
+                        };
+                        chosen = Some((
+                            camera.name.clone(),
+                            SourceKind::Camera {
+                                device_uid: camera.uid.clone(),
+                                name: camera.name.clone(),
+                                format: None,
+                                sound,
+                                sound_input,
+                            },
+                        ));
+                    }
+                }
+                let cursor = match &source.kind {
+                    SourceKind::ScreenCapture { cursor, .. } => Some(*cursor),
+                    _ => None,
+                };
+                group(ui, t("input-group-displays"));
+                for display in &self.displays {
+                    let selected = matches!(&source.kind,
+                        SourceKind::ScreenCapture { display_uuid, window: None, .. }
+                            if *display_uuid == display.uuid);
+                    if ui.selectable_label(selected, &display.name).clicked() {
+                        chosen = Some((
+                            display.name.clone(),
+                            SourceKind::ScreenCapture {
+                                display_uuid: display.uuid.clone(),
+                                window: None,
+                                cursor: cursor.unwrap_or(true),
+                                sound,
+                            },
+                        ));
+                    }
+                }
+                group(ui, t("input-group-windows"));
+                match &devices.windows {
+                    None => waiting(ui),
+                    Some(Err(_)) => screen_permission(ui),
+                    Some(Ok(windows)) if windows.is_empty() => dim(ui, t("no-windows")),
+                    Some(Ok(windows)) => {
+                        for w in windows {
+                            let selected = matches!(&source.kind,
+                                SourceKind::ScreenCapture { window: Some(c), .. }
+                                    if c.app == w.app && c.title == w.title);
+                            let label = format!("{} — {}", w.app_name, w.title);
+                            if ui.selectable_label(selected, label).clicked() {
+                                chosen = Some((
+                                    w.app_name.clone(),
+                                    SourceKind::ScreenCapture {
+                                        display_uuid: String::new(),
+                                        window: Some(CaptureWindow {
+                                            app: w.app.clone(),
+                                            title: w.title.clone(),
+                                        }),
+                                        cursor: cursor.unwrap_or(false),
+                                        sound,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+                group(ui, t("input-group-ndi"));
+                match &devices.ndi_sources {
+                    None => ndi_runtime_missing(ui),
+                    Some(sources) if sources.is_empty() => dim(ui, t("ndi-none-found")),
+                    Some(sources) => {
+                        for name in sources {
+                            let selected = matches!(&source.kind,
+                                SourceKind::NdiIn { name: n, .. } if n == name);
+                            if ui.selectable_label(selected, name).clicked() {
+                                chosen = Some((
+                                    name.clone(),
+                                    SourceKind::NdiIn {
+                                        name: name.clone(),
+                                        sound,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+            });
+        let combo_response = combo.response.on_hover_text(t("input-picker-hint"));
+        if combo_response.clicked() {
+            self.wants_windows = true;
+        }
+        if let Some((new_name, kind)) = chosen
+            && kind != source.kind
+        {
+            let old = self.device_name(&source.kind).unwrap_or_default();
+            self.update_input(source, &old, new_name, kind);
+        }
+    }
+
+    /// A live video tile's second line (FB-21): a LIVE badge, then its
+    /// input and device, or what is wrong with it.
+    pub(super) fn live_tile_detail(&self, ui: &mut egui::Ui, source: &Source) {
+        let status = self.input_status.get(&source.id);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add(
+                egui::Label::new(
+                    RichText::new(t("live-badge"))
+                        .small()
+                        .strong()
+                        .color(palette::LIVE_TEXT),
+                )
+                .selectable(false),
+            );
+            let problem = match status {
+                Some(InputStatus::NoSignal) => Some(t("input-no-signal")),
+                Some(InputStatus::NotConnected) => Some(t("input-not-connected")),
+                Some(InputStatus::NeedsPermission(Permission::Camera)) => {
+                    Some(t("input-camera-access"))
+                }
+                Some(InputStatus::NeedsPermission(Permission::ScreenRecording)) => {
+                    Some(t("input-screen-access"))
+                }
+                Some(InputStatus::NeedsPermission(Permission::Microphone)) => {
+                    Some(t("input-microphone-access"))
+                }
+                Some(InputStatus::NoNdiRuntime) => Some(t("ndi-runtime-missing")),
+                Some(InputStatus::Failed(why)) => Some(why.as_str()),
+                _ => None,
+            };
+            let text = match problem {
+                Some(problem) => RichText::new(problem).small().color(palette::WARN),
+                None => {
+                    if matches!(status, Some(InputStatus::Live { .. })) {
+                        ui.label(RichText::new("●").small().color(palette::ON_AIR));
+                    }
+                    let name = self
+                        .input_name(&source.kind)
+                        .unwrap_or_else(|| t("input-none").to_owned());
+                    RichText::new(name).small().color(palette::TEXT_DIM)
+                }
+            };
+            ui.add(egui::Label::new(text).truncate().selectable(false));
+        });
+    }
+
+    /// "Camera · FaceTime HD Camera": the input's type and device; `None`
+    /// when it has none yet.
+    pub(super) fn input_name(&self, kind: &SourceKind) -> Option<String> {
+        let device = self.device_name(kind)?;
+        let device = if device.is_empty() {
+            t("display-missing").to_owned()
+        } else {
+            device
+        };
+        let label = match kind {
+            SourceKind::ScreenCapture {
+                window: Some(_), ..
+            } => t("input-window"),
+            SourceKind::ScreenCapture { .. } => t("input-display"),
+            other => other.label(),
+        };
+        Some(format!("{label} · {device}"))
+    }
+
+    /// The name of the device an input element shows; `None` without one.
+    fn device_name(&self, kind: &SourceKind) -> Option<String> {
+        match kind {
+            SourceKind::Camera {
+                device_uid, name, ..
+            } => Some(
+                self.devices
+                    .cameras
+                    .iter()
+                    .find(|c| c.uid == *device_uid)
+                    .map_or_else(|| name.clone(), |c| c.name.clone()),
+            ),
+            SourceKind::ScreenCapture {
+                window: Some(w), ..
+            } => Some(app_label(&self.devices, &w.app)),
+            SourceKind::ScreenCapture { display_uuid, .. } => Some(
+                self.displays
+                    .iter()
+                    .find(|d| d.uuid == *display_uuid)
+                    .map(|d| d.name.clone())
+                    .unwrap_or_default(),
+            ),
+            SourceKind::NdiIn { name, .. } => Some(name.clone()),
+            SourceKind::DeckLinkIn { device, port, .. } => Some(format!("{device} {port}")),
+            _ => None,
+        }
+    }
+
+    /// A camera's picture format: the device's own, or one it offers.
+    fn camera_format(
         &mut self,
         ui: &mut egui::Ui,
         source: &Source,
@@ -149,39 +303,22 @@ impl Workspace {
     ) {
         let devices = std::sync::Arc::clone(&self.devices);
         let current = devices.cameras.iter().find(|c| c.uid == uid);
-        let shown = current.map_or(name, |c| c.name.as_str());
-        let mut kind = None;
-        egui::ComboBox::from_id_salt(("camera-of", source.id))
-            .selected_text(if shown.is_empty() { uid } else { shown })
-            .width(220.0)
-            .show_ui(ui, |ui| {
-                for camera in &devices.cameras {
-                    if ui
-                        .selectable_label(camera.uid == uid, &camera.name)
-                        .clicked()
-                    {
-                        kind = Some((
-                            camera.name.clone(),
-                            camera_with(&source.kind, &camera.uid, &camera.name, None),
-                        ));
-                    }
-                }
-            });
         let mode = format.map(|f| CaptureMode {
             width: f.width,
             height: f.height,
             fps: f.fps,
         });
         let modes = current.map(|c| c.modes.as_slice()).unwrap_or_default();
+        let mut kind = None;
         egui::ComboBox::from_id_salt(("camera-format", source.id))
             .selected_text(mode.map_or_else(|| t("format-device").to_owned(), |m| m.label()))
-            .width(220.0)
+            .width(260.0)
             .show_ui(ui, |ui| {
                 if ui
                     .selectable_label(mode.is_none(), t("format-device"))
                     .clicked()
                 {
-                    kind = Some((name.to_owned(), camera_with(&source.kind, uid, name, None)));
+                    kind = Some(camera_with(&source.kind, uid, name, None));
                 }
                 for m in modes {
                     if ui.selectable_label(mode == Some(*m), m.label()).clicked() {
@@ -190,124 +327,27 @@ impl Workspace {
                             height: m.height,
                             fps: m.fps,
                         };
-                        kind = Some((
-                            name.to_owned(),
-                            camera_with(&source.kind, uid, name, Some(format)),
-                        ));
+                        kind = Some(camera_with(&source.kind, uid, name, Some(format)));
                     }
                 }
             })
             .response
             .on_hover_text(t("format-hint"));
-        if let Some((new_name, kind)) = kind {
-            self.update_input(source, name, new_name, kind);
-        }
-    }
-
-    fn capture_settings(
-        &mut self,
-        ui: &mut egui::Ui,
-        source: &Source,
-        uuid: &str,
-        window: Option<&CaptureWindow>,
-        cursor: bool,
-    ) {
-        let devices = std::sync::Arc::clone(&self.devices);
-        let current = match window {
-            Some(w) => format!("{} — {}", app_label(&devices, &w.app), w.title),
-            None => self
-                .displays
-                .iter()
-                .find(|d| d.uuid == uuid)
-                .map_or_else(|| t("display-missing").to_owned(), |d| d.name.clone()),
-        };
-        let old_name = match window {
-            Some(w) => app_label(&devices, &w.app),
-            None => current.clone(),
-        };
-        let mut kind = None;
-        let combo = egui::ComboBox::from_id_salt(("capture-of", source.id))
-            .selected_text(&current)
-            .width(260.0)
-            .show_ui(ui, |ui| {
-                self.wants_windows = true;
-                for display in &self.displays {
-                    let selected = window.is_none() && display.uuid == uuid;
-                    if ui.selectable_label(selected, &display.name).clicked() {
-                        kind = Some((
-                            display.name.clone(),
-                            capture_with(&source.kind, &display.uuid, None, cursor),
-                        ));
-                    }
-                }
-                ui.separator();
-                match &devices.windows {
-                    None => waiting(ui),
-                    Some(Err(_)) => screen_permission(ui),
-                    Some(Ok(windows)) => {
-                        for w in windows {
-                            let selected =
-                                window.is_some_and(|c| c.app == w.app && c.title == w.title);
-                            let label = format!("{} — {}", w.app_name, w.title);
-                            if ui.selectable_label(selected, label).clicked() {
-                                let window = CaptureWindow {
-                                    app: w.app.clone(),
-                                    title: w.title.clone(),
-                                };
-                                kind = Some((
-                                    w.app_name.clone(),
-                                    capture_with(&source.kind, "", Some(window), cursor),
-                                ));
-                            }
-                        }
-                    }
-                }
+        if let Some(kind) = kind {
+            self.run(Command::SourceUpdate {
+                source: Ref::from(source.id),
+                name: None,
+                kind: Some(kind),
             });
-        if combo.response.clicked() {
-            self.wants_windows = true;
-        }
-        let mut show = cursor;
-        if ui.checkbox(&mut show, t("capture-cursor")).changed() {
-            kind = Some((
-                old_name.clone(),
-                capture_with(&source.kind, uuid, window.cloned(), show),
-            ));
-        }
-        if let Some((new_name, kind)) = kind {
-            self.update_input(source, &old_name, new_name, kind);
         }
     }
 
-    fn ndi_settings(&mut self, ui: &mut egui::Ui, source: &Source, name: &str) {
-        let devices = std::sync::Arc::clone(&self.devices);
-        let mut chosen = None;
-        egui::ComboBox::from_id_salt(("ndi-of", source.id))
-            .selected_text(name)
-            .width(260.0)
-            .show_ui(ui, |ui| match &devices.ndi_sources {
-                None => ndi_runtime_missing(ui),
-                Some(sources) if sources.is_empty() => dim(ui, t("ndi-none-found")),
-                Some(sources) => {
-                    for other in sources {
-                        if ui.selectable_label(other == name, other).clicked() {
-                            chosen = Some(other.clone());
-                        }
-                    }
-                }
-            });
-        if let Some(new) = chosen {
-            let mut kind = source.kind.clone();
-            if let SourceKind::NdiIn { name, .. } = &mut kind {
-                name.clone_from(&new);
-            }
-            self.update_input(source, name, new, kind);
-        }
-    }
-
-    /// Points an input element at another device; an element still named
-    /// after its old device takes the new one's name.
+    /// Points an input element at another input. The element keeps the
+    /// name it was given; one still named after its old device takes the
+    /// new one's name.
     fn update_input(&mut self, source: &Source, old: &str, new: String, kind: SourceKind) {
-        let rename = (source.name == old && new != old).then_some(new);
+        let rename =
+            (!old.is_empty() && source.name == old && !new.is_empty() && new != old).then_some(new);
         self.run(Command::SourceUpdate {
             source: Ref::from(source.id),
             name: rename,
@@ -339,26 +379,10 @@ fn camera_with(
     kind
 }
 
-/// `kind` (a screen capture) pointed at another display or window.
-fn capture_with(
-    kind: &SourceKind,
-    uuid: &str,
-    window: Option<CaptureWindow>,
-    cursor: bool,
-) -> SourceKind {
-    let mut kind = kind.clone();
-    if let SourceKind::ScreenCapture {
-        display_uuid,
-        window: w,
-        cursor: c,
-        ..
-    } = &mut kind
-    {
-        *display_uuid = uuid.to_owned();
-        *w = window;
-        *c = cursor;
-    }
-    kind
+/// A heading inside the input picker.
+fn group(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(text).small().color(palette::TEXT_DIM));
 }
 
 /// How an input is doing: its picture size when live, else what is wrong
@@ -370,6 +394,8 @@ fn input_status(ui: &mut egui::Ui, status: &InputStatus) {
             ui.label(RichText::new("●").color(palette::ON_AIR));
             ui.label(format!("{width}×{height}"));
         }
+        // The picker above says "No input".
+        InputStatus::NoInput => {}
         InputStatus::Unused => {
             ui.label(RichText::new(t("input-unused")).color(palette::TEXT_DIM))
                 .on_hover_text(t("input-unused-hint"));

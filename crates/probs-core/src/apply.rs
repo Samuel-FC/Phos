@@ -2179,6 +2179,31 @@ mod tests {
     }
 
     #[test]
+    fn live_video_switches_its_input_in_place() {
+        // FB-21: an element without its input yet, placed in a scene, then
+        // pointed at an NDI source and a display: the same element, still
+        // in the scene, keeping its name and "Play its sound".
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Worship"}"#);
+        let item = f
+            .ok(r#"{"type":"item.create","screen":"Wall","scene":"Worship","kind":{"type":"no_input","sound":true},"name":"Pulpit"}"#)
+            .unwrap();
+        let item: ItemId = item.parse().unwrap();
+        let source = f.project.item(item).unwrap().2.source;
+        assert!(f.project.sources[&source].kind.is_live_video());
+        f.ok(r#"{"type":"source.update","source":"Pulpit","kind":{"type":"ndi_in","name":"STUDIO (Cam 1)","sound":true}}"#);
+        f.ok(r#"{"type":"source.update","source":"Pulpit","kind":{"type":"screen_capture","display_uuid":"D1","sound":true}}"#);
+        let (_, _, placed) = f.project.item(item).unwrap();
+        assert_eq!(placed.source, source);
+        let element = &f.project.sources[&source];
+        assert_eq!(element.name, "Pulpit");
+        assert!(element.kind.plays_sound());
+        assert!(matches!(element.kind, SourceKind::ScreenCapture { .. }));
+        assert_eq!(f.project.sources.len(), 1);
+    }
+
+    #[test]
     fn duplicate_built_ins_merge_keeping_their_look() {
         let mut f = Fixture::new();
         f.ok(r#"{"type":"screen.create","name":"Wall"}"#);

@@ -68,6 +68,8 @@ pub(crate) enum InputStatus {
     NoNdiRuntime,
     /// Not placed in any scene, so not running.
     Unused,
+    /// A live video element without its input yet (FB-21).
+    NoInput,
     Failed(String),
 }
 
@@ -88,13 +90,7 @@ pub(crate) type SoundStatuses = Arc<Mutex<HashMap<SourceId, SoundIn>>>;
 
 /// Whether this kind of element is a live input.
 pub(crate) fn is_input(kind: &SourceKind) -> bool {
-    matches!(
-        kind,
-        SourceKind::Camera { .. }
-            | SourceKind::ScreenCapture { .. }
-            | SourceKind::NdiIn { .. }
-            | SourceKind::DeckLinkIn { .. }
-    )
+    kind.is_live_video()
 }
 
 /// Where an input's pictures go: kept as the latest, and sent on to the
@@ -303,7 +299,14 @@ impl Inputs {
             .sources
             .values()
             .filter(|s| is_input(&s.kind))
-            .map(|s| (s.id, InputStatus::Unused))
+            .map(|s| {
+                let status = if matches!(s.kind, SourceKind::NoInput { .. }) {
+                    InputStatus::NoInput
+                } else {
+                    InputStatus::Unused
+                };
+                (s.id, status)
+            })
             .collect();
         for (id, running) in &self.running {
             statuses.insert(*id, status(running));
@@ -644,6 +647,7 @@ fn placed_inputs(project: &Project) -> BTreeMap<SourceId, SourceKind> {
             for item in &instance.items {
                 if let Some(source) = project.sources.get(&item.source)
                     && is_input(&source.kind)
+                    && !matches!(source.kind, SourceKind::NoInput { .. })
                 {
                     placed.insert(source.id, source.kind.clone());
                 }

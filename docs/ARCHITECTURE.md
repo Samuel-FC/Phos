@@ -126,6 +126,7 @@ enum SourceKind {
     Text, Timer{timer: TimerId}, Clock, StageMessage, LyricsCurrent, LyricsNext,
     BibleVerse, BibleReference, BackgroundAudio{playlist},
     Camera{device_uid}, DeckLinkIn{device, port}, NdiIn{name}, ScreenCapture{target},
+    NoInput,   // live video without its input yet (FB-21)
 }
 ```
 
@@ -246,6 +247,8 @@ Audio RT thread: sources → per-screen bus → CoreAudio device / DeckLink & ND
   - `SourceKind::Camera {device_uid, name, format?}`, `ScreenCapture {display_uuid, window?: {app, title}, cursor}` and `NdiIn {name}`. A camera is found by its unique ID, or on another Mac by its name; a window by its app's bundle ID and title, falling back to the app's front window.
   - Behind `probs_media::live::{Cameras, Screens}`: `probs_platform_macos::camera::AvCameras` (an `AVCaptureSession` per input, BGRA from AVFoundation, the device locked while the session starts so a chosen format sticks; the standard rates inside a device's ranges are offered too) and `screen::ScreenCaptureKit` (an `SCStream` per input, sRGB BGRA, scaled down to at most 2560×1440, up to 60 fps). NDI input is a receive thread in the app (BGRX/BGRA, made opaque).
   - `crate::inputs::Inputs`, on the media follower thread: an input runs while its element is placed in any scene; its latest picture is kept, and sent as `RenderMessage::VideoFrame` while shown (program, preview, fading out, canvas editor). Opening runs on a thread of its own; failures and lost devices are retried every 2 s. Statuses (`Starting`, `Live`, `NoSignal`, `NeedsPermission`, `NotConnected`, `NoNdiRuntime`, `Unused`, `Failed`) go to the Inspector. `DeviceLists` refreshes cameras, NDI sources and (while a picker is open) windows every 2 s.
+
+- **As built (FB-21, live video):** every live input is one *live video* element (`SourceKind::is_live_video`): `Camera`, `ScreenCapture`, `NdiIn`, `DeckLinkIn`, or `NoInput {sound}` while none is chosen. "+ Live video" makes a `NoInput` element, which draws black and runs no capture (status `InputStatus::NoInput`). Choosing an input is a `source.update` with the new kind: the element keeps its id, so its layers in every scene (position, crop, opacity) stay, and the UI carries "Play its sound" over (a camera's chosen sound input too, from camera to camera). It keeps its name unless it was still named after its old device. The runner sees a new picture key and restarts the capture; on air that is a cut. DeckLink inputs join the same picker with M7-03.
 
 ## 8. Outputs (`OutputSink` trait)
 

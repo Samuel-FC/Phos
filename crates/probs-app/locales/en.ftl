@@ -543,12 +543,19 @@ bible-add-hint = Add this verse to the playlist
 bible-settings = Bible Settings
 bible-settings-hint = Translation, slides and translations
 
-## Live inputs (M7-05, M7-06, M7-07)
-kind-camera = Camera
-kind-screen-capture = Screen capture
-kind-ndi = NDI source
-filter-inputs = Inputs
-capture-window = Window
+## Live inputs (M7-05, M7-06, M7-07) and live video (FB-21)
+kind-live-video = Live video
+live-video-element-hint = A camera, display, window or NDI source of this Mac or network, chosen in the Inspector. It runs while it is placed in a scene.
+filter-inputs = Live video
+input-none = No input
+input-picker-hint = What it shows: a camera or capture card, a display, a window, or an NDI source. Switching keeps it in its scenes.
+input-group-cameras = CAMERAS
+input-group-displays = DISPLAYS
+input-group-windows = WINDOWS
+input-group-ndi = NDI SOURCES
+input-display = Display
+input-window = Window
+live-badge = LIVE
 capture-cursor = Show pointer
 no-cameras = No cameras connected
 no-windows = No windows
