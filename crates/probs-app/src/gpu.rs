@@ -1026,6 +1026,11 @@ mod tests {
             w.open_screen_settings_for_test(led);
         }
         show(&mut workspace, &mut new_updates(), "screen-settings");
+        // Duplicate… with an element set to Copy (FB-14).
+        if let Some(w) = &mut workspace.workspace {
+            w.open_duplicate_for_test(&h.snapshot().project);
+        }
+        show(&mut workspace, &mut new_updates(), "duplicate-scene");
         let mut settings = ui::UiState {
             settings_open: true,
             ..Default::default()

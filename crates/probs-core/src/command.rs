@@ -114,12 +114,19 @@ pub enum Command {
     /// Copies a scene to "<name> copy" right below it. On every screen the
     /// copy gets that screen's layers (same elements, new placements) and
     /// whether the screen excludes the scene; the hotkey is not copied.
+    /// The copy's layers share their elements with the original, except the
+    /// elements in `copies` (FB-14): each of those gets one new element
+    /// ("<name> copy") that all the copy's layers showing it use, on every
+    /// screen. Built-in elements can only be shared.
     #[serde(rename = "scene.duplicate")]
     SceneDuplicate {
         scene: Ref,
         /// The copy's name; defaults to "<name> copy".
         #[serde(default)]
         name: Option<String>,
+        /// Elements of the scene that the copy gets new copies of.
+        #[serde(default)]
+        copies: Vec<Ref>,
     },
     #[serde(rename = "scene.delete")]
     SceneDelete { scene: Ref },

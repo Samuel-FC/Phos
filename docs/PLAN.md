@@ -160,7 +160,7 @@ Each task below is one Trello card. Card names are prefixed with the ID, e.g. `M
 | M8-05 | v1.0.0 release checklist | Distribution & Updates | All M0–M7 cards done, release notes written, tag `v1.0.0`. |
 
 ### Feedback (FB): Samuel's Bugs, Changes and Wishes
-Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses the app. Each session, Claude classifies them, gives them an `FB-xx` ID, writes the plan on the card, and moves them to **To Do** or **Backlog** (process: `TRACKING.md`). The order was decided on 2026-12-13: **batch A** (bugs and quick fixes), then **batch B** (FB-08, FB-09, FB-11 and the FB-05 follow-up), then **M6**, then **batch C**.
+Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses the app. Each session, Claude classifies them, gives them an `FB-xx` ID, writes the plan on the card, and moves them to **To Do** or **Backlog** (process: `TRACKING.md`). The order was decided on 2026-12-13: **batch A** (bugs and quick fixes), then **batch B** (FB-08, FB-09, FB-11 and the FB-05 follow-up), then **M6**, then **batch C**. Batch D (FB-12) came after M6; **batch E** (2026-12-14) is FB-15, FB-14, FB-13 in that order, before FB-10.
 
 | ID | Task | Category | Batch | Acceptance |
 |---|---|---|---|---|
@@ -176,6 +176,9 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-11 | Snap to the safe-area borders | UI/UX | B | With Safe areas and Snap on, layers snap to the action-safe and title-safe borders too. |
 | FB-10 | Slideshow redesign: slides as stacks of components | Inputs & Media | C (after M6) | Design questions first (on the card), then build. |
 | FB-12 | UI simplifications | UI/UX | D (after M6, before FB-10) | Screen info and stats into the screen's Settings; link and gear icons; an on/off dot before the screen name; To Black/To Logo and Engage Outputs out of the toolbar; Studio/Direct into a new Settings → View tab. Plan on the card. |
+| FB-13 | Playlists for lyrics and Bible | Lyrics | E (third) | A song playlist and a Bible playlist per project; "+ Song"/"+ Passage" windows; Next/Previous Song and Passage (select only) in the app, API, remote and Companion. Plan on the card. |
+| FB-14 | Duplicate a scene with shared or copied elements | Core Model | E (second) | `scene.duplicate` with `copies`; a dialog lists the scene's elements as Shared or Copy. |
+| FB-15 | Rename elements from a layer or the inspector | UI/UX | E (first) | Rename… on a layer's right-click menu; click the inspector title to rename the element. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
