@@ -168,6 +168,9 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-15 | FB-29: trim | The cut-in and cut-off points (a timeline in the Inspector) are **per element**: every scene and screen that uses the video plays the trimmed part, like Loop and the file. |
 | 2026-12-15 | FB-29: video countdown | A new element linked to one video counts down the time left (to the cut-off point) while the video is on air on any screen. While it is **not** on air it shows **nothing**. |
 | 2026-12-15 | FB-30: time formats | **Presets + custom** for timers, clocks and the video countdown: a list of common formats (4:59, 04:59, 0:04:59, 00:04:59, seconds only, 4m 59s, 14:05, 14.05, 2:05 PM, 12-hour without AM/PM, …) plus "Custom…" with a pattern such as hh:mm:ss or h.mm a. |
+| 2026-12-15 | FB-31: grabbing layers in the canvas editor | The **selected** layer acts as the top layer for grabbing (not visually): a drag inside it moves it, even when another layer (a PNG with transparency) is on top. Nothing else changes about which layer a click picks ("Only the selected one"). |
+| 2026-12-15 | FB-31: locked layers | A **locked** layer can't be selected by clicking in the canvas, only in the Layers pane. |
+| 2026-12-15 | FB-31: layers off the canvas | The canvas editor **zooms out just enough to show every layer**, with the canvas outlined, so a layer moved off the canvas can be grabbed and moved back. |
 
 ## 3. Derived functional rules
 

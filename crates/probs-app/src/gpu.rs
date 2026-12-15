@@ -936,6 +936,43 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "canvas-editor");
 
+        // FB-31: a layer moved off the canvas zooms the editor out.
+        let logo_at = side.instances[&welcome]
+            .items
+            .iter()
+            .find(|i| i.id == logo_item)
+            .unwrap()
+            .transform;
+        let move_logo = |h: &probs_core::EngineHandle, transform| {
+            h.execute(
+                probs_core::Command::ItemUpdate {
+                    item: logo_item,
+                    name: None,
+                    transform: Some(transform),
+                    opacity: None,
+                    visible: None,
+                    locked: None,
+                    blend: None,
+                },
+                probs_core::Origin::Ui,
+            )
+            .expect("moves the logo");
+        };
+        move_logo(
+            &h,
+            probs_core::model::Transform {
+                x: side.canvas.width as f32 + 150.0,
+                y: -250.0,
+                ..logo_at
+            },
+        );
+        show(
+            &mut workspace,
+            &mut new_updates(),
+            "canvas-editor-off-canvas",
+        );
+        move_logo(&h, logo_at);
+
         // FB-27: files from Finder over the canvas light it up.
         if let Some(w) = workspace.workspace.as_mut() {
             w.hover_files_for_test = true;

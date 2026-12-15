@@ -64,6 +64,9 @@ struct Drag {
     others: Vec<(ItemId, Transform)>,
     /// The guides the layer snapped to (x, y), drawn while dragging.
     guides: (Option<f32>, Option<f32>),
+    /// The part of the canvas plane shown when it started (FB-31): kept
+    /// while dragging, so the view doesn't zoom under the pointer.
+    fit: Rect,
 }
 
 /// What the operator did in the editor.
@@ -123,17 +126,28 @@ impl CanvasEditor {
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         let painter = ui.painter_at(area);
         let (cw, ch) = (canvas[0].max(1) as f32, canvas[1].max(1) as f32);
-        let scale = ((area.width() - 2.0 * MARGIN) / cw)
-            .min((area.height() - 2.0 * MARGIN) / ch)
-            .max(0.01);
-        let image = Rect::from_center_size(area.center(), vec2(cw * scale, ch * scale));
+        // FB-31: zoomed out to show the layers off the canvas too.
+        let fit = match &self.drag {
+            Some(drag) => drag.fit,
+            None => fit_box(canvas, items),
+        };
+        let scale = ((area.width() - 2.0 * MARGIN) / fit.width())
+            .min((area.height() - 2.0 * MARGIN) / fit.height())
+            .max(0.0001);
         let view = View {
-            origin: image.min,
+            origin: area.center() - fit.center().to_vec2() * scale,
             scale,
         };
+        let image = Rect::from_min_max(view.to_screen(Pos2::ZERO), view.to_screen(pos2(cw, ch)));
         let modifiers = ui.input(|i| i.modifiers);
         let selected_item = selected.and_then(|id| items.iter().find(|i| i.id == id && i.visible));
         let editable = selected_item.filter(|i| !i.locked);
+        // FB-31: the selected layer is grabbed first, as if it were on top.
+        let pick = |p: Pos2| {
+            editable
+                .filter(|i| contains(&i.transform, p))
+                .or_else(|| hit(items, p))
+        };
         let mut actions = Vec::new();
 
         // Press: grab a handle of the selected layer, or the layer under the
@@ -144,7 +158,7 @@ impl CanvasEditor {
             let p = view.to_canvas(press);
             let grabbed = editable
                 .and_then(|i| handle_at(&i.transform, view, press).map(|h| (i, h)))
-                .or_else(|| hit(items, p).map(|i| (i, Handle::Move)));
+                .or_else(|| pick(p).map(|i| (i, Handle::Move)));
             match grabbed {
                 Some((item, handle)) => {
                     // A picked layer moves all of them, one alone itself.
@@ -174,6 +188,7 @@ impl CanvasEditor {
                             last: item.transform,
                             others: group,
                             guides: (None, None),
+                            fit,
                         });
                     }
                 }
@@ -227,7 +242,7 @@ impl CanvasEditor {
             && let Some(pos) = response.interact_pointer_pos()
         {
             let on_handle = editable.is_some_and(|i| handle_at(&i.transform, view, pos).is_some());
-            let id = hit(items, view.to_canvas(pos)).map(|i| i.id);
+            let id = pick(view.to_canvas(pos)).map(|i| i.id);
             if !on_handle && id != selected {
                 actions.push(EditorAction::Select(id));
             }
@@ -273,11 +288,7 @@ impl CanvasEditor {
                 Some(drag) => Some(drag.handle),
                 None => editable
                     .and_then(|i| handle_at(&i.transform, view, hover))
-                    .or_else(|| {
-                        hit(items, view.to_canvas(hover))
-                            .filter(|i| !i.locked)
-                            .map(|_| Handle::Move)
-                    }),
+                    .or_else(|| pick(view.to_canvas(hover)).map(|_| Handle::Move)),
             };
             if let Some(handle) = handle {
                 ui.ctx()
@@ -319,7 +330,7 @@ impl CanvasEditor {
         }
         let hovered = response
             .hover_pos()
-            .and_then(|h| hit(items, view.to_canvas(h)))
+            .and_then(|h| pick(view.to_canvas(h)))
             .map(|i| i.id);
         for item in items.iter().filter(|i| i.visible) {
             if Some(item.id) == selected {
@@ -394,13 +405,26 @@ fn outline(painter: &egui::Painter, t: &Transform, view: View, stroke: Stroke) {
     painter.add(Shape::closed_line(points, stroke));
 }
 
-/// The topmost visible layer at `p` (canvas pixels).
+/// The topmost visible layer at `p` (canvas pixels) that isn't locked: a
+/// locked layer is only selected in the Layers pane (FB-31).
 fn hit(items: &[SceneItem], p: Pos2) -> Option<&SceneItem> {
     items
         .iter()
         .rev()
-        .filter(|i| i.visible)
+        .filter(|i| i.visible && !i.locked)
         .find(|i| contains(&i.transform, p))
+}
+
+/// The part of the canvas plane to show (canvas pixels): the canvas, and
+/// every visible layer, also where it is off the canvas (FB-31).
+fn fit_box(canvas: [u32; 2], items: &[SceneItem]) -> Rect {
+    let size = vec2(canvas[0].max(1) as f32, canvas[1].max(1) as f32);
+    items
+        .iter()
+        .filter(|i| i.visible)
+        .map(|i| bounds(&i.transform))
+        .filter(|b| b.is_finite())
+        .fold(Rect::from_min_size(Pos2::ZERO, size), Rect::union)
 }
 
 /// The handle of `t` under the pointer (`pointer` in screen points).
@@ -789,12 +813,28 @@ mod tests {
         to: Pos2,
         modifiers: egui::Modifiers,
     ) -> Vec<EditorAction> {
+        drag_with_selection(items, None, from, to, modifiers)
+    }
+
+    /// As [`drag_in_editor`], with a layer selected (in the Layers pane) first.
+    fn drag_with_selection(
+        items: &[SceneItem],
+        mut selected: Option<ItemId>,
+        from: Pos2,
+        to: Pos2,
+        modifiers: egui::Modifiers,
+    ) -> Vec<EditorAction> {
         let ctx = egui::Context::default();
         let mut editor = CanvasEditor::new(ScreenId::new(), SceneId::new());
-        // 1920 × 1080 at half size, plus the margin: the canvas starts at (32, 32).
+        // 1920 × 1080 at half size, plus the margin: the canvas starts at
+        // (32, 32), unless layers off the canvas zoom it out.
         let area =
             Rect::from_min_size(Pos2::ZERO, vec2(960.0 + 2.0 * MARGIN, 540.0 + 2.0 * MARGIN));
-        let screen = |p: Pos2| pos2(MARGIN + p.x * 0.5, MARGIN + p.y * 0.5);
+        let fit = fit_box([1920, 1080], items);
+        let scale = ((area.width() - 2.0 * MARGIN) / fit.width())
+            .min((area.height() - 2.0 * MARGIN) / fit.height());
+        let origin = area.center() - fit.center().to_vec2() * scale;
+        let screen = |p: Pos2| origin + p.to_vec2() * scale;
         let (from, to) = (screen(from), screen(to));
         let mut frames: Vec<Vec<egui::Event>> = vec![vec![
             egui::Event::ModifiersChanged(modifiers),
@@ -819,7 +859,6 @@ mod tests {
         }]);
         frames.push(Vec::new());
         let mut actions = Vec::new();
-        let mut selected = None;
         for (n, events) in frames.into_iter().enumerate() {
             let input = egui::RawInput {
                 screen_rect: Some(area),
@@ -886,8 +925,10 @@ mod tests {
         assert_eq!((last.x, last.y), (857.0, 100.0));
     }
 
+    /// FB-31: a locked layer is only selected in the Layers pane; the canvas
+    /// reaches through it to the layer below.
     #[test]
-    fn locked_layers_are_selected_but_not_moved() {
+    fn locked_layers_are_not_picked_in_the_canvas() {
         let mut item = layer(rect(100.0, 100.0, 200.0, 100.0));
         item.locked = true;
         let actions = drag_in_editor(
@@ -896,7 +937,85 @@ mod tests {
             pos2(600.0, 400.0),
             egui::Modifiers::NONE,
         );
-        assert_eq!(actions, vec![EditorAction::Select(Some(item.id))]);
+        assert_eq!(actions, Vec::new());
+        // Selected in the Layers pane, it still doesn't move.
+        let actions = drag_with_selection(
+            std::slice::from_ref(&item),
+            Some(item.id),
+            pos2(200.0, 150.0),
+            pos2(600.0, 400.0),
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(actions, vec![EditorAction::Select(None)]);
+        let below = layer(rect(0.0, 0.0, 1920.0, 1080.0));
+        let actions = drag_in_editor(
+            &[below.clone(), item],
+            pos2(200.0, 150.0),
+            pos2(300.0, 150.0),
+            egui::Modifiers::COMMAND,
+        );
+        assert_eq!(actions.first(), Some(&EditorAction::Select(Some(below.id))));
+        assert!(matches!(actions.last(), Some(EditorAction::Update(id, _)) if *id == below.id));
+    }
+
+    /// FB-31: the layer selected in the Layers pane is grabbed before a
+    /// layer on top of it (a PNG with transparency over the whole canvas).
+    #[test]
+    fn the_selected_layer_is_grabbed_before_the_one_on_top() {
+        let text = layer(rect(100.0, 100.0, 400.0, 200.0));
+        let png = layer(rect(0.0, 0.0, 1920.0, 1080.0));
+        let items = [text.clone(), png.clone()];
+        let actions = drag_with_selection(
+            &items,
+            Some(text.id),
+            pos2(300.0, 200.0),
+            pos2(500.0, 300.0),
+            egui::Modifiers::COMMAND,
+        );
+        assert!(
+            !actions.contains(&EditorAction::Select(Some(png.id))),
+            "{actions:?}"
+        );
+        let Some(EditorAction::Update(id, last)) = actions.last() else {
+            panic!("no update: {actions:?}");
+        };
+        assert_eq!((*id, last.x, last.y), (text.id, 300.0, 200.0));
+        // Without a selection the top layer is grabbed, as before.
+        let actions = drag_in_editor(
+            &items,
+            pos2(300.0, 200.0),
+            pos2(500.0, 300.0),
+            egui::Modifiers::COMMAND,
+        );
+        assert_eq!(actions.first(), Some(&EditorAction::Select(Some(png.id))));
+    }
+
+    /// FB-31: a layer off the canvas is shown (zoomed out) and can be
+    /// dragged back.
+    #[test]
+    fn layers_off_the_canvas_can_be_dragged_back() {
+        let lost = layer(rect(2400.0, -300.0, 200.0, 100.0));
+        let fit = fit_box([1920, 1080], std::slice::from_ref(&lost));
+        assert_eq!(
+            fit,
+            Rect::from_min_max(pos2(0.0, -300.0), pos2(2600.0, 1080.0))
+        );
+        assert_eq!(
+            fit_box([1920, 1080], &[layer(rect(10.0, 10.0, 50.0, 50.0))]),
+            Rect::from_min_max(Pos2::ZERO, pos2(1920.0, 1080.0)),
+            "inside the canvas: the canvas"
+        );
+        let actions = drag_in_editor(
+            std::slice::from_ref(&lost),
+            pos2(2500.0, -250.0),
+            pos2(1500.0, 250.0),
+            egui::Modifiers::COMMAND,
+        );
+        assert_eq!(actions.first(), Some(&EditorAction::Select(Some(lost.id))));
+        let Some(EditorAction::Update(_, last)) = actions.last() else {
+            panic!("no update: {actions:?}");
+        };
+        assert_eq!((last.x, last.y), (1400.0, 200.0));
     }
 
     #[test]
