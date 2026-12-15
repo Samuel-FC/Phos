@@ -9,7 +9,7 @@ use egui::{Align, Layout, RichText};
 use probs_core::command::Ref;
 use probs_core::ids::{MessageId, TimerId};
 use probs_core::model::{Project, TimerDef, TimerKind};
-use probs_core::timers::{self, MessageContent, TimerFormat};
+use probs_core::timers::{self, MessageContent, TimeFormat};
 use probs_core::{Command, Snapshot, clock};
 
 use super::{Workspace, text_field};
@@ -63,9 +63,10 @@ impl KindChoice {
 impl TimerEdit {
     fn of(timer: &TimerDef) -> Self {
         let (duration, time) = match &timer.kind {
-            TimerKind::Countdown { seconds } => {
-                (TimerFormat::Auto.write(i64::from(*seconds)), String::new())
-            }
+            TimerKind::Countdown { seconds } => (
+                TimeFormat::Auto.duration(i64::from(*seconds)),
+                String::new(),
+            ),
             TimerKind::CountdownTo { time } => ("5:00".to_owned(), time.clone()),
             TimerKind::Stopwatch => ("5:00".to_owned(), String::new()),
         };
@@ -140,7 +141,7 @@ fn summary(timer: &TimerDef) -> String {
     match &timer.kind {
         TimerKind::Countdown { seconds } => tf(
             "timer-summary-countdown",
-            &[("length", &TimerFormat::Auto.write(i64::from(*seconds)))],
+            &[("length", &TimeFormat::Auto.duration(i64::from(*seconds)))],
         ),
         TimerKind::CountdownTo { time } => tf("timer-summary-until", &[("time", time)]),
         TimerKind::Stopwatch => t("timer-kind-stopwatch").to_owned(),
@@ -200,7 +201,7 @@ impl Workspace {
                 ui.add_sized(
                     [96.0, 28.0],
                     egui::Label::new(
-                        RichText::new(TimerFormat::Auto.write(reading.seconds()))
+                        RichText::new(TimeFormat::Auto.duration(reading.seconds()))
                             .font(fonts::mono(22.0))
                             .color(colour),
                     ),

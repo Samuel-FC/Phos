@@ -144,109 +144,235 @@ pub fn parse_time_of_day(text: &str) -> Option<u64> {
         .then_some(((hours * 60 + minutes) * 60 + seconds) * 1000)
 }
 
-/// How a timer is written.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TimerFormat {
-    /// 4:59, or 1:04:59 from an hour up.
+/// How a time is written (FB-30): a timer's or video's time left, or the
+/// time of day. The `format` property holds a preset or a pattern:
+///
+/// - `auto`: 4:59, or 1:04:59 from an hour up (timers' default);
+/// - `min`: whole minutes, rounded up, "5 min";
+/// - a pattern of `H`/`HH` (hours, 0–23 on a clock), `h`/`hh` (hours,
+///   1–12 on a clock), `m`/`mm`, `s`/`ss` (two letters: two digits) and
+///   `a` (AM/PM); text in single quotes, and any other character, is
+///   written as is. In a duration the largest unit counts everything
+///   ("m:ss" gives 64:59), and a time past zero gets a minus sign.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TimeFormat {
     #[default]
     Auto,
-    /// 0:04:59.
-    Hours,
-    /// 64:59: minutes only.
-    Minutes,
+    MinutesUp,
+    Pattern(Vec<Token>),
 }
 
-impl TimerFormat {
-    pub const ALL: [Self; 3] = [Self::Auto, Self::Hours, Self::Minutes];
+/// A piece of a [`TimeFormat`] pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Token {
+    /// `twelve`: 1–12 on a clock (`h`); 0–23 otherwise (`H`).
+    Hours {
+        pad: bool,
+        twelve: bool,
+    },
+    Minutes {
+        pad: bool,
+    },
+    Seconds {
+        pad: bool,
+    },
+    AmPm,
+    Text(String),
+}
 
+/// The timers' default format.
+pub const TIMER_FORMAT: &str = "auto";
+/// The clocks' default format.
+pub const CLOCK_FORMAT: &str = "HH:mm";
+
+/// The presets the Inspector lists for timers and the video countdown:
+/// the property value and the label's key.
+pub const TIMER_PRESETS: [(&str, &str); 8] = [
+    ("auto", "timer-format-auto"),
+    ("mm:ss", "timer-format-mm-ss"),
+    ("m:ss", "timer-format-minutes"),
+    ("h:mm:ss", "timer-format-hours"),
+    ("hh:mm:ss", "timer-format-hh"),
+    ("s", "timer-format-seconds"),
+    ("m'm' ss's'", "timer-format-m-s"),
+    ("min", "timer-format-min"),
+];
+
+/// The presets the Inspector lists for clocks.
+pub const CLOCK_PRESETS: [(&str, &str); 6] = [
+    ("HH:mm", "clock-format-24"),
+    ("HH:mm:ss", "clock-format-24-seconds"),
+    ("HH.mm", "clock-format-24-dot"),
+    ("h:mm a", "clock-format-12"),
+    ("h:mm:ss a", "clock-format-12-seconds"),
+    ("h:mm", "clock-format-12-plain"),
+];
+
+impl TimeFormat {
     pub fn parse(value: &str) -> Self {
-        match value {
-            "h:mm:ss" => Self::Hours,
-            "mm:ss" => Self::Minutes,
-            _ => Self::Auto,
+        match value.trim() {
+            "" | "auto" => Self::Auto,
+            "min" => Self::MinutesUp,
+            pattern => Self::Pattern(tokens(pattern)),
         }
     }
 
-    /// The property value.
-    pub fn as_str(self) -> &'static str {
+    fn has_seconds(&self) -> bool {
         match self {
-            Self::Auto => "auto",
-            Self::Hours => "h:mm:ss",
-            Self::Minutes => "mm:ss",
+            Self::Auto => true,
+            Self::MinutesUp => false,
+            Self::Pattern(tokens) => tokens.iter().any(|t| matches!(t, Token::Seconds { .. })),
         }
     }
 
-    /// `seconds` written in this format; overtime gets a minus sign.
-    pub fn write(self, seconds: i64) -> String {
+    /// `seconds` (a timer's reading, a video's time left) in this format.
+    pub fn duration(&self, seconds: i64) -> String {
         let sign = if seconds < 0 { "-" } else { "" };
-        let s = seconds.unsigned_abs();
-        let (h, m, sec) = (s / 3600, (s / 60) % 60, s % 60);
-        match self {
-            Self::Hours => format!("{sign}{h}:{m:02}:{sec:02}"),
-            Self::Minutes => format!("{sign}{}:{sec:02}", s / 60),
-            Self::Auto if h > 0 => format!("{sign}{h}:{m:02}:{sec:02}"),
-            Self::Auto => format!("{sign}{m}:{sec:02}"),
-        }
-    }
-}
-
-/// How the clock is written.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ClockFormat {
-    /// 14:05
-    #[default]
-    H24,
-    /// 14:05:32
-    H24Seconds,
-    /// 2:05 PM
-    H12,
-    /// 2:05:32 PM
-    H12Seconds,
-}
-
-impl ClockFormat {
-    pub const ALL: [Self; 4] = [Self::H24, Self::H24Seconds, Self::H12, Self::H12Seconds];
-
-    pub fn parse(value: &str) -> Self {
-        match value {
-            "HH:mm:ss" => Self::H24Seconds,
-            "h:mm a" => Self::H12,
-            "h:mm:ss a" => Self::H12Seconds,
-            _ => Self::H24,
-        }
+        let total = seconds.unsigned_abs();
+        let tokens = match self {
+            Self::Auto => {
+                let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
+                return if h > 0 {
+                    format!("{sign}{h}:{m:02}:{s:02}")
+                } else {
+                    format!("{sign}{m}:{s:02}")
+                };
+            }
+            Self::MinutesUp => return format!("{sign}{} min", total.div_ceil(60)),
+            Self::Pattern(tokens) => tokens,
+        };
+        let has = |f: fn(&Token) -> bool| tokens.iter().any(f);
+        let hours = has(|t| matches!(t, Token::Hours { .. }));
+        let minutes = has(|t| matches!(t, Token::Minutes { .. }));
+        // The largest unit present counts everything above it.
+        let h = total / 3600;
+        let m = if hours { (total / 60) % 60 } else { total / 60 };
+        let s = if minutes {
+            total % 60
+        } else if hours {
+            total % 3600
+        } else {
+            total
+        };
+        let mut out = sign.to_owned();
+        write_tokens(&mut out, tokens, [h, m, s], None);
+        out
     }
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::H24 => "HH:mm",
-            Self::H24Seconds => "HH:mm:ss",
-            Self::H12 => "h:mm a",
-            Self::H12Seconds => "h:mm:ss a",
-        }
+    /// The time of day `wall_ms` (since midnight) in this format; `auto`
+    /// and `min` write it as 14:05.
+    pub fn clock(&self, wall_ms: u64) -> String {
+        let total = (wall_ms % DAY_MS) / 1000;
+        let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
+        let fallback;
+        let tokens = match self {
+            Self::Pattern(tokens) => tokens,
+            _ => {
+                fallback = tokens(CLOCK_FORMAT);
+                &fallback
+            }
+        };
+        let mut out = String::new();
+        write_tokens(&mut out, tokens, [h, m, s], Some(h));
+        out
     }
 
-    fn has_seconds(self) -> bool {
-        matches!(self, Self::H24Seconds | Self::H12Seconds)
-    }
-
-    /// The time of day `wall_ms` (since midnight) in this format.
-    pub fn write(self, wall_ms: u64) -> String {
-        let s = (wall_ms % DAY_MS) / 1000;
-        let (h, m, sec) = (s / 3600, (s / 60) % 60, s % 60);
-        let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-        let am_pm = if h < 12 { "AM" } else { "PM" };
-        match self {
-            Self::H24 => format!("{h:02}:{m:02}"),
-            Self::H24Seconds => format!("{h:02}:{m:02}:{sec:02}"),
-            Self::H12 => format!("{h12}:{m:02} {am_pm}"),
-            Self::H12Seconds => format!("{h12}:{m:02}:{sec:02} {am_pm}"),
-        }
-    }
-
-    /// How long until the written time changes.
-    pub fn next_change_in_ms(self, wall_ms: u64) -> u64 {
-        let unit = if self.has_seconds() { 1000 } else { 60_000 };
+    /// How long until the written time of day changes.
+    pub fn clock_change_in_ms(&self, wall_ms: u64) -> u64 {
+        let seconds = matches!(self, Self::Pattern(_)) && self.has_seconds();
+        let unit = if seconds { 1000 } else { 60_000 };
         unit - wall_ms % unit
+    }
+}
+
+/// Splits a pattern into tokens.
+fn tokens(pattern: &str) -> Vec<Token> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            // Quoted text, up to the next quote ('' is a quote).
+            let end = chars[i + 1..].iter().position(|q| *q == '\'');
+            match end {
+                Some(0) => text.push('\''),
+                Some(n) => text.extend(&chars[i + 1..i + 1 + n]),
+                None => text.extend(&chars[i + 1..]),
+            }
+            i += end.map_or(chars.len(), |n| n + 2);
+            continue;
+        }
+        let run = chars[i..].iter().take_while(|x| **x == c).count();
+        let pad = run >= 2;
+        let token = match c {
+            'H' => Some(Token::Hours { pad, twelve: false }),
+            'h' => Some(Token::Hours { pad, twelve: true }),
+            'm' => Some(Token::Minutes { pad }),
+            's' => Some(Token::Seconds { pad }),
+            'a' => Some(Token::AmPm),
+            _ => None,
+        };
+        match token {
+            Some(token) => {
+                if !text.is_empty() {
+                    out.push(Token::Text(std::mem::take(&mut text)));
+                }
+                out.push(token);
+                i += run;
+            }
+            None => {
+                text.push(c);
+                i += 1;
+            }
+        }
+    }
+    if !text.is_empty() {
+        out.push(Token::Text(text));
+    }
+    out
+}
+
+/// Writes `tokens` with hours, minutes and seconds; `day_hour` is the hour
+/// of a time of day (0–23), which 12-hour tokens and AM/PM use.
+fn write_tokens(out: &mut String, tokens: &[Token], [h, m, s]: [u64; 3], day_hour: Option<u64>) {
+    let number = |out: &mut String, n: u64, pad: bool| {
+        if pad {
+            out.push_str(&format!("{n:02}"));
+        } else {
+            out.push_str(&n.to_string());
+        }
+    };
+    for token in tokens {
+        match token {
+            Token::Hours { pad, twelve } => {
+                let hours = match day_hour {
+                    Some(d) if *twelve => {
+                        if d % 12 == 0 {
+                            12
+                        } else {
+                            d % 12
+                        }
+                    }
+                    _ => h,
+                };
+                number(out, hours, *pad);
+            }
+            Token::Minutes { pad } => number(out, m, *pad),
+            Token::Seconds { pad } => number(out, s, *pad),
+            Token::AmPm => {
+                if let Some(d) = day_hour {
+                    out.push_str(if d < 12 { "AM" } else { "PM" });
+                }
+            }
+            Token::Text(text) => out.push_str(text),
+        }
+    }
+    // A duration has no AM/PM: drop the space left before it.
+    if day_hour.is_none() && tokens.last() == Some(&Token::AmPm) {
+        let trimmed = out.trim_end().len();
+        out.truncate(trimmed);
     }
 }
 
@@ -331,7 +457,7 @@ pub fn expand_timers(
         {
             Some(timer) => {
                 let reading = read(timer, &live.timer(timer.id), now_ms, wall_ms);
-                out.push_str(&TimerFormat::Auto.write(reading.seconds()));
+                out.push_str(&TimeFormat::Auto.duration(reading.seconds()));
                 if let Some(wait) = reading.next_change_in_ms() {
                     next = Some(next.map_or(wait, |n| n.min(wait)));
                 }
@@ -464,7 +590,7 @@ mod tests {
         let started = act(&t, &TimerLive::default(), TimerAction::Start, 1000);
         let at = |now| read(&t, &started, now, 0);
         assert_eq!(at(1000).seconds(), 300);
-        assert_eq!(TimerFormat::Auto.write(at(1000).seconds()), "5:00");
+        assert_eq!(TimeFormat::Auto.duration(at(1000).seconds()), "5:00");
         assert_eq!(at(1001).seconds(), 300, "5:00 until a full second has gone");
         assert_eq!(at(2000).seconds(), 299);
         assert_eq!(at(1300).next_change_in_ms(), Some(700));
@@ -481,7 +607,7 @@ mod tests {
         assert_eq!(read(&t, &s, 10_500, 0).seconds(), 0);
         let over = read(&t, &s, 12_000, 0);
         assert!(over.ended && over.running);
-        assert_eq!(TimerFormat::Auto.write(over.seconds()), "-0:02");
+        assert_eq!(TimeFormat::Auto.duration(over.seconds()), "-0:02");
     }
 
     #[test]
@@ -521,7 +647,7 @@ mod tests {
         );
         let wall = parse_time_of_day("09:55:30").unwrap();
         let r = read(&t, &TimerLive::default(), 0, wall);
-        assert_eq!(TimerFormat::Auto.write(r.seconds()), "4:30");
+        assert_eq!(TimeFormat::Auto.duration(r.seconds()), "4:30");
         assert!(r.running);
         let late = read(&t, &TimerLive::default(), 0, wall + 3_600_000);
         assert_eq!((late.seconds(), late.ended), (0, true));
@@ -532,21 +658,39 @@ mod tests {
 
     #[test]
     fn formats() {
-        assert_eq!(TimerFormat::Auto.write(3725), "1:02:05");
-        assert_eq!(TimerFormat::Hours.write(65), "0:01:05");
-        assert_eq!(TimerFormat::Minutes.write(3725), "62:05");
-        assert_eq!(TimerFormat::Auto.write(-75), "-1:15");
+        let f = |p: &str, secs: i64| TimeFormat::parse(p).duration(secs);
+        assert_eq!(f("auto", 3725), "1:02:05");
+        assert_eq!(f("auto", 299), "4:59");
+        assert_eq!(f("auto", -75), "-1:15");
+        assert_eq!(f("h:mm:ss", 65), "0:01:05", "the old Hours preset");
+        assert_eq!(f("m:ss", 3725), "62:05", "minutes only");
+        assert_eq!(f("mm:ss", 299), "04:59");
+        assert_eq!(f("mm:ss", 3899), "64:59");
+        assert_eq!(f("hh:mm:ss", 299), "00:04:59");
+        assert_eq!(f("s", 299), "299");
+        assert_eq!(f("m'm' ss's'", 299), "4m 59s");
+        assert_eq!(f("min", 299), "5 min", "rounded up");
+        assert_eq!(f("min", 240), "4 min");
+        assert_eq!(f("mm.ss", -12), "-00.12", "custom separator, overtime");
+        assert_eq!(f("h'h' mm'm'", 3725), "1h 02m");
+        assert_eq!(f("hh:mm:ss a", 65), "00:01:05", "no AM/PM in a duration");
         let wall = parse_time_of_day("14:05:32").unwrap();
-        assert_eq!(ClockFormat::H24.write(wall), "14:05");
-        assert_eq!(ClockFormat::H24Seconds.write(wall), "14:05:32");
-        assert_eq!(ClockFormat::H12.write(wall), "2:05 PM");
-        assert_eq!(ClockFormat::H12Seconds.write(0), "12:00:00 AM");
-        assert_eq!(ClockFormat::H24.next_change_in_ms(wall), 28_000);
-        for f in TimerFormat::ALL {
-            assert_eq!(TimerFormat::parse(f.as_str()), f);
-        }
-        for f in ClockFormat::ALL {
-            assert_eq!(ClockFormat::parse(f.as_str()), f);
+        let c = |p: &str, w: u64| TimeFormat::parse(p).clock(w);
+        assert_eq!(c("HH:mm", wall), "14:05");
+        assert_eq!(c("HH:mm:ss", wall), "14:05:32");
+        assert_eq!(c("HH.mm", wall), "14.05");
+        assert_eq!(c("h:mm a", wall), "2:05 PM");
+        assert_eq!(c("h:mm", wall), "2:05");
+        assert_eq!(c("h:mm:ss a", 0), "12:00:00 AM");
+        assert_eq!(c("auto", wall), "14:05", "a timer preset on a clock");
+        assert_eq!(c("'Time:' H:mm", wall), "Time: 14:05");
+        assert_eq!(TimeFormat::parse("HH:mm").clock_change_in_ms(wall), 28_000);
+        assert_eq!(
+            TimeFormat::parse("HH:mm:ss").clock_change_in_ms(wall),
+            1_000
+        );
+        for (value, _) in TIMER_PRESETS.iter().chain(CLOCK_PRESETS.iter()) {
+            assert!(!TimeFormat::parse(value).duration(61).is_empty(), "{value}");
         }
     }
 

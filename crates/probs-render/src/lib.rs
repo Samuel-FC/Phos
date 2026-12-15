@@ -28,10 +28,10 @@ use probs_core::clock;
 use probs_core::ids::{ItemId, SceneId, SourceId, ThemeId};
 use probs_core::live::{LiveState, Panic, ScreenLive, slide_index};
 use probs_core::model::{
-    BlendMode, Project, SceneItem, Screen, Source, SourceKind, TransitionKind,
+    BlendMode, Project, SceneItem, Screen, Source, SourceKind, TransitionKind, VideoEnd,
 };
 use probs_core::props::{PropValue, PropertyBag, keys};
-use probs_core::timers::{self, ClockFormat, TimerFormat};
+use probs_core::timers::{self, TimeFormat};
 
 pub use compositor::{Blend, CANVAS_FORMAT, Compositor, Content, Layer, TexId, linear};
 use text::{TextRenderer, TextStyle};
@@ -141,6 +141,8 @@ pub struct Renderer {
     /// The current frame of each playing video source, per theme file
     /// (FB-20; [`ThemeId::DEFAULT`] for its own file and live inputs).
     videos: HashMap<(SourceId, ThemeId), TexId>,
+    /// The length of each playing video file (FB-29).
+    video_lengths: HashMap<(SourceId, ThemeId), u64>,
     /// The theme of the scene being drawn (FB-20).
     theme: ThemeId,
     /// The images of each slideshow folder, in show order.
@@ -182,6 +184,7 @@ impl Renderer {
             scratch: HashMap::new(),
             frame: 0,
             videos: HashMap::new(),
+            video_lengths: HashMap::new(),
             theme: ThemeId::DEFAULT,
             slide_folders: HashMap::new(),
             live: LiveState::default(),
@@ -210,8 +213,14 @@ impl Renderer {
         self.videos.insert(key, id);
     }
 
+    /// The length of a video source's file for `theme` (FB-29).
+    pub fn set_video_length(&mut self, source: SourceId, theme: ThemeId, duration_ms: u64) {
+        self.video_lengths.insert((source, theme), duration_ms);
+    }
+
     /// The video is no longer played: its frame goes.
     pub fn remove_video(&mut self, source: SourceId, theme: ThemeId) {
+        self.video_lengths.remove(&(source, theme));
         if let Some(id) = self.videos.remove(&(source, theme)) {
             self.compositor.remove(id);
         }
@@ -650,6 +659,67 @@ impl Renderer {
         }
     }
 
+    /// A video's end (FB-29): fading to clear lowers its opacity, fading to
+    /// black darkens it, over the fade before its cut-off point.
+    fn video_end(&mut self, source: &Source, theme: ThemeId, layer: &mut Layer) {
+        let SourceKind::Video {
+            looping, playback, ..
+        } = &source.kind
+        else {
+            return;
+        };
+        let Some(duration) = self.video_lengths.get(&(source.id, theme)).copied() else {
+            return;
+        };
+        let state = self.live.media(source.id);
+        let media_ms = state.media_ms(self.now_ms);
+        let level = playback.end_level(duration, media_ms, *looping);
+        if level < 1.0 {
+            match playback.end {
+                VideoEnd::FadeBlack => {
+                    for c in &mut layer.tint[..3] {
+                        *c *= level;
+                    }
+                }
+                _ => layer.opacity *= level,
+            }
+        }
+        // Draw the fade smoothly: video frames stop at the cut-off point.
+        if state.playing && level > 0.0 && playback.end != VideoEnd::Hold && !*looping {
+            let left = playback.left(duration, media_ms, false);
+            if left <= playback.end_fade_ms {
+                self.wake_at(self.now_ms + 16);
+            } else {
+                self.wake_at(self.now_ms + (left - playback.end_fade_ms));
+            }
+        }
+    }
+
+    /// A video countdown's seconds left (FB-29), rounded up: None (blank)
+    /// while the video is not on air or its length is not known yet.
+    fn countdown_text(&mut self, project: &Project, video: SourceId) -> Option<i64> {
+        let source = project.sources.get(&video)?;
+        let SourceKind::Video {
+            looping, playback, ..
+        } = &source.kind
+        else {
+            return None;
+        };
+        // On air: it has a live position (taken off air, it has none).
+        let state = self.live.media.get(&video)?;
+        let theme = source.theme_key(self.live.theme);
+        let duration = *self.video_lengths.get(&(video, theme))?;
+        let left = playback.left(duration, state.media_ms(self.now_ms), *looping);
+        if state.playing {
+            let next = match left % 1000 {
+                0 => 1000,
+                n => n,
+            };
+            self.wake_at(self.now_ms + next);
+        }
+        i64::try_from(left.div_ceil(1000)).ok()
+    }
+
     /// An image fitted inside an item's rectangle, centred.
     fn fitted_image(&self, path: &Path, item: &SceneItem, opacity: f32) -> Option<Layer> {
         let id = *self.images.get(path)?;
@@ -722,10 +792,24 @@ impl Renderer {
                     (1.0 - crop.right / w).clamp(0.0, 1.0),
                     (1.0 - crop.bottom / h).clamp(0.0, 1.0),
                 ];
-                Some(Layer {
+                let mut layer = Layer {
                     uv,
                     ..base(Content::Texture(id))
-                })
+                };
+                self.video_end(source, theme, &mut layer);
+                Some(layer)
+            }
+            SourceKind::VideoCountdown { video } => {
+                let text = self.countdown_text(project, *video)?;
+                let format = TimeFormat::parse(text_prop(&props, keys::FORMAT));
+                let id = self.text_texture(
+                    (item.id, 0),
+                    format.duration(text),
+                    TextStyle::from_props(&props),
+                    t.width,
+                    t.height,
+                )?;
+                Some(base(Content::Texture(id)))
             }
             SourceKind::Text => {
                 let text = match props.get(keys::TEXT) {
@@ -748,21 +832,21 @@ impl Renderer {
                 if let Some(wait) = reading.next_change_in_ms() {
                     self.wake_at(self.now_ms + wait);
                 }
-                let format = TimerFormat::parse(text_prop(&props, keys::FORMAT));
+                let format = TimeFormat::parse(text_prop(&props, keys::FORMAT));
                 let mut style = TextStyle::from_props(&props);
                 if reading.ended
                     && let Some(PropValue::Color(c)) = props.get(keys::OVERRUN_COLOR)
                 {
                     style.color = [c.r, c.g, c.b, c.a];
                 }
-                let text = format.write(reading.seconds());
+                let text = format.duration(reading.seconds());
                 let id = self.text_texture((item.id, 0), text, style, t.width, t.height)?;
                 Some(base(Content::Texture(id)))
             }
             SourceKind::Clock => {
-                let format = ClockFormat::parse(text_prop(&props, keys::FORMAT));
-                self.wake_at(self.now_ms + format.next_change_in_ms(self.wall_ms));
-                let text = format.write(self.wall_ms);
+                let format = TimeFormat::parse(text_prop(&props, keys::FORMAT));
+                self.wake_at(self.now_ms + format.clock_change_in_ms(self.wall_ms));
+                let text = format.clock(self.wall_ms);
                 let id = self.text_texture(
                     (item.id, 0),
                     text,

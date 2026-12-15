@@ -321,6 +321,10 @@ pub enum Command {
     /// Plays a video from the beginning.
     #[serde(rename = "media.restart")]
     MediaRestart { source: Ref },
+    /// Moves a video or audio element to `position_ms` from its cut-in
+    /// point, playing or paused as it was (FB-29: scrubbing the timeline).
+    #[serde(rename = "media.seek")]
+    MediaSeek { source: Ref, position_ms: u64 },
 
     // ── Timers (M3-01) ─────────────────────────────────────────────────
     /// Adds a timer. Show it by placing a Timer element, or by writing its
@@ -739,6 +743,7 @@ impl Command {
             | Self::MediaPlay { .. }
             | Self::MediaPause { .. }
             | Self::MediaRestart { .. }
+            | Self::MediaSeek { .. }
             | Self::TimerStart { .. }
             | Self::TimerStop { .. }
             | Self::TimerReset { .. }

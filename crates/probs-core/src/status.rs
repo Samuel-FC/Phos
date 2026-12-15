@@ -14,7 +14,7 @@ use crate::ids::{EntryId, MessageId, SceneId, ScreenId, SectionId, SongId, Theme
 use crate::live::Panic;
 use crate::model::{Mode, SceneSection, Theme, TimerKind};
 use crate::props::Rgba;
-use crate::timers::{self, TimerFormat};
+use crate::timers::{self, TimeFormat};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Status {
@@ -199,7 +199,7 @@ pub fn status(snapshot: &Snapshot, now_ms: u64, wall_ms: u64) -> Status {
             TimerStatus {
                 id: timer.id,
                 name: timer.name.clone(),
-                text: TimerFormat::Auto.write(reading.seconds()),
+                text: TimeFormat::Auto.duration(reading.seconds()),
                 running: reading.running,
                 ended: reading.ended,
                 kind: match timer.kind {

@@ -348,6 +348,21 @@ video-restart = Restart
 video-loop = Loop
 video-hint = A video starts from the beginning when its scene goes on air.
 video-failed = Cannot play: { $reason }
+video-timeline-hint = Drag to move through the video. Drag the blue handles to set where it starts and stops.
+video-set-in = Set In
+video-set-in-hint = Start here: the video plays from this point.
+video-set-out = Set Out
+video-set-out-hint = Stop here: the video ends (or loops) at this point.
+video-trim-clear-hint = Play the whole file again.
+video-end = At the end
+video-end-hold = Hold last frame
+video-end-fade-clear = Fade to clear
+video-end-fade-black = Fade to black
+video-end-fade-hint = How long it fades, ending at the stop point. The sound fades with it.
+kind-video-countdown = Video countdown
+countdown-name = { $video } countdown
+countdown-no-videos = Add a video element first.
+countdown-video-missing = (video deleted)
 
 ## Audio (M2-13)
 audio = Audio
@@ -455,13 +470,22 @@ align-right = Right
 align-top = Top
 align-middle = Middle
 align-bottom = Bottom
-timer-format-auto = 4:59 (1:04:59 from an hour)
+timer-format-auto = 4:59 (auto)
+timer-format-mm-ss = 04:59
+timer-format-minutes = 64:59 (minutes)
 timer-format-hours = 0:04:59
-timer-format-minutes = 64:59 (minutes only)
+timer-format-hh = 00:04:59
+timer-format-seconds = 299 (seconds)
+timer-format-m-s = 4m 59s
+timer-format-min = 5 min (rounded)
 clock-format-24 = 14:05
 clock-format-24-seconds = 14:05:32
+clock-format-24-dot = 14.05
 clock-format-12 = 2:05 PM
 clock-format-12-seconds = 2:05:32 PM
+clock-format-12-plain = 2:05
+format-custom = Custom…
+format-custom-hint = H or HH: hours (0–23), h or hh: hours (1–12 on a clock), m or mm: minutes, s or ss: seconds, a: AM/PM. Two letters give two digits. Text in 'single quotes' is written as is. Without hours, the minutes count on past 60.
 
 ## Lyrics (M4)
 songs-unavailable = The song library could not be opened. See the log (Help → Reveal Logs in Finder).

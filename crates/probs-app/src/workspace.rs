@@ -56,6 +56,7 @@ pub(crate) use bible::open_bibles;
 mod text_style;
 mod themes;
 mod timers;
+mod video;
 
 const MIN_COLUMN: f32 = 240.0;
 /// The width of an element tile in the Elements tab, inside its margin.
@@ -1564,6 +1565,11 @@ impl Workspace {
                     self.create_item(screen, scene, Some(timer.name.clone()), kind);
                 }
             }
+            if let Some(video) = video_countdown_menu(ui, &snap.project) {
+                let name = tf("countdown-name", &[("video", &video.1)]);
+                let kind = SourceKind::VideoCountdown { video: video.0 };
+                self.create_item(screen, scene, Some(name), kind);
+            }
         });
         ui.separator();
         if let Some((name, kind)) = self.input_menus(ui) {
@@ -2032,6 +2038,7 @@ impl Workspace {
                 self.video_controls(ui, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
                 self.component_info(ui, project, source);
+                self.countdown_video(ui, project, source);
                 if text_style::is_text(&source.kind) {
                     let commands = text_style::editor(
                         ui,
@@ -2249,6 +2256,7 @@ impl Workspace {
         self.video_controls(ui, live, source);
         self.slideshow(ui, live, source);
         self.component_info(ui, project, source);
+        self.countdown_video(ui, project, source);
         self.source_defaults(ui, source);
     }
 
@@ -2280,73 +2288,6 @@ impl Workspace {
                     }
                 });
         });
-        ui.add_space(6.0);
-    }
-
-    /// A video's position and length, Loop, and Play/Pause and Restart.
-    fn video_controls(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
-        let (path, looping, audio) = match &source.kind {
-            SourceKind::Video { path, looping } => (path, looping, false),
-            SourceKind::Audio { path, looping } => (path, looping, true),
-            _ => return,
-        };
-        let id = Ref::from(source.id);
-        let state = live.media(source.id);
-        let status = self.video_status.get(&source.id);
-        if let Some(PlayStatus::Failed(why)) = status {
-            ui.label(
-                RichText::new(tf("video-failed", &[("reason", why)]))
-                    .small()
-                    .color(palette::WARN),
-            );
-        }
-        let now = probs_core::clock::now_ms();
-        if let Some(PlayStatus::Ready { duration_ms }) = status {
-            let at = probs_media::video::file_time(
-                probs_media::Playhead {
-                    media_ms: state.media_ms(now),
-                    looping: *looping,
-                    playing: state.playing,
-                },
-                *duration_ms,
-            );
-            ui.label(format!("{} / {}", clock_time(at), clock_time(*duration_ms)));
-            if state.playing {
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
-            }
-        }
-        ui.horizontal(|ui| {
-            let (label, command) = if state.playing {
-                (t("video-pause"), Command::MediaPause { source: id.clone() })
-            } else {
-                (t("video-play"), Command::MediaPlay { source: id.clone() })
-            };
-            if ui.button(label).clicked() {
-                self.run(command);
-            }
-            if ui.button(t("video-restart")).clicked() {
-                self.run(Command::MediaRestart { source: id.clone() });
-            }
-            let mut looped = *looping;
-            if ui.checkbox(&mut looped, t("video-loop")).changed() {
-                self.run(Command::SourceUpdate {
-                    source: id.clone(),
-                    name: None,
-                    kind: Some(if audio {
-                        SourceKind::Audio {
-                            path: path.clone(),
-                            looping: looped,
-                        }
-                    } else {
-                        SourceKind::Video {
-                            path: path.clone(),
-                            looping: looped,
-                        }
-                    }),
-                });
-            }
-        });
-
         ui.add_space(6.0);
     }
 
@@ -2791,6 +2732,13 @@ impl Workspace {
                                 );
                                 ui.close();
                             }
+                        }
+                        if let Some(video) = video_countdown_menu(ui, &snap.project) {
+                            let name = tf("countdown-name", &[("video", &video.1)]);
+                            self.create_source(
+                                &name,
+                                SourceKind::VideoCountdown { video: video.0 },
+                            );
                         }
                     });
                     ui.separator();
@@ -3569,7 +3517,11 @@ impl FileKind {
     fn source(self, path: PathBuf, looping: bool) -> SourceKind {
         match self {
             Self::Image => SourceKind::Image { path },
-            Self::Video => SourceKind::Video { path, looping },
+            Self::Video => SourceKind::Video {
+                path,
+                looping,
+                playback: probs_core::model::Playback::default(),
+            },
             Self::Audio => SourceKind::Audio { path, looping },
         }
     }
@@ -3682,6 +3634,30 @@ fn clock_time(ms: u64) -> String {
 }
 
 /// A slideshow that changes slides every 5 s with a 1 s dissolve.
+/// Timer ▸ Video countdown ▸ (FB-29): the project's videos; the one
+/// clicked, with its name.
+fn video_countdown_menu(ui: &mut egui::Ui, project: &Project) -> Option<(SourceId, String)> {
+    let mut picked = None;
+    ui.separator();
+    ui.menu_button(t("kind-video-countdown"), |ui| {
+        let videos = video::videos(project);
+        if videos.is_empty() {
+            ui.label(
+                RichText::new(t("countdown-no-videos"))
+                    .small()
+                    .color(palette::TEXT_DIM),
+            );
+        }
+        for v in videos {
+            if ui.button(&v.name).clicked() {
+                picked = Some((v.id, v.name.clone()));
+                ui.close();
+            }
+        }
+    });
+    picked
+}
+
 fn new_slideshow(folder: Option<PathBuf>, files: Vec<PathBuf>) -> SourceKind {
     SourceKind::Slideshow {
         folder,
