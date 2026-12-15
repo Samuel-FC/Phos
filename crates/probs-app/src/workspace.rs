@@ -2642,10 +2642,20 @@ impl Workspace {
                     SourceKind::Video { looping: true, .. }
                         | SourceKind::Audio { looping: true, .. }
                 );
+                let mut new_kind = kind.source(new, looping);
+                // FB-29: a new file keeps how it ends, not the old trim.
+                if let (
+                    SourceKind::Video { playback: old, .. },
+                    SourceKind::Video { playback, .. },
+                ) = (&source.kind, &mut new_kind)
+                {
+                    playback.end = old.end;
+                    playback.end_fade_ms = old.end_fade_ms;
+                }
                 self.run(Command::SourceUpdate {
                     source: Ref::from(source.id),
                     name: None,
-                    kind: Some(kind.source(new, looping)),
+                    kind: Some(new_kind),
                 });
             }
         });
