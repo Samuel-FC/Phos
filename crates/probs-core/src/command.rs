@@ -15,8 +15,8 @@ use crate::bible::{BibleText, Split};
 use crate::ids::{EntryId, ItemId, OutputId};
 use crate::live::Panic;
 use crate::model::{
-    BlendMode, FrameRate, Mode, ModeOverride, PlaylistKind, SceneAction, SourceKind, TimerKind,
-    Transform, TransitionSpec,
+    BlendMode, FrameRate, HideAfter, Mode, ModeOverride, PlaylistKind, SceneAction, SourceKind,
+    TimerKind, Transform, TransitionSpec,
 };
 use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
@@ -548,6 +548,14 @@ pub enum Command {
     /// Back to the source's default.
     #[serde(rename = "item.reset_override")]
     ItemResetOverride { item: ItemId, key: String },
+    /// The layer fades out a while after its scene went on air (FB-36);
+    /// `null`: it stays.
+    #[serde(rename = "item.set_hide_after")]
+    ItemSetHideAfter {
+        item: ItemId,
+        #[serde(default)]
+        hide_after: Option<HideAfter>,
+    },
     /// Copies the layers of a scene from one screen to another, scaling the
     /// transforms to the target canvas. They are added on top.
     #[serde(rename = "items.copy_to_screen")]

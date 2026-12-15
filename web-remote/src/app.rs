@@ -22,9 +22,12 @@ pub fn App() -> impl IntoView {
             <div class="columns">
                 <div class="column">
                     <Scenes/>
-                    <button class="transition" on:click=|_| link::send(json!({"type": "transition.all"}))>
-                        "TRANSITION ALL"
-                    </button>
+                    // FB-37: in Direct mode a tap already goes live.
+                    <Show when=move || link.status.with(|s| s.studio())>
+                        <button class="transition" on:click=|_| link::send(json!({"type": "transition.all"}))>
+                            "TRANSITION ALL"
+                        </button>
+                    </Show>
                     <Themes/>
                     <Timers/>
                     <Messages/>

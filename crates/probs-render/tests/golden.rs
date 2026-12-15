@@ -365,6 +365,54 @@ fn videos_fade_to_black_or_clear_at_their_end() {
     );
 }
 
+/// FB-36: a layer set to hide after 1 s fades out over 1 s on air, and
+/// shows again when its scene goes on air again.
+#[test]
+fn layers_hide_a_while_after_going_on_air() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    for json in [
+        r##"{"type":"source.create","name":"Banner","kind":{"type":"color"},"props":{"color":{"color":"#00ff00"}}}"##,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"Banner"}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    let banner = project.screens[0]
+        .instances
+        .values()
+        .flat_map(|i| &i.items)
+        .find(|i| project.sources[&i.source].name == "Banner")
+        .unwrap()
+        .id;
+    run(
+        &mut project,
+        &mut live,
+        &format!(
+            r#"{{"type":"item.set_hide_after","item":"{banner}","hide_after":{{"after_ms":1000,"fade_ms":1000}}}}"#
+        ),
+    );
+    let shown = program_pixel(&mut r, &project, &live, |s| s + 600);
+    let half = program_pixel(&mut r, &project, &live, |s| s + 1500);
+    let gone = program_pixel(&mut r, &project, &live, |s| s + 2600);
+    assert!(near(shown, [0, 255, 0, 255], 2), "shown {shown:?}");
+    assert!(near(half, [188, 188, 0, 255], 3), "half {half:?}");
+    assert!(near(gone, [255, 0, 0, 255], 1), "gone {gone:?}");
+    // On air again: it counts from then.
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"scene.take","scene":"Blue"}"#,
+    );
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"scene.take","scene":"Red"}"#,
+    );
+    let again = program_pixel(&mut r, &project, &live, |s| s + 600);
+    assert!(near(again, [0, 255, 0, 255], 2), "shown again {again:?}");
+}
+
 #[test]
 fn panic_shows_black_or_the_logo() {
     let mut r = renderer_or_skip!();

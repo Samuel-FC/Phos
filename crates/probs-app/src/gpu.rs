@@ -966,11 +966,30 @@ mod tests {
                 ..logo_at
             },
         );
+        // FB-36: the Inspector's Hide after row, on.
+        let hide = |h: &probs_core::EngineHandle, hide_after| {
+            h.execute(
+                probs_core::Command::ItemSetHideAfter {
+                    item: logo_item,
+                    hide_after,
+                },
+                probs_core::Origin::Ui,
+            )
+            .expect("sets hide after");
+        };
+        hide(
+            &h,
+            Some(probs_core::model::HideAfter {
+                after_ms: 30_000,
+                fade_ms: 1000,
+            }),
+        );
         show(
             &mut workspace,
             &mut new_updates(),
             "canvas-editor-off-canvas",
         );
+        hide(&h, None);
         move_logo(&h, logo_at);
 
         // FB-27: files from Finder over the canvas light it up.

@@ -40,6 +40,16 @@ pub struct Screen {
     pub name: String,
     pub program: Option<String>,
     pub preview: Option<String>,
+    /// "studio" or "direct" (the screen's own, else the project's).
+    pub mode: String,
+}
+
+impl Screen {
+    /// Studio mode: it has a preview to take. A Mac too old to say counts
+    /// as Studio.
+    pub fn studio(&self) -> bool {
+        self.mode != "direct"
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -145,11 +155,17 @@ impl Status {
         let on = |slot: &Option<String>| slot.as_deref() == Some(scene);
         if self.screens.iter().any(|s| on(&s.program)) {
             SceneState::Live
-        } else if self.screens.iter().any(|s| on(&s.preview)) {
+        } else if self.screens.iter().any(|s| s.studio() && on(&s.preview)) {
             SceneState::Cued
         } else {
             SceneState::Idle
         }
+    }
+
+    /// Some screen is in Studio mode, so Transition All does something
+    /// (FB-37).
+    pub fn studio(&self) -> bool {
+        self.screens.iter().any(Screen::studio)
     }
 
     /// Scenes in list order, in runs that share a section: `(section name, scenes)`.
@@ -213,6 +229,12 @@ mod tests {
         assert_eq!(groups[0].0, None);
         assert_eq!(groups[1].0.as_deref(), Some("Worship"));
         assert_eq!(groups[1].1.len(), 2);
+        assert!(status.studio());
+        // FB-37: in Direct mode no PREVIEW and no Transition All.
+        let mut direct = status.clone();
+        direct.screens[0].mode = "direct".into();
+        assert_eq!(direct.scene_state("b"), SceneState::Idle);
+        assert!(!direct.studio());
         assert_eq!(
             position(status.lyrics.position, status.lyrics.slides.len()),
             "1 / 1"

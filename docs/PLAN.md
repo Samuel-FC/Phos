@@ -201,6 +201,8 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-33 | Scene selection follows on linked screens | UI/UX | L (rc.16) | Clicking a scene selects it on every linked screen, so all Layers panes show it. |
 | FB-34 | No Transition All in Direct mode | UI/UX | L (rc.16) | The toolbar's Transition All shows only while a screen is in Studio mode. |
 | FB-35 | Built-in elements in the library | Core Model | L (rc.16) | Every project has its built-in elements from the start; the library lists them (Text, Timer). |
+| FB-36 | Hide after x seconds | Render Engine | M (rc.17) | A layer fades out a set time after its scene went on air (a livestream banner for 30 s). |
+| FB-37 | Web remote in Direct mode | UI/UX | M (rc.17) | The remote hides Transition All and the PREVIEW tag in Direct mode. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

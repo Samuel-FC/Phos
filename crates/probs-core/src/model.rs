@@ -619,6 +619,44 @@ pub struct SceneItem {
     /// Sparse overrides of the source's properties.
     #[serde(default)]
     pub overrides: PropertyBag,
+    /// Fades out this long after its scene went on air (FB-36): a banner
+    /// for 30 seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_after: Option<HideAfter>,
+}
+
+/// A layer that hides itself a while after its scene went on air (FB-36).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HideAfter {
+    /// How long it shows, from the moment its scene went on air.
+    pub after_ms: u64,
+    /// How long it then fades out.
+    #[serde(default = "default_hide_fade")]
+    pub fade_ms: u64,
+}
+
+fn default_hide_fade() -> u64 {
+    1000
+}
+
+impl HideAfter {
+    /// How much of the layer shows `on_air_ms` after its scene went on air:
+    /// 1 until the time, down to 0 over the fade.
+    pub fn level(&self, on_air_ms: u64) -> f32 {
+        if on_air_ms < self.after_ms {
+            1.0
+        } else if self.fade_ms == 0 {
+            0.0
+        } else {
+            let into = (on_air_ms - self.after_ms) as f32 / self.fade_ms as f32;
+            (1.0 - into).max(0.0)
+        }
+    }
+
+    /// When (after going on air) it is gone.
+    pub fn gone_ms(&self) -> u64 {
+        self.after_ms + self.fade_ms
+    }
 }
 
 impl SceneItem {
@@ -633,6 +671,7 @@ impl SceneItem {
             locked: false,
             blend: BlendMode::Normal,
             overrides: PropertyBag::new(),
+            hide_after: None,
         }
     }
 }

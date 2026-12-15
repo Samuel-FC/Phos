@@ -275,6 +275,10 @@ pub struct ScreenLive {
     /// `program` until a scene is taken or the screen is restored.
     #[serde(default)]
     pub panic: Option<Panic>,
+    /// [`clock::now_ms`] when `program` went on air (FB-36: layers that
+    /// hide after a while count from here).
+    #[serde(default)]
+    pub since_ms: u64,
 }
 
 /// A transition from one scene to the current program.
@@ -289,6 +293,9 @@ pub struct Transition {
     /// `None`: the theme on air.
     #[serde(default)]
     pub from_theme: Option<ThemeId>,
+    /// When `from` went on air (FB-36).
+    #[serde(default)]
+    pub from_since_ms: u64,
 }
 
 impl Transition {
@@ -321,13 +328,16 @@ impl ScreenLive {
         } else {
             self.program
         };
+        let now = clock::now_ms();
         self.transition = Some(Transition {
             from,
             spec,
-            started_ms: clock::now_ms(),
+            started_ms: now,
             from_theme: None,
+            from_since_ms: self.since_ms,
         });
         self.program = scene;
+        self.since_ms = now;
         self.panic = None;
         true
     }
