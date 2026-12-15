@@ -705,8 +705,11 @@ impl Renderer {
         else {
             return None;
         };
-        // On air: it has a live position (taken off air, it has none).
-        let state = self.live.media.get(&video)?;
+        // On air on a screen: not merely played or scrubbed in the Inspector.
+        if !probs_core::live::media_on_air(project, &self.live).contains(&video) {
+            return None;
+        }
+        let state = self.live.media(video);
         let theme = source.theme_key(self.live.theme);
         let duration = *self.video_lengths.get(&(video, theme))?;
         let left = playback.left(duration, state.media_ms(self.now_ms), *looping);
