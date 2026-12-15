@@ -35,6 +35,9 @@ pub struct TextStyle {
     pub outline: Option<Outline>,
     pub shadow: Option<Shadow>,
     pub text_box: Option<TextBox>,
+    /// Space between the layer's edges and the text (FB-38): left, top,
+    /// right, bottom, in canvas pixels.
+    pub padding: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,6 +77,7 @@ impl Default for TextStyle {
             outline: None,
             shadow: None,
             text_box: None,
+            padding: [0.0; 4],
         }
     }
 }
@@ -99,6 +103,7 @@ impl Hash for TextStyle {
         if let Some(b) = self.text_box {
             (b.color, b.padding.to_bits(), b.radius.to_bits()).hash(state);
         }
+        self.padding.map(f32::to_bits).hash(state);
     }
 }
 
@@ -127,6 +132,7 @@ pub fn default_prop(key: &str) -> Option<PropValue> {
         keys::BOX_COLOR => color(0, 0, 0, 160),
         keys::BOX_PADDING => PropValue::Number(24.0),
         keys::BOX_RADIUS => PropValue::Number(12.0),
+        keys::PADDING => PropValue::Number(0.0),
         _ => return None,
     })
 }
@@ -188,6 +194,20 @@ impl TextStyle {
                 padding: number(keys::BOX_PADDING, 1000.0),
                 radius: number(keys::BOX_RADIUS, 1000.0),
             }),
+            padding: {
+                // A side's own padding, else the padding for all sides.
+                let all = number(keys::PADDING, 10_000.0);
+                let side = |key: &str| match props.get(key) {
+                    Some(PropValue::Number(n)) if n.is_finite() => (*n as f32).clamp(0.0, 10_000.0),
+                    _ => all,
+                };
+                [
+                    side(keys::PADDING_LEFT),
+                    side(keys::PADDING_TOP),
+                    side(keys::PADDING_RIGHT),
+                    side(keys::PADDING_BOTTOM),
+                ]
+            },
         }
     }
 }
@@ -336,11 +356,13 @@ impl TextRenderer {
         if text.trim().is_empty() {
             return vec![0u8; (w as usize) * (h as usize) * 4];
         }
-        // The box and the outline stay inside the layer.
+        // The box and the outline stay inside the layer, and the padding
+        // (FB-38) keeps the text off its edges.
         let inset =
             style.text_box.map_or(0.0, |b| b.padding) + style.outline.map_or(0.0, |o| o.width);
-        let area_w = (w as f32 - 2.0 * inset).max(1.0);
-        let area_h = (h as f32 - 2.0 * inset).max(1.0);
+        let [left, top, right, bottom] = style.padding;
+        let area_w = (w as f32 - 2.0 * inset - left - right).max(1.0);
+        let area_h = (h as f32 - 2.0 * inset - top - bottom).max(1.0);
 
         let size = style.size.max(1.0);
         let mut buffer = self.layout(text, style, size, area_w);
@@ -359,8 +381,9 @@ impl TextRenderer {
         let Some(block) = Block::of(&buffer) else {
             return vec![0u8; (w as usize) * (h as usize) * 4];
         };
-        let x0 = inset;
+        let x0 = inset + left;
         let y0 = inset
+            + top
             + match style.valign {
                 VAlign::Top => 0.0,
                 VAlign::Middle => ((area_h - block.height) / 2.0).max(0.0),
@@ -812,5 +835,14 @@ mod tests {
         assert_eq!(style.text_box.map(|b| b.padding), Some(24.0));
         assert_eq!(style.valign, VAlign::Bottom);
         assert!(style.auto_fit && style.shadow.is_none());
+        assert_eq!(style.padding, [0.0; 4]);
+        // FB-38: padding for all sides, unless a side has its own.
+        let padded = PropertyBag::new()
+            .with(keys::PADDING, PropValue::Number(20.0))
+            .with(keys::PADDING_TOP, PropValue::Number(5.0));
+        assert_eq!(
+            TextStyle::from_props(&padded).padding,
+            [20.0, 5.0, 20.0, 20.0]
+        );
     }
 }

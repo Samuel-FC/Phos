@@ -857,10 +857,15 @@ impl Renderer {
                 Some(base(Content::Texture(id)))
             }
             SourceKind::Text => {
-                let text = match props.get(keys::TEXT) {
-                    Some(PropValue::Text(text)) if !text.trim().is_empty() => text.clone(),
+                // FB-38: text from outside (a URL or a push) wins.
+                let text = match (self.live.feeds.get(&item.source), props.get(keys::TEXT)) {
+                    (Some(fed), _) => fed.clone(),
+                    (None, Some(PropValue::Text(text))) => text.clone(),
                     _ => return None,
                 };
+                if text.trim().is_empty() {
+                    return None;
+                }
                 let id = self.text_texture(
                     (item.id, 0),
                     text,

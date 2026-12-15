@@ -10,6 +10,7 @@ mod api_host;
 mod api_ui;
 mod canvas_editor;
 mod decklink;
+mod feeds;
 mod fonts;
 mod gpu;
 mod i18n;

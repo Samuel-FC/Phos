@@ -49,6 +49,10 @@ pub struct LiveState {
     /// The theme on air (FB-20); the default one at launch.
     #[serde(default)]
     pub theme: ThemeId,
+    /// Text from outside per text element (FB-38): fetched from its URL or
+    /// pushed with `text.feed`. Shown instead of the element's own text.
+    #[serde(default)]
+    pub feeds: BTreeMap<SourceId, String>,
 }
 
 /// A video's position, anchored in time like a slideshow's: at `since_ms`

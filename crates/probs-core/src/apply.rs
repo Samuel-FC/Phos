@@ -855,6 +855,22 @@ pub fn apply(
             live.message.change(None, clock::now_ms());
             Reply::default()
         }
+        Command::TextFeed { source, text } => {
+            let id = resolve_source(project, source)?;
+            if !matches!(
+                project.sources.get(&id).map(|s| &s.kind),
+                Some(SourceKind::Text)
+            ) {
+                return Err(CommandError::invalid(
+                    "only a text element takes text from outside",
+                ));
+            }
+            match text {
+                Some(text) => live.feeds.insert(id, text.clone()),
+                None => live.feeds.remove(&id),
+            };
+            Reply::default()
+        }
         Command::ScreenSetAudio {
             screen,
             gain_db,
@@ -2662,6 +2678,39 @@ mod tests {
             serde_json::from_str(r#"{"type":"video","path":"/a.mp4","looping":true}"#)
                 .expect("json");
         assert!(matches!(old, SourceKind::Video { playback, .. } if playback.is_default()));
+    }
+
+    /// FB-38: text from outside shows instead of the element's own, only
+    /// for text elements, and goes away again without text.
+    #[test]
+    fn text_elements_take_text_from_outside() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"source.create","name":"Nursery","kind":{"type":"text"}}"#);
+        f.ok(r#"{"type":"source.create","name":"Clock","kind":{"type":"clock"}}"#);
+        let nursery = f
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Nursery")
+            .expect("element")
+            .id;
+        f.ok(r#"{"type":"text.feed","source":"Nursery","text":"12"}"#);
+        assert_eq!(f.live.feeds.get(&nursery).map(String::as_str), Some("12"));
+        assert!(
+            f.run(
+                serde_json::from_str(r#"{"type":"text.feed","source":"Clock","text":"1"}"#)
+                    .expect("json")
+            )
+            .is_err()
+        );
+        f.ok(r#"{"type":"text.feed","source":"Nursery"}"#);
+        assert!(f.live.feeds.is_empty());
+        assert_eq!(
+            serde_json::from_str::<Command>(r#"{"type":"text.feed","source":"x","text":""}"#)
+                .expect("json")
+                .effect(),
+            crate::command::Effect::Live
+        );
     }
 
     /// FB-29: a video countdown for "any video on air" counts down every

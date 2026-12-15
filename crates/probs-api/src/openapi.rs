@@ -339,6 +339,15 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
         "Messages",
         "Hides the stage message on air (message.hide).",
     ),
+    Endpoint {
+        method: "put",
+        body: Some(("PlainText", "12")),
+        ..post(
+            "/api/v1/text/{element}",
+            "Messages",
+            "A text element shows the body (plain text) instead of its own text, until the next one (text.feed). Send text.feed without text to show its own text again.",
+        )
+    },
     post(
         "/api/v1/undo",
         "Commands",
@@ -506,11 +515,18 @@ fn operation(endpoint: &Endpoint) -> Value {
         }
     });
     if let Some((schema, example)) = endpoint.body {
-        let example: Value = serde_json::from_str(example).unwrap_or(Value::Null);
-        op["requestBody"] = json!({
-            "required": true,
-            "content": {"application/json": {"schema": reference(schema), "example": example}}
-        });
+        op["requestBody"] = if schema == "PlainText" {
+            json!({
+                "required": true,
+                "content": {"text/plain": {"schema": {"type": "string"}, "example": example}}
+            })
+        } else {
+            let example: Value = serde_json::from_str(example).unwrap_or(Value::Null);
+            json!({
+                "required": true,
+                "content": {"application/json": {"schema": reference(schema), "example": example}}
+            })
+        };
     }
     op
 }

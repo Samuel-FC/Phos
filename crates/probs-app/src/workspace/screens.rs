@@ -409,7 +409,7 @@ impl Workspace {
             ui.spacing_mut().item_spacing.x = 20.0;
             field(ui, t("name"), |ui| {
                 let key = egui::Id::unique(("screen-name", screen.id));
-                if let Some(name) = text_field(ui, key, &screen.name)
+                if let Some(name) = text_field(ui, key, &screen.name, false)
                     && let Command::ScreenUpdate { name: n, .. } = &mut update
                 {
                     *n = Some(name);

@@ -388,6 +388,15 @@ pub enum Command {
     MessageShowText { text: String },
     #[serde(rename = "message.hide")]
     MessageHide,
+    /// A text element shows this text from outside (FB-38) instead of its
+    /// own, until the next one; not saved. Its URL fetches send this too.
+    /// Without `text` it shows its own text again.
+    #[serde(rename = "text.feed")]
+    TextFeed {
+        source: Ref,
+        #[serde(default)]
+        text: Option<String>,
+    },
     /// Sends a screen to a display, a sound device, NDI or a DeckLink
     /// connector on this Mac. Replies with the new output's id. Outputs
     /// start disengaged.
@@ -760,6 +769,7 @@ impl Command {
             | Self::MessageShow { .. }
             | Self::MessageShowText { .. }
             | Self::MessageHide
+            | Self::TextFeed { .. }
             | Self::LyricsSelectSong { .. }
             | Self::LyricsSetArrangement { .. }
             | Self::LyricsShowSlide { .. }

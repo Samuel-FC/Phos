@@ -150,6 +150,12 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Inspector → Input:** a camera's device and **format** ("Device default", or e.g. "1920×1080 · 50 fps"); a capture's display or window and **Show pointer**; an NDI input's source. Below it, the state: a green dot with the picture size when live, or Starting…, No signal, Not connected, Camera / Screen Recording access is off (with **Open System Settings**), NDI Runtime not installed (with **Download…**), Not in a scene (an input runs while it is placed in a scene). Choosing another device renames an element still named after the old one.
 - **NDI out:** a screen's settings have **Add NDI** (once per screen): the output is "NDI · ProBS – <screen>", engaged and disengaged like a display; on air it shows how many receivers watch.
 
+## Implemented (feedback batch O, rc.19)
+- **Empty text (FB-38):** a text element's text, and a layer's text override, can be cleared. Then nothing shows.
+- **Text from outside (FB-38):** a text element's properties have **From URL**, **Value** (a JSON path such as `number`; empty: the whole answer) and **Every** (5 s). ProBS fetches the URL in the background and shows the value; under the rows: "Now: 12", or why it can't read the URL (the last value stays up). Other systems can push text with `PUT /api/v1/text/<element>` (plain text body) or `text.feed`. The newest value shows; the element's own text shows until one arrives.
+- **Padding (FB-38):** Text style ▸ Layout ▸ **Padding** (all sides) and **Each side**, which shows Left, Right, Top and Bottom. It works like the other style keys, on the element or overridden per layer, for every text kind.
+- **Return saves a rename (FB-39):** in the rename popup and Duplicate…, Return is OK (and Escape cancels). Renaming a theme in Manage Themes saves on Return too.
+
 ## Implemented (feedback batch N, rc.18 and v0.8.0)
 - **Hide after, follow-up (FB-36):** once a layer has faded out on air, its row in the layer list is greyed and italic, like a layer the theme hides. Its tooltip says "Faded out on air: it hides 30 s after its scene went on air" (before that: "Fades out 30 s after its scene goes on air").
 - **Video countdown of any video (FB-29):** + ▸ Timer ▸ Video countdown ▸ **Any video on air**, and the same choice at the top of the Inspector's "Shows". It counts down whichever video is on air; with several, the one with the most time left.
