@@ -196,6 +196,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-28 | Submenus in the + element picker | UI/UX | H (rc.12) | Lyrics ▸ (Current, Next), Bible ▸ (Verse, Reference), Slideshow ▸ (From Folder…, From Images…), next to Timer ▸ and From Library ▸. |
 | FB-29 | Video Inspector options | Inputs & Media | J (rc.14) | End of a non-looping video: hold, fade to clear or fade to black (fade adjustable, 1 s). A timeline in the Inspector with cut-in and cut-off points (per element). A video countdown element: time left of one video while it is on air anywhere, nothing otherwise. |
 | FB-30 | Time formats | Core Model | J (rc.14) | Presets plus a custom pattern (hh:mm:ss, h.mm a, …) for timers, clocks and the video countdown. |
+| FB-31 | Unreachable layers in the canvas editor | UI/UX | K (rc.15) | The selected layer is grabbed first, locked layers aren't picked by a click in the canvas, and the editor zooms out to show layers off the canvas. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
