@@ -146,6 +146,20 @@ pub mod keys {
     pub const BOOK_NAMES: &str = "book_names";
     /// Whether a Bible reference names the translation: "Johannes 3:16 (SV)".
     pub const SHOW_TRANSLATION: &str = "show_translation";
+    /// Space between the layer's edges and its text, in canvas pixels
+    /// (FB-38): all sides, unless a side has its own.
+    pub const PADDING: &str = "padding";
+    pub const PADDING_LEFT: &str = "padding_left";
+    pub const PADDING_RIGHT: &str = "padding_right";
+    pub const PADDING_TOP: &str = "padding_top";
+    pub const PADDING_BOTTOM: &str = "padding_bottom";
+    /// A text element's text from a URL (FB-38), fetched every
+    /// `TEXT_URL_EVERY` seconds (5 by default).
+    pub const TEXT_URL: &str = "text_url";
+    /// The value to show from the URL's JSON, e.g. `number` (empty: the
+    /// whole answer).
+    pub const TEXT_URL_PATH: &str = "text_url_path";
+    pub const TEXT_URL_EVERY: &str = "text_url_every";
 }
 
 /// A set of properties, sorted by key so saved files diff cleanly.

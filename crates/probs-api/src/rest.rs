@@ -310,6 +310,20 @@ pub(crate) async fn hide_message(State(state): State<AppState>) -> Response {
     run(&state, Command::MessageHide).await
 }
 
+/// FB-38: a text element shows the request's body (plain text) instead of
+/// its own text, e.g. the number a nursery caller sends.
+pub(crate) async fn text_feed(
+    State(state): State<AppState>,
+    Path(element): Path<String>,
+    body: String,
+) -> Response {
+    let command = Command::TextFeed {
+        source: Ref(element),
+        text: Some(body.trim_end_matches(['\r', '\n']).to_owned()),
+    };
+    run(&state, command).await
+}
+
 pub(crate) async fn undo(State(state): State<AppState>) -> Response {
     run(&state, Command::Undo).await
 }

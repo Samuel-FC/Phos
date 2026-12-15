@@ -492,9 +492,12 @@ impl Workspace {
                 } else {
                     palette::TEXT
                 }));
-                if let Some(text) =
-                    text_field(ui, egui::Id::unique(("message-text", id)), &message.text)
-                {
+                if let Some(text) = text_field(
+                    ui,
+                    egui::Id::unique(("message-text", id)),
+                    &message.text,
+                    false,
+                ) {
                     self.run(Command::MessageUpdate {
                         message: Ref::from(id),
                         name: None,

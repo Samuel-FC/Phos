@@ -30,7 +30,7 @@ use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use probs_core::bible::Translation;
@@ -297,6 +297,7 @@ fn router(state: AppState) -> Router {
             "/api/v1/messages/{message}/{action}",
             post(rest::message_action),
         )
+        .route("/api/v1/text/{element}", put(rest::text_feed))
         .route("/api/v1/undo", post(rest::undo))
         .route("/api/v1/redo", post(rest::redo))
         .route("/api/v1/ws", get(websocket))

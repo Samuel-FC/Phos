@@ -84,6 +84,8 @@ struct ControlWindow {
     window: Arc<Window>,
     /// Keeps the project's images decoded and current.
     media: Option<Media>,
+    /// Fetches text elements' URLs (FB-38).
+    _feeds: Option<crate::feeds::Feeds>,
     /// Draws every screen's canvases; stopped before the engine.
     render: Option<RenderThread>,
     /// The windows of engaged display outputs.
@@ -689,6 +691,8 @@ impl ControlWindow {
                 )
             });
 
+        let feeds = engine.clone().map(crate::feeds::Feeds::start);
+
         let egui_ctx = egui::Context::default();
         theme::apply(&egui_ctx);
         egui_ctx.set_request_repaint_callback(move |info| {
@@ -715,6 +719,7 @@ impl ControlWindow {
         Ok(Self {
             window,
             media,
+            _feeds: feeds,
             render,
             outputs: OutputWindows::default(),
             canvases: HashMap::new(),

@@ -1129,6 +1129,29 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "video-countdown");
 
+        // FB-38: a text element with a URL and padding (own top padding,
+        // so the sides show).
+        let nursery: probs_core::ids::SourceId = h
+            .execute(
+                serde_json::from_value(serde_json::json!({"type":"source.create","name":"Nursery",
+                    "kind":{"type":"text"},
+                    "props":{"text":{"text":""},
+                        "text_url":{"text":"http://nursery.local/api/now"},
+                        "text_url_path":{"text":"number"},
+                        "padding":{"number":40.0},"padding_top":{"number":24.0}}}))
+                .unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(nursery);
+        }
+        show(&mut workspace, &mut new_updates(), "text-url");
+
         // Themes (FB-20): two themes, the logo with a Sermon file, the
         // Worship scene setting Sermon and starting the walk-in countdown.
         let sermon = h

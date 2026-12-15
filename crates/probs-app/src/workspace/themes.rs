@@ -133,8 +133,12 @@ impl Workspace {
                 match renaming {
                     Some((_, name)) => {
                         let edit = ui.add(egui::TextEdit::singleline(name).desired_width(180.0));
-                        edit.request_focus();
-                        if edit.lost_focus() {
+                        // FB-39: Return saves (as does clicking elsewhere).
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if !enter && !edit.lost_focus() {
+                            edit.request_focus();
+                        }
+                        if enter || edit.lost_focus() {
                             let name = name.clone();
                             self.themes.renaming = None;
                             if name.trim() != theme.name {

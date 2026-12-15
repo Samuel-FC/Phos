@@ -583,6 +583,47 @@ fn slideshows_dissolve_fit_and_wake_for_the_next_slide() {
     assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
 }
 
+/// FB-38: padding keeps the text off the layer's edges: top-right text
+/// with padding moves left and down by it.
+#[test]
+fn padding_moves_text_in_from_the_edges() {
+    use probs_render::text::{TextAlign, TextStyle, VAlign};
+    let base = TextStyle {
+        family: "Helvetica".into(),
+        size: 30.0,
+        align: TextAlign::Right,
+        valign: VAlign::Top,
+        auto_fit: false,
+        ..Default::default()
+    };
+    let padded = TextStyle {
+        padding: [0.0, 40.0, 60.0, 0.0],
+        ..base.clone()
+    };
+    let (w, h) = (400u32, 200u32);
+    let ink = |pixels: &[u8]| {
+        let (mut right, mut top) = (0, h);
+        for y in 0..h {
+            for x in 0..w {
+                if pixels[((y * w + x) * 4 + 3) as usize] > 128 {
+                    right = right.max(x);
+                    top = top.min(y);
+                }
+            }
+        }
+        (right, top)
+    };
+    let Some(plain) = styled("12", &base, w, h) else {
+        return;
+    };
+    let Some(moved) = styled("12", &padded, w, h) else {
+        return;
+    };
+    let ((r0, t0), (r1, t1)) = (ink(&plain), ink(&moved));
+    assert!((58..=62).contains(&(r0 - r1)), "right {r0} → {r1}");
+    assert!((38..=42).contains(&(t1 - t0)), "top {t0} → {t1}");
+}
+
 /// Rasterises with system fonts, or `None` (skip) when there are none.
 fn styled(text: &str, style: &probs_render::text::TextStyle, w: u32, h: u32) -> Option<Vec<u8>> {
     let mut renderer = probs_render::text::TextRenderer::new();

@@ -2259,6 +2259,7 @@ impl Workspace {
             .keys()
             .chain(item.overrides.0.keys())
             .filter(|k| !styled || !text_style::STYLE_KEYS.contains(&k.as_str()))
+            .filter(|k| !FEED_KEYS.contains(&k.as_str()))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -2777,7 +2778,11 @@ impl Workspace {
             .0
             .iter()
             .filter(|(k, _)| !styled || !text_style::STYLE_KEYS.contains(&k.as_str()))
+            .filter(|(k, _)| !FEED_KEYS.contains(&k.as_str()))
             .collect();
+        if matches!(source.kind, SourceKind::Text) {
+            self.text_url(ui, source);
+        }
         if props.is_empty() {
             return;
         }
@@ -2793,6 +2798,99 @@ impl Workspace {
                     });
                 }
             });
+        }
+    }
+
+    /// FB-38: a text element's text from a URL: the URL, the value to pick
+    /// from its JSON and how often; under them the last value or the error.
+    fn text_url(&mut self, ui: &mut egui::Ui, source: &Source) {
+        use probs_core::props::keys;
+        let text = |key| match source.props.get(key) {
+            Some(PropValue::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+        let url = text(keys::TEXT_URL);
+        let mut commands = Vec::new();
+        let set = |key: &str, value: Option<PropValue>| match value {
+            Some(value) => Command::SourceSetProp {
+                source: Ref::from(source.id),
+                key: key.to_owned(),
+                value,
+            },
+            None => Command::SourceRemoveProp {
+                source: Ref::from(source.id),
+                key: key.to_owned(),
+            },
+        };
+        let dim = |s: &str| RichText::new(s.to_owned()).color(palette::TEXT_DIM);
+        egui::Grid::new(("text-url", source.id))
+            .num_columns(2)
+            .spacing([6.0, 4.0])
+            .show(ui, |ui| {
+                ui.label(dim(t("text-url")))
+                    .on_hover_text(t("text-url-hint"));
+                let id = egui::Id::unique(("text-url", source.id));
+                if let Some(new) = text_field(ui, id, &url, true) {
+                    let new = new.trim().to_owned();
+                    commands.push(set(
+                        keys::TEXT_URL,
+                        (!new.is_empty()).then_some(PropValue::Text(new)),
+                    ));
+                }
+                ui.end_row();
+                if url.is_empty() {
+                    return;
+                }
+                ui.label(dim(t("text-url-path")))
+                    .on_hover_text(t("text-url-path-hint"));
+                let id = egui::Id::unique(("text-url-path", source.id));
+                if let Some(new) = text_field(ui, id, &text(keys::TEXT_URL_PATH), true) {
+                    let new = new.trim().to_owned();
+                    commands.push(set(
+                        keys::TEXT_URL_PATH,
+                        (!new.is_empty()).then_some(PropValue::Text(new)),
+                    ));
+                }
+                ui.end_row();
+                ui.label(dim(t("text-url-every")));
+                let mut every = match source.props.get(keys::TEXT_URL_EVERY) {
+                    Some(PropValue::Number(n)) => *n,
+                    _ => 5.0,
+                };
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut every)
+                            .range(1.0..=3600.0)
+                            .speed(0.5)
+                            .suffix(" s"),
+                    )
+                    .changed()
+                {
+                    commands.push(set(keys::TEXT_URL_EVERY, Some(PropValue::Number(every))));
+                }
+                ui.end_row();
+            });
+        if !url.is_empty() {
+            // The fetcher works in the background: look again shortly.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            let status = crate::feeds::status(source.id).unwrap_or_default();
+            if let Some(error) = status.error {
+                ui.label(
+                    RichText::new(tf("text-url-error", &[("error", &error)]))
+                        .small()
+                        .color(palette::WARN),
+                );
+            } else if let Some(value) = status.value {
+                ui.label(
+                    RichText::new(tf("text-url-now", &[("value", &value)]))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+            }
+        }
+        ui.add_space(6.0);
+        for command in commands {
+            self.run(command);
         }
     }
 
@@ -3152,12 +3250,13 @@ impl Workspace {
             ui.set_width(520.0);
             ui.heading(tf("duplicate-scene-title", &[("scene", &scene.name)]));
             ui.add_space(4.0);
-            let field = ui.add(
+            ui.add(
                 egui::TextEdit::singleline(&mut d.name)
                     .hint_text(format!("{} {}", scene.name, t("copy-suffix")))
                     .desired_width(f32::INFINITY),
             );
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // FB-39: Return anywhere in the popup is OK.
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.add_space(8.0);
             if elements.is_empty() {
                 ui.label(RichText::new(t("duplicate-no-elements")).color(palette::TEXT_DIM));
@@ -3260,8 +3359,13 @@ impl Workspace {
                 ui.set_width(320.0);
                 ui.heading(t("rename"));
                 let field = ui.text_edit_singleline(&mut rename.text);
-                field.request_focus();
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                // FB-39: Return anywhere in the popup saves (the field
+                // drops its focus on Return, so its "lost focus" is not
+                // reliable while it is focused again every frame).
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if !enter {
+                    field.request_focus();
+                }
                 ui.horizontal(|ui| {
                     if ui.button(t("cancel")).clicked() {
                         done = Some(false);
@@ -3897,6 +4001,14 @@ pub(super) fn to_color32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
+/// A text element's URL settings (FB-38): edited in their own rows, on the
+/// element only.
+const FEED_KEYS: [&str; 3] = [
+    probs_core::props::keys::TEXT_URL,
+    probs_core::props::keys::TEXT_URL_PATH,
+    probs_core::props::keys::TEXT_URL_EVERY,
+];
+
 /// An editor for one property value; returns the new value when changed.
 pub(super) fn prop_editor(
     ui: &mut egui::Ui,
@@ -3923,14 +4035,23 @@ pub(super) fn prop_editor(
                 PropValue::Color(Rgba { r, g, b, a })
             })
         }
-        PropValue::Text(text) => text_field(ui, egui::Id::unique(id), text).map(PropValue::Text),
+        // FB-38: a text can be emptied (then nothing shows).
+        PropValue::Text(text) => {
+            text_field(ui, egui::Id::unique(id), text, true).map(PropValue::Text)
+        }
     }
 }
 
 /// A text field over a value that lives in the engine. While it has focus it
 /// edits a local copy, so a slow round trip never moves the cursor; every
-/// change is still sent at once.
-pub(super) fn text_field(ui: &mut egui::Ui, id: egui::Id, current: &str) -> Option<String> {
+/// change is still sent at once. A blank value is sent only when `blank` is
+/// allowed (names never are).
+pub(super) fn text_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    current: &str,
+    blank: bool,
+) -> Option<String> {
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_owned());
@@ -3944,7 +4065,7 @@ pub(super) fn text_field(ui: &mut egui::Ui, id: egui::Id, current: &str) -> Opti
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
-    (response.changed() && !text.trim().is_empty()).then_some(text)
+    (response.changed() && (blank || !text.trim().is_empty())).then_some(text)
 }
 
 /// A monitor: the canvas in proportion, with a wireframe of the scene.
@@ -4122,6 +4243,44 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         ctx
+    }
+
+    /// FB-39: Return in the rename popup saves the name and closes it.
+    #[test]
+    fn return_saves_a_rename() {
+        let (_engine, mut workspace, item) = workspace();
+        let ctx = context();
+        let source = workspace
+            .engine()
+            .snapshot()
+            .project
+            .item(item)
+            .unwrap()
+            .2
+            .source;
+        workspace.rename = Some(super::Rename {
+            target: super::RenameTarget::Source(source),
+            text: "Title".into(),
+        });
+        frame(&ctx, &mut workspace, 0, Vec::new());
+        frame(
+            &ctx,
+            &mut workspace,
+            1,
+            vec![egui::Event::Text(" two".into())],
+        );
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut workspace, 2, vec![key(true)]);
+        frame(&ctx, &mut workspace, 3, vec![key(false)]);
+        assert!(workspace.rename.is_none(), "closed");
+        let snap = workspace.engine().snapshot();
+        assert_eq!(snap.project.sources[&source].name, "Title two");
     }
 
     /// FB-05: on the main screen, a click on an empty spot deselects the

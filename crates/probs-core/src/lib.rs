@@ -15,6 +15,7 @@ pub mod bible;
 pub mod clock;
 pub mod command;
 pub mod engine;
+pub mod feed;
 pub mod ids;
 pub mod live;
 pub mod model;

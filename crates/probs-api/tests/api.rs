@@ -116,6 +116,7 @@ fn every_documented_route_answers() {
         json!({"type": "scene.create", "name": "Worship"}),
         json!({"type": "timer.create", "name": "Walk-in", "kind": {"type": "countdown", "seconds": 300}}),
         json!({"type": "message.create", "name": "Car", "text": "Car AB-12"}),
+        json!({"type": "source.create", "name": "Nursery", "kind": {"type": "text"}}),
         json!({"type": "song.create", "song": {"title": "Morning", "sections": [{"label": "Verse 1", "slides": ["One", "Two"]}]}}),
     ] {
         let (status, reply) = post(addr, "/api/v1/command", &command);
@@ -152,10 +153,22 @@ fn every_documented_route_answers() {
             .replace("{timer}", "walk-in")
             .replace("{message}", "Car")
             .replace("{song}", "Morning")
-            .replace("{position}", "0");
+            .replace("{position}", "0")
+            .replace("{element}", "Nursery");
         for (method, op) in item.as_object().unwrap() {
             let (status, reply) = if method == "get" {
                 get(addr, &concrete, None)
+            } else if method == "put" {
+                let text = op["requestBody"]["content"]["text/plain"]["example"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let mut response = agent()
+                    .put(&format!("http://{addr}{concrete}"))
+                    .send(text)
+                    .unwrap();
+                let status = response.status().as_u16();
+                (status, response.body_mut().read_json().unwrap())
             } else {
                 let body = op["requestBody"]["content"]["application/json"]["example"].clone();
                 let body = if body.is_null() { json!({}) } else { body };
