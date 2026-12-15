@@ -39,6 +39,8 @@ pub(crate) mod palette {
     pub(crate) const ACCENT: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xf8);
     /// Accent background: selected rows, pressed buttons.
     pub(crate) const ACCENT_BG: Color32 = Color32::from_rgb(0x14, 0x24, 0x3a);
+    /// The border of a selected row or an active segment (the mockups' selection blue).
+    pub(crate) const ACCENT_BORDER: Color32 = Color32::from_rgb(0x2c, 0x4a, 0x6e);
     /// Live (program) frame and badges.
     pub(crate) const LIVE: Color32 = Color32::from_rgb(0xc6, 0x2a, 0x2f);
     /// Text on a live tint.

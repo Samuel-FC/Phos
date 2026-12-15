@@ -76,6 +76,12 @@ impl<T: Copy + PartialEq> Picked<T> {
         self.anchor = None;
     }
 
+    /// Picks exactly `ids`; a Shift range starts from the last.
+    pub(crate) fn set(&mut self, ids: Vec<T>) {
+        self.anchor = ids.last().copied();
+        self.ids = ids;
+    }
+
     /// The picked rows still in `order`, in its order.
     pub(crate) fn in_order(&self, order: &[T]) -> Vec<T> {
         order
@@ -165,6 +171,13 @@ impl Picks {
             self.layers_of = Some(of);
         }
         self.layers.click(item, order, modifiers)
+    }
+
+    /// Picks these layers of `scene` on `screen` (the pasted ones).
+    pub(crate) fn pick_layers(&mut self, of: (ScreenId, SceneId), items: Vec<ItemId>) {
+        self.only(List::Layers);
+        self.layers_of = Some(of);
+        self.layers.set(items);
     }
 
     /// The picked layers of `scene` on `screen`, when there are several.
@@ -363,6 +376,16 @@ impl Workspace {
             .filter(|i| self.picks.layers.contains(i.id))
             .collect();
         heading(ui, &tf("picked-layers", &[("count", &picked.len())]));
+        // FB-18 follow-up: copy them all; ⌘V pastes them in this order.
+        let copy =
+            egui::Button::new(tf("copy-layers", &[("count", &picked.len())])).shortcut_text("⌘C");
+        if ui.add(copy).clicked() {
+            ui.close();
+            let snap = self.engine().snapshot();
+            let ids = picked.iter().map(|i| i.id).collect();
+            self.copy_layers(ui.ctx(), &snap.project, ids);
+        }
+        ui.separator();
         type Set = fn(&mut Command, bool);
         type Applies = fn(&SceneItem) -> bool;
         let show: Set = |c, v| {

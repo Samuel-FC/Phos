@@ -316,6 +316,93 @@ fn families() -> &'static [String] {
     FAMILIES.get().map_or(&[], Vec::as_slice)
 }
 
+/// Typing in an open list jumps to the first entry that starts with what
+/// was typed, as in macOS menus (FB-24); a pause of this long starts over.
+const TYPE_SELECT_RESET: f64 = 1.0;
+
+/// The state of type-to-jump in an open list.
+#[derive(Clone, Default)]
+struct TypeSelect {
+    typed: String,
+    at: f64,
+    index: Option<usize>,
+    opened: bool,
+}
+
+/// What type-to-jump did this frame: the highlighted entry, whether to
+/// scroll to it, and whether Return picked it.
+struct Selected {
+    index: Option<usize>,
+    scroll: bool,
+    enter: bool,
+}
+
+/// Reads typed letters, ↑, ↓ and Return in an open list (FB-24). On
+/// opening, the list scrolls to the current entry.
+fn type_select(
+    ui: &mut egui::Ui,
+    key: egui::Id,
+    list: &[String],
+    current: Option<usize>,
+) -> Selected {
+    use egui::{Event, Key, Modifiers};
+    let mut state: TypeSelect = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+    let now = ui.input(|i| i.time);
+    let (typed, down, up, enter) = ui.input_mut(|i| {
+        let typed: String = i
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        (
+            typed,
+            i.consume_key(Modifiers::NONE, Key::ArrowDown),
+            i.consume_key(Modifiers::NONE, Key::ArrowUp),
+            i.consume_key(Modifiers::NONE, Key::Enter),
+        )
+    });
+    let mut scroll = !state.opened && current.is_some();
+    state.opened = true;
+    if !typed.is_empty() {
+        if now - state.at > TYPE_SELECT_RESET {
+            state.typed.clear();
+        }
+        state.typed.push_str(&typed);
+        state.at = now;
+        if let Some(i) = jump(list, &state.typed) {
+            state.index = Some(i);
+            scroll = true;
+        }
+    }
+    let last = list.len().saturating_sub(1);
+    let from = state.index.or(current);
+    if down {
+        state.index = Some(from.map_or(0, |i| (i + 1).min(last)));
+        scroll = true;
+    }
+    if up {
+        state.index = Some(from.map_or(0, |i| i.saturating_sub(1)));
+        scroll = true;
+    }
+    let index = state.index;
+    ui.data_mut(|d| d.insert_temp(key, state));
+    Selected {
+        index: index.or(if scroll { current } else { None }),
+        scroll,
+        enter,
+    }
+}
+
+/// The first entry that starts with `typed`, ignoring case.
+fn jump(list: &[String], typed: &str) -> Option<usize> {
+    let typed = typed.to_lowercase();
+    list.iter()
+        .position(|entry| entry.to_lowercase().starts_with(&typed))
+}
+
 /// Draws the section; returns the commands its edits make.
 pub(super) fn editor(
     ui: &mut egui::Ui,
@@ -440,7 +527,8 @@ fn value_editor(
     match (editor, value) {
         (Editor::Family, PropValue::Text(current)) => {
             let mut picked = None;
-            egui::ComboBox::from_id_salt(id)
+            let key = id.with("type-select");
+            let shown = egui::ComboBox::from_id_salt(id)
                 .selected_text(current.as_str())
                 .width(150.0)
                 .height(320.0)
@@ -449,15 +537,29 @@ fn value_editor(
                     if list.is_empty() {
                         ui.label(RichText::new(t("style-fonts-loading")).color(palette::TEXT_DIM));
                     }
-                    for family in list {
-                        if ui
-                            .selectable_label(family == current, family.as_str())
-                            .clicked()
-                        {
+                    let at = list.iter().position(|f| f == current);
+                    let select = type_select(ui, key, list, at);
+                    for (i, family) in list.iter().enumerate() {
+                        let on = select.index.map_or(family == current, |h| h == i);
+                        let response = ui.selectable_label(on, family.as_str());
+                        if select.scroll && select.index == Some(i) {
+                            response.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if response.clicked() {
                             picked = Some(PropValue::Text(family.clone()));
                         }
                     }
+                    if select.enter
+                        && let Some(family) = select.index.and_then(|i| list.get(i))
+                    {
+                        picked = Some(PropValue::Text(family.clone()));
+                        ui.close();
+                    }
                 });
+            // Closed: the next opening starts afresh.
+            if shown.inner.is_none() {
+                ui.data_mut(|d| d.remove::<TypeSelect>(key));
+            }
             picked
         }
         (
@@ -504,6 +606,81 @@ fn value_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_jumps_to_the_first_family_that_starts_with_it() {
+        let list: Vec<String> = [
+            "Arial",
+            "Helvetica",
+            "Helvetica Neue",
+            "Inter",
+            "JetBrains Mono",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(jump(&list, "h"), Some(1));
+        assert_eq!(jump(&list, "HELVETICA "), Some(2), "case and spaces count");
+        assert_eq!(jump(&list, "j"), Some(4));
+        assert_eq!(jump(&list, "x"), None, "nothing starts with it");
+    }
+
+    #[test]
+    fn letters_arrows_and_a_pause_move_the_highlight() {
+        use egui::{Event, Key, Modifiers};
+        let list: Vec<String> = [
+            "Arial",
+            "Helvetica",
+            "Helvetica Neue",
+            "Inter",
+            "JetBrains Mono",
+        ]
+        .map(String::from)
+        .to_vec();
+        let ctx = egui::Context::default();
+        let key = egui::Id::unique("type-select-test");
+        let frame = |events: Vec<Event>, time: f64| {
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut index = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                let selected = type_select(ui, key, &list, Some(0));
+                index = Some((selected.index, selected.enter));
+            });
+            output.textures_delta.clear();
+            index.unwrap_or_default()
+        };
+        let text = |s: &str| Event::Text(s.to_owned());
+        let press = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(
+            frame(vec![], 0.0),
+            (Some(0), false),
+            "opens at the current one"
+        );
+        assert_eq!(frame(vec![text("h")], 0.2), (Some(1), false));
+        assert_eq!(frame(vec![text("elvetica ")], 0.5), (Some(2), false));
+        assert_eq!(
+            frame(vec![text("i")], 2.0),
+            (Some(3), false),
+            "a pause starts over"
+        );
+        assert_eq!(frame(vec![press(Key::ArrowDown)], 2.1), (Some(4), false));
+        assert_eq!(
+            frame(vec![press(Key::ArrowDown)], 2.2),
+            (Some(4), false),
+            "stays at the end"
+        );
+        assert_eq!(frame(vec![press(Key::ArrowUp)], 2.3), (Some(3), false));
+        assert_eq!(frame(vec![press(Key::Enter)], 2.4), (Some(3), true));
+    }
 
     /// Labels reach `t` through variables, which the catalogue test cannot
     /// see: check them here.

@@ -46,7 +46,6 @@ name = Name
 canvas = Canvas
 frame-rate = Frame rate
 mode = Mode
-output = Output
 move-left = Move Left
 move-right = Move Right
 delete-screen = Delete Screen
@@ -88,8 +87,6 @@ delete-section-hint = Removes the header only: its scenes join the section above
 ## Layers
 layers = LAYERS
 drop-elements-here = Drag elements here
-visible = Visible
-locked = locked
 lock = Lock
 unlock = Unlock
 bring-forward = Bring Forward
@@ -101,6 +98,9 @@ from-library = From Library
 copy-layer = Copy
 paste-layer = Paste
 paste-layer-copy = Paste as Copy
+copy-layers = Copy { $count } Layers
+paste-layers = Paste { $count } Layers
+paste-layers-copy = Paste { $count } Layers as Copies
 remove = Remove
 
 ## Inspector
@@ -281,7 +281,14 @@ media-unreadable = Cannot read the file: { $reason }
 
 ## Outputs (M2-07, M2-15)
 output-none-hint = No outputs: this screen is a placeholder (monitors only).
-output-add-display = Add display…
+outputs = Outputs
+outputs-none = No outputs: this screen shows on the monitors only.
+output-kind-display = DISPLAY
+output-kind-decklink = DECKLINK
+output-kind-ndi = NDI
+output-kind-sound = SOUND
+output-add-sound-button = + Sound Output
+output-add-display = + Display
 output-no-displays = No other display is connected.
 output-display-control = { $display } (this window's display)
 output-on-air = On air
@@ -307,8 +314,15 @@ done = Done
 
 ## Slideshows (M2-12)
 kind-slideshow = Slideshow
-kind-slideshow-folder = Slideshow from Folder…
-kind-slideshow-images = Slideshow from Images…
+## + menus (FB-28)
+menu-slideshow-folder = From Folder…
+menu-slideshow-images = From Images…
+menu-lyrics = Lyrics
+menu-lyrics-current = Current
+menu-lyrics-next = Next
+menu-bible = Bible
+menu-bible-verse = Verse
+menu-bible-reference = Reference
 slideshow-folder = Folder
 slideshow-images = Images
 slideshow-count = { $count } images
@@ -580,7 +594,7 @@ capture-element-hint = A display or a window of this Mac. It runs while it is pl
 ndi-element-hint = An NDI source on the network. It runs while it is placed in a scene.
 
 ## NDI outputs (M7-04)
-output-add-ndi = Add NDI
+output-add-ndi = + NDI
 output-add-ndi-hint = Send this screen on the network as the NDI source "ProBS – { $name }".
 ndi-watching = { $count } watching
 
@@ -627,8 +641,9 @@ screens-title = Screens & Outputs
 screens-list = SCREENS
 this-mac = THIS MAC
 display-has-controls = ProBS
-this-mac-sound = { $count } sound outputs
-this-mac-ndi = NDI Runtime installed
+this-mac-sound = Sound outputs
+this-mac-ndi = NDI Runtime
+this-mac-installed = Installed
 scenes-skipped = SCENES SKIPPED ON THIS SCREEN
 scenes-skipped-hint = Click a scene to skip it here: a linked switch to it leaves this screen as it is
 
@@ -656,8 +671,7 @@ decklink-download = Download…
 decklink-no-inputs = No DeckLink inputs
 decklink-no-outputs = No DeckLink outputs free
 decklink-no-outputs-hint = Each connector plays out one screen. Desktop Video Setup decides which connectors are inputs and which outputs.
-output-add-decklink = Add DeckLink…
-decklink-mode = Mode
+output-add-decklink = + DeckLink
 decklink-mode-screen = Screen's ({ $mode })
 decklink-mode-hint = The video mode on the cable. "Screen's" follows the screen's canvas and frame rate; another size is scaled to fit.
 decklink-mode-none = No matching mode
@@ -665,6 +679,7 @@ decklink-playing = On air · { $mode }
 decklink-missed = { $count } frames missed
 decklink-missed-hint = Frames the card showed late or dropped since it started
 decklink-in-use = In use by another app
-this-mac-decklink = Desktop Video { $version } · { $count } DeckLink connectors
+this-mac-decklink = Desktop Video
+this-mac-decklink-value = { $version } · { $count } connectors
 decklink-role-input = input
 decklink-role-output = output

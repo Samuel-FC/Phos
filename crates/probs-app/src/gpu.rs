@@ -886,6 +886,33 @@ mod tests {
             .find(|i| snap.project.sources[&i.source].name == "Logo")
             .unwrap()
             .id;
+        // FB-23: the layer rows show a locked layer (the logo) and a hidden
+        // one by their icons.
+        let other = side.instances[&welcome]
+            .items
+            .iter()
+            .find(|i| i.id != logo_item)
+            .map(|i| i.id);
+        for (item, visible, locked) in [
+            (Some(logo_item), None, Some(true)),
+            (other, Some(false), None),
+        ] {
+            if let Some(item) = item {
+                h.execute(
+                    probs_core::Command::ItemUpdate {
+                        item,
+                        name: None,
+                        transform: None,
+                        opacity: None,
+                        visible,
+                        locked,
+                        blend: None,
+                    },
+                    probs_core::Origin::Ui,
+                )
+                .expect("updates the layer");
+            }
+        }
         render
             .sender()
             .send(probs_render::thread::RenderMessage::Editor(Some((
@@ -1192,6 +1219,27 @@ mod tests {
             w.open_screen_settings_for_test(led);
         }
         show(&mut workspace, &mut new_updates(), "screen-settings");
+        // A screen without outputs: the placeholder row (M7-09 follow-up).
+        let stage = h
+            .snapshot()
+            .project
+            .screens
+            .iter()
+            .find(|s| s.name == "Stage")
+            .map(|s| s.id);
+        if let (Some(w), Some(stage)) = (&mut workspace.workspace, stage) {
+            w.open_screen_settings_for_test(stage);
+        }
+        show(
+            &mut workspace,
+            &mut new_updates(),
+            "screen-settings-placeholder",
+        );
+        // A scene's + menu with its submenus (FB-28).
+        if let Some(w) = &mut workspace.workspace {
+            w.open_add_menu_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "add-menu");
         // Duplicate… with an element set to Copy (FB-14).
         if let Some(w) = &mut workspace.workspace {
             w.open_duplicate_for_test(&h.snapshot().project);
