@@ -178,6 +178,9 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-15 | FB-35: built-in elements in the library | **All built-ins** always exist in every project and show in the Elements library: Lyrics (current, next), Bible (verse, reference) and the Stage message under Text, the Clock under Timer. None can be newly made, duplicated or deleted. |
 | 2026-12-15 | FB-36: hide after x seconds | **Per layer**, for **every kind**. On air, the layer **fades out** (adjustable, 1 s by default) the set time after its scene went on air; the rest of the scene stays. The next time the scene goes on air it shows again. Preview and Edit Canvas always show it. |
 | 2026-12-15 | FB-37: web remote in Direct mode | As FB-34 on the remote: no Transition All while no screen is in Studio mode, and no PREVIEW tag from a screen in Direct mode. |
+| 2026-12-15 | FB-36 follow-up (Samuel's test of rc.17) | Once a layer has faded out on air, its row in the layer list is greyed and italic like a layer the theme hides, and its tooltip says it hides x s after its scene went on air. |
+| 2026-12-15 | FB-29 follow-up (Samuel's test of rc.17) | A video countdown can count down **any video on air** instead of one video. With several on air, it counts down the one with the most time left. |
+| 2026-12-15 | Release v0.8.0 | Samuel tested everything but the DeckLink items (those he tests at church). After the two follow-ups: release to `test` and straight on to `main` as stable **v0.8.0**. |
 
 ## 3. Derived functional rules
 

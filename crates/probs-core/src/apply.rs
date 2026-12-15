@@ -1507,7 +1507,7 @@ fn set_theme(
 /// Refuses an element that points at the wrong thing: a video countdown
 /// needs a video element (FB-29).
 fn check_kind(project: &Project, kind: &SourceKind) -> Result<(), CommandError> {
-    if let SourceKind::VideoCountdown { video } = kind
+    if let SourceKind::VideoCountdown { video: Some(video) } = kind
         && !matches!(
             project.sources.get(video).map(|s| &s.kind),
             Some(SourceKind::Video { .. })
@@ -2662,6 +2662,61 @@ mod tests {
             serde_json::from_str(r#"{"type":"video","path":"/a.mp4","looping":true}"#)
                 .expect("json");
         assert!(matches!(old, SourceKind::Video { playback, .. } if playback.is_default()));
+    }
+
+    /// FB-29: a video countdown for "any video on air" counts down every
+    /// video on air (the renderer shows the one with the most time left);
+    /// one for a video only that video, and only while it is on air.
+    #[test]
+    fn countdowns_follow_any_video_on_air() {
+        use crate::live::countdown_videos;
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"screen.create","name":"Side"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Film"}"#);
+        for (name, kind) in [
+            ("Intro", r#"{"type":"video","path":"/intro.mp4"}"#),
+            ("Outro", r#"{"type":"video","path":"/outro.mp4"}"#),
+            ("Song", r#"{"type":"audio","path":"/song.mp3"}"#),
+        ] {
+            f.ok(&format!(
+                r#"{{"type":"source.create","name":"{name}","kind":{kind}}}"#
+            ));
+        }
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Film","source":"Intro"}"#);
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Film","source":"Song"}"#);
+        let id = |f: &Fixture, name: &str| {
+            f.project
+                .sources
+                .values()
+                .find(|s| s.name == name)
+                .expect("element")
+                .id
+        };
+        let (intro, outro) = (id(&f, "Intro"), id(&f, "Outro"));
+        let any: SourceKind = serde_json::from_str(r#"{"type":"video_countdown"}"#).expect("json");
+        assert_eq!(any, SourceKind::VideoCountdown { video: None });
+        f.ok(r#"{"type":"source.create","name":"Left","kind":{"type":"video_countdown","video":null}}"#);
+        assert!(
+            countdown_videos(&f.project, &f.live, None).is_empty(),
+            "off air"
+        );
+        f.ok(r#"{"type":"scene.take","scene":"Film","screen":"Wall"}"#);
+        assert_eq!(countdown_videos(&f.project, &f.live, None), vec![intro]);
+        assert!(countdown_videos(&f.project, &f.live, Some(outro)).is_empty());
+        f.ok(r#"{"type":"item.add","screen":"Side","scene":"Film","source":"Outro"}"#);
+        f.ok(r#"{"type":"scene.take","scene":"Film","screen":"Side"}"#);
+        let mut both = vec![intro, outro];
+        both.sort();
+        assert_eq!(
+            countdown_videos(&f.project, &f.live, None),
+            both,
+            "no audio"
+        );
+        assert_eq!(
+            countdown_videos(&f.project, &f.live, Some(outro)),
+            vec![outro]
+        );
     }
 
     /// Samuel's case (FB-25): the sermon title shows on Clean only while

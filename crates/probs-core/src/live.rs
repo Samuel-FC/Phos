@@ -98,6 +98,26 @@ pub fn media_on_air(project: &Project, live: &LiveState) -> BTreeSet<SourceId> {
         .collect()
 }
 
+/// The videos a video countdown counts down (FB-29): its own video while
+/// that is on air, or for "any video" every video on air. The countdown
+/// shows the one with the most time left.
+pub fn countdown_videos(
+    project: &Project,
+    live: &LiveState,
+    video: Option<SourceId>,
+) -> Vec<SourceId> {
+    media_on_air(project, live)
+        .into_iter()
+        .filter(|id| video.is_none_or(|v| v == *id))
+        .filter(|id| {
+            matches!(
+                project.sources.get(id).map(|s| &s.kind),
+                Some(crate::model::SourceKind::Video { .. })
+            )
+        })
+        .collect()
+}
+
 /// [`media_on_air`], screen by screen.
 pub fn media_on_air_by_screen(
     project: &Project,

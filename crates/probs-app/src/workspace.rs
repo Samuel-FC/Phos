@@ -1518,9 +1518,18 @@ impl Workspace {
             // The theme this scene shows in (FB-25: layers hidden in it are
             // greyed out).
             let theme = project.theme_of(Some(scene), snap.live.theme);
+            // When this scene went on air on this screen (FB-36: layers that
+            // have hidden themselves are greyed out too).
+            let since = snap
+                .live
+                .screens
+                .get(&screen.id)
+                .filter(|l| l.program == Some(scene) && l.panic.is_none())
+                .map(|l| l.since_ms);
             // Top of the stack first.
             for (index, item) in items.iter().enumerate().rev() {
-                self.layer_row(ui, project, screen, (scene, theme), item, index, items);
+                let shown = (scene, theme, since);
+                self.layer_row(ui, project, screen, shown, item, index, items);
             }
         });
         if let Some(source) = dropped {
@@ -1589,9 +1598,8 @@ impl Workspace {
                     self.create_item(screen, scene, Some(timer.name.clone()), kind);
                 }
             }
-            if let Some(video) = video_countdown_menu(ui, &snap.project) {
-                let name = tf("countdown-name", &[("video", &video.1)]);
-                let kind = SourceKind::VideoCountdown { video: video.0 };
+            if let Some((video, name)) = video_countdown_menu(ui, &snap.project) {
+                let kind = SourceKind::VideoCountdown { video };
                 self.create_item(screen, scene, Some(name), kind);
             }
         });
@@ -1817,7 +1825,7 @@ impl Workspace {
         ui: &mut egui::Ui,
         project: &Project,
         screen: &Screen,
-        (scene, theme): (SceneId, ThemeId),
+        (scene, theme, since): (SceneId, ThemeId, Option<u64>),
         item: &SceneItem,
         index: usize,
         items: &[SceneItem],
@@ -1829,6 +1837,19 @@ impl Workspace {
             .sources
             .get(&item.source)
             .is_some_and(|s| !s.shows_in(theme));
+        // FB-36: on air, it has faded out after its time.
+        let faded = match (since, item.hide_after) {
+            (Some(since), Some(hide)) => {
+                let gone = since + hide.gone_ms();
+                let now = probs_core::clock::now_ms();
+                if now < gone {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(gone - now));
+                }
+                now >= gone
+            }
+            _ => false,
+        };
         let of = (screen.id, scene);
         let picked = self.picks.layers_in(of).contains(&item.id);
         ui.horizontal(|ui| {
@@ -1843,23 +1864,30 @@ impl Workspace {
             };
             let name_width = (ui.available_width() - LAYER_ICONS).max(24.0);
             let mut text = RichText::new(&name);
-            if !item.visible || theme_hidden {
+            if !item.visible || theme_hidden || faded {
                 text = text.color(palette::TEXT_DIM);
             }
-            if theme_hidden {
+            if theme_hidden || faded {
                 text = text.italics();
             }
             let theme_name = project
                 .theme(theme)
                 .map_or_else(|| t("theme-default").to_owned(), |th| th.name.clone());
-            let hover = if theme_hidden {
-                format!(
-                    "{name}\n{}",
-                    tf("layer-theme-hidden", &[("theme", &theme_name)])
-                )
-            } else {
-                name.clone()
-            };
+            let mut hover = name.clone();
+            if theme_hidden {
+                hover.push('\n');
+                hover.push_str(&tf("layer-theme-hidden", &[("theme", &theme_name)]));
+            }
+            if let Some(hide) = item.hide_after {
+                let seconds = format!("{}", hide.after_ms as f64 / 1000.0);
+                let key = if faded {
+                    "layer-faded"
+                } else {
+                    "layer-hides-after"
+                };
+                hover.push('\n');
+                hover.push_str(&tf(key, &[("seconds", &seconds)]));
+            }
             let response = ui
                 .allocate_ui_with_layout(
                     vec2(name_width, ui.spacing().interact_size.y),
@@ -2820,12 +2848,8 @@ impl Workspace {
                                 ui.close();
                             }
                         }
-                        if let Some(video) = video_countdown_menu(ui, &snap.project) {
-                            let name = tf("countdown-name", &[("video", &video.1)]);
-                            self.create_source(
-                                &name,
-                                SourceKind::VideoCountdown { video: video.0 },
-                            );
+                        if let Some((video, name)) = video_countdown_menu(ui, &snap.project) {
+                            self.create_source(&name, SourceKind::VideoCountdown { video });
                         }
                     });
                     ui.separator();
@@ -3743,21 +3767,27 @@ fn clock_time(ms: u64) -> String {
 /// A slideshow that changes slides every 5 s with a 1 s dissolve.
 /// Timer ▸ Video countdown ▸ (FB-29): the project's videos; the one
 /// clicked, with its name.
-fn video_countdown_menu(ui: &mut egui::Ui, project: &Project) -> Option<(SourceId, String)> {
+/// Timer ▸ Video countdown ▸ "Any video on air" or a video (FB-29): what
+/// it counts down, and the new element's name.
+fn video_countdown_menu(
+    ui: &mut egui::Ui,
+    project: &Project,
+) -> Option<(Option<SourceId>, String)> {
     let mut picked = None;
     ui.separator();
     ui.menu_button(t("kind-video-countdown"), |ui| {
+        if ui.button(t("countdown-any")).clicked() {
+            picked = Some((None, t("kind-video-countdown").to_owned()));
+            ui.close();
+        }
         let videos = video::videos(project);
-        if videos.is_empty() {
-            ui.label(
-                RichText::new(t("countdown-no-videos"))
-                    .small()
-                    .color(palette::TEXT_DIM),
-            );
+        if !videos.is_empty() {
+            ui.separator();
         }
         for v in videos {
             if ui.button(&v.name).clicked() {
-                picked = Some((v.id, v.name.clone()));
+                let name = tf("countdown-name", &[("video", &v.name)]);
+                picked = Some((Some(v.id), name));
                 ui.close();
             }
         }

@@ -101,6 +101,8 @@ paste-layer-copy = Paste as Copy
 hide-after = Hide after
 hide-after-hint = On air, the layer fades out this long after its scene went on air, and shows again the next time it does. Preview and Edit Canvas always show it.
 hide-after-fade = fade
+layer-hides-after = Fades out { $seconds } s after its scene goes on air.
+layer-faded = Faded out on air: it hides { $seconds } s after its scene went on air.
 copy-format = Copy Format
 paste-format = Paste Format
 paste-format-layers = Paste Format to { $count } Layers
@@ -370,7 +372,8 @@ video-end-fade-black = Fade to black
 video-end-fade-hint = How long it fades, ending at the stop point. The sound fades with it.
 kind-video-countdown = Video countdown
 countdown-name = { $video } countdown
-countdown-no-videos = Add a video element first.
+countdown-any = Any video on air
+countdown-any-hint = Counts down whichever video is on air; with several, the one with the most time left.
 countdown-video-missing = (video deleted)
 
 ## Audio (M2-13)

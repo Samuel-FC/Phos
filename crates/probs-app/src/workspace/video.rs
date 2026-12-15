@@ -338,19 +338,32 @@ impl Workspace {
         };
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("timer-shows")).color(palette::TEXT_DIM));
-            let current = project
-                .sources
-                .get(video)
-                .map_or(t("countdown-video-missing"), |s| s.name.as_str());
+            let current = match video {
+                None => t("countdown-any"),
+                Some(video) => project
+                    .sources
+                    .get(video)
+                    .map_or(t("countdown-video-missing"), |s| s.name.as_str()),
+            };
             egui::ComboBox::from_id_salt(("countdown-of", source.id))
                 .selected_text(current)
                 .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(video.is_none(), t("countdown-any"))
+                        .on_hover_text(t("countdown-any-hint"))
+                        .clicked()
+                    {
+                        self.set_kind(source, SourceKind::VideoCountdown { video: None });
+                    }
                     for other in videos(project) {
                         if ui
-                            .selectable_label(other.id == *video, &other.name)
+                            .selectable_label(*video == Some(other.id), &other.name)
                             .clicked()
                         {
-                            self.set_kind(source, SourceKind::VideoCountdown { video: other.id });
+                            let kind = SourceKind::VideoCountdown {
+                                video: Some(other.id),
+                            };
+                            self.set_kind(source, kind);
                         }
                     }
                 });

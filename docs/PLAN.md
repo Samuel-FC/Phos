@@ -194,14 +194,14 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-26 | Beblia XML Bibles | Bible | I (rc.13) | Translations → Import accepts the Beblia "Holy-Bible-XML-Format" (`<bible><testament><book number><chapter number><verse number>`), detected by its content. Tested with a made-up sample, no Bible text in the repo. |
 | FB-27 | Drag and drop files from Finder | Inputs & Media | I (rc.13) | Images and videos become elements, a folder a slideshow, referenced by path. On a scene's row, its layers or the canvas: added on top, fitted. On Elements: library only. One undo step per drop. |
 | FB-28 | Submenus in the + element picker | UI/UX | H (rc.12) | Lyrics ▸ (Current, Next), Bible ▸ (Verse, Reference), Slideshow ▸ (From Folder…, From Images…), next to Timer ▸ and From Library ▸. |
-| FB-29 | Video Inspector options | Inputs & Media | J (rc.14) | End of a non-looping video: hold, fade to clear or fade to black (fade adjustable, 1 s). A timeline in the Inspector with cut-in and cut-off points (per element). A video countdown element: time left of one video while it is on air anywhere, nothing otherwise. |
+| FB-29 | Video Inspector options | Inputs & Media | J (rc.14) | End of a non-looping video: hold, fade to clear or fade to black (fade adjustable, 1 s). A timeline in the Inspector with cut-in and cut-off points (per element). A video countdown element: time left of one video while it is on air anywhere, nothing otherwise. Follow-up N (rc.18): or of any video on air, the one with the most time left. |
 | FB-30 | Time formats | Core Model | J (rc.14) | Presets plus a custom pattern (hh:mm:ss, h.mm a, …) for timers, clocks and the video countdown. |
 | FB-31 | Unreachable layers in the canvas editor | UI/UX | K (rc.15) | The selected layer is grabbed first, locked layers aren't picked by a click in the canvas, and the editor zooms out to show layers off the canvas. |
 | FB-32 | Copy Format | UI/UX | L (rc.16) | Copy a layer's or element's format and paste it onto others of the same type (text kinds share): style, and from a layer its place and size. |
 | FB-33 | Scene selection follows on linked screens | UI/UX | L (rc.16) | Clicking a scene selects it on every linked screen, so all Layers panes show it. |
 | FB-34 | No Transition All in Direct mode | UI/UX | L (rc.16) | The toolbar's Transition All shows only while a screen is in Studio mode. |
 | FB-35 | Built-in elements in the library | Core Model | L (rc.16) | Every project has its built-in elements from the start; the library lists them (Text, Timer). |
-| FB-36 | Hide after x seconds | Render Engine | M (rc.17) | A layer fades out a set time after its scene went on air (a livestream banner for 30 s). |
+| FB-36 | Hide after x seconds | Render Engine | M (rc.17) | A layer fades out a set time after its scene went on air (a livestream banner for 30 s). Follow-up N (rc.18): its layer row greys out once it has faded. |
 | FB-37 | Web remote in Direct mode | UI/UX | M (rc.17) | The remote hides Transition All and the PREVIEW tag in Direct mode. |
 
 ### Later (post-v1 backlog)
