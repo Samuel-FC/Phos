@@ -159,6 +159,11 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-14 | M7 rc 3: DeckLink video mode | **The screen's, changeable:** an output follows its screen's canvas and frame rate (1920×1080 at 50 fps → 1080p50); its settings can pick another mode the card offers, and ProBS scales the picture to it. |
 | 2026-12-14 | M7 rc 3: SDI audio | **No SDI audio yet:** DeckLink outputs carry pictures only. Embedding a screen's sound is planned as **M7-11**. |
 | 2026-12-14 | FB-22: DeckLink driver versions | The church runs Desktop Video **14.x** (about 14.6); ProBS must work from 14.0 on, while Samuel's Mac has the 16.6 SDK. |
+| 2026-12-15 | Order after M7 rc 3 | **Two batches.** Batch H (rc.12): M7-09 redesigned to look like the Settings mockup, FB-18 copy and paste of several layers, FB-23 layer icons, FB-24 font type-to-jump, FB-28 the + submenus. Batch I (rc.13): FB-25 visibility per theme, FB-26 Beblia XML Bibles, FB-27 drag-and-drop from Finder. M7-10 (fill and key) waits for the DeckLink test at church. |
+| 2026-12-15 | M7-09 look | "Functionally this seems to work, but visually it really sucks." Screens & Outputs must look like the HTML mockup (Settings board): clearer structure, more room for the elements, clearer distinctions everywhere. |
+| 2026-12-15 | FB-18: copy and paste of several items | Several **layers** copy and paste together (⌘C, ⌘V shares the elements, ⇧⌘V copies them, as for one layer). **No copy and paste of several scenes:** "not workable", dropped. |
+| 2026-12-15 | FB-25: visibility per theme | **Per element**, in the Inspector next to the PER THEME files: visible on all themes (default) or only on the themes ticked. It applies in every scene that uses the element. |
+| 2026-12-15 | FB-27: dropping files from Finder | Each image or video becomes its own element, and a folder becomes a slideshow; files stay referenced by path. Dropped on a scene (its row, its layers or the canvas) they are added on top, fitted to the canvas; dropped on Elements they go to the library only. |
 
 ## 3. Derived functional rules
 
