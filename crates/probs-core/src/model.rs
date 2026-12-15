@@ -6,7 +6,7 @@
 //! another Mac does not fight over devices.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
@@ -696,6 +696,11 @@ pub struct Source {
     /// slideshow's folder. A theme without one shows the element's own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub theme_files: BTreeMap<ThemeId, PathBuf>,
+    /// The themes it shows on (FB-25), in every scene that uses it: `None`
+    /// (the default) all of them; otherwise only while one of these is on
+    /// air ([`ThemeId::DEFAULT`] for the default theme).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub themes: Option<BTreeSet<ThemeId>>,
 }
 
 impl Source {
@@ -707,7 +712,13 @@ impl Source {
             kind,
             props,
             theme_files: BTreeMap::new(),
+            themes: None,
         }
+    }
+
+    /// Whether it shows while `theme` is on air (FB-25).
+    pub fn shows_in(&self, theme: ThemeId) -> bool {
+        self.themes.as_ref().is_none_or(|t| t.contains(&theme))
     }
 
     /// The theme whose file it shows while `theme` is on air: `theme` when

@@ -198,17 +198,25 @@ impl Workspace {
         });
     }
 
-    /// Inspector → the element's file per theme, under its own file.
+    /// Inspector → PER THEME: the themes the element shows on (FB-25), and
+    /// an image's, video's or slideshow's file per theme (FB-20).
     pub(super) fn theme_files(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
-        if !source.kind.themeable() || project.themes.is_empty() {
+        if project.themes.is_empty() {
             return;
         }
-        ui.label(
+        let heading = ui.label(
             RichText::new(t("theme-files"))
                 .small()
                 .color(palette::TEXT_DIM),
-        )
-        .on_hover_text(t("theme-files-hint"));
+        );
+        if source.kind.themeable() {
+            heading.on_hover_text(t("theme-files-hint"));
+        }
+        self.shown_on_themes(ui, project, source);
+        if !source.kind.themeable() {
+            ui.add_space(6.0);
+            return;
+        }
         for theme in &project.themes {
             let file = source.theme_files.get(&theme.id);
             ui.horizontal(|ui| {
@@ -260,6 +268,51 @@ impl Workspace {
             }
         }
         ui.add_space(6.0);
+    }
+
+    /// "All themes" (on by default); off, a tick per theme (FB-25).
+    fn shown_on_themes(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
+        let every: Vec<(ThemeId, &str)> = std::iter::once((ThemeId::DEFAULT, t("theme-default")))
+            .chain(project.themes.iter().map(|th| (th.id, th.name.as_str())))
+            .collect();
+        let set = |themes: Option<Vec<ThemeId>>| Command::SourceSetThemes {
+            source: Ref::from(source.id),
+            themes: themes.map(|ids| ids.into_iter().map(Ref::from).collect()),
+        };
+        let mut all = source.themes.is_none();
+        if ui
+            .checkbox(&mut all, t("theme-visible-all"))
+            .on_hover_text(t("theme-visible-all-hint"))
+            .changed()
+        {
+            // Off: start from every theme ticked, then untick.
+            let themes = (!all).then(|| every.iter().map(|(id, _)| *id).collect());
+            self.run(set(themes));
+        }
+        let Some(shown) = &source.themes else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            for (id, name) in &every {
+                let mut on = shown.contains(id);
+                if ui.checkbox(&mut on, *name).changed() {
+                    let themes = every
+                        .iter()
+                        .map(|(i, _)| *i)
+                        .filter(|i| if i == id { on } else { shown.contains(i) })
+                        .collect();
+                    self.run(set(Some(themes)));
+                }
+            }
+        });
+        if shown.is_empty() {
+            ui.label(
+                RichText::new(t("theme-visible-none"))
+                    .small()
+                    .color(palette::WARN),
+            );
+        }
+        ui.add_space(4.0);
     }
 
     /// ACTIONS under a scene's layers: run when the scene goes on air.

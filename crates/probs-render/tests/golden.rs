@@ -276,6 +276,38 @@ fn themes_swap_files_with_a_crossfade() {
     assert!(near(end, [0, 0, 255, 255], 2), "end {end:?}");
 }
 
+/// FB-25: an element set to show on Sermon only is hidden on Default, and
+/// fades in when Sermon goes on air.
+#[test]
+fn elements_hidden_by_the_theme_fade_in_with_it() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    for json in [
+        r#"{"type":"project.update","transition":{"kind":"fade","duration_ms":1000}}"#,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"B"}"#,
+        r#"{"type":"theme.create","name":"Sermon"}"#,
+        r#"{"type":"source.set_themes","source":"B","themes":["Sermon"]}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    r.set_live_at(0, 0, &live);
+    let before = program_pixel(&mut r, &project, &live, |s| s + 5000);
+    assert!(
+        near(before, [255, 0, 0, 255], 2),
+        "red, B hidden: {before:?}"
+    );
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"theme.set","theme":"Sermon"}"#,
+    );
+    r.set_live_at(0, 0, &live);
+    let half = program_pixel(&mut r, &project, &live, |s| s + 500);
+    let end = program_pixel(&mut r, &project, &live, |s| s + 2000);
+    assert!(near(half, [188, 0, 188, 255], 2), "half {half:?}");
+    assert!(near(end, [0, 0, 255, 255], 2), "blue on top: {end:?}");
+}
+
 #[test]
 fn panic_shows_black_or_the_logo() {
     let mut r = renderer_or_skip!();

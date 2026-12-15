@@ -1,4 +1,4 @@
-//! Zefania XML (M5-01) and OSIS (M5-02) import. Only verse text is kept:
+//! Zefania XML (M5-01), OSIS (M5-02) and Beblia XML (FB-26) import. Only verse text is kept:
 //! notes, headings and cross-references are dropped; word markup (Strong's
 //! numbers, added words, the divine name) keeps its words.
 
@@ -46,6 +46,22 @@ pub(crate) fn language_code(raw: &str) -> String {
         "fr" | "fra" | "fre" | "french" => "fr".into(),
         other => other.chars().take(2).collect(),
     }
+}
+
+/// A language's English (or own) name, as Beblia's titles start with it.
+fn language_name(word: &str) -> Option<&'static str> {
+    Some(match word.to_lowercase().as_str() {
+        "english" => "en",
+        "dutch" | "nederlands" => "nl",
+        "german" | "deutsch" => "de",
+        "french" | "français" | "francais" => "fr",
+        "spanish" | "español" | "espanol" => "es",
+        "portuguese" | "português" | "portugues" => "pt",
+        "italian" | "italiano" => "it",
+        "afrikaans" => "af",
+        "frisian" | "frysk" => "fy",
+        _ => return None,
+    })
 }
 
 /// Collects verses per book, in canon order.
@@ -337,6 +353,115 @@ pub fn read_osis(xml: &str) -> Result<BibleText, String> {
     })
 }
 
+/// A Beblia "Holy-Bible-XML-Format" Bible (FB-26): `<bible translation=…>`
+/// with `<testament>`, `<book number>`, `<chapter number>` and
+/// `<verse number>`. Books 1–66 are kept (the Protestant canon order).
+pub fn read_beblia(xml: &str) -> Result<BibleText, String> {
+    let mut reader = Reader::from_str(xml);
+    let mut translation = Translation::default();
+    let mut books = Books::default();
+    let mut book: Option<(u8, Option<String>)> = None;
+    let mut chapter: u16 = 0;
+    let mut verse: Option<u16> = None;
+    let mut text = String::new();
+    let mut is_beblia = false;
+    let number = |e: &BytesStart<'_>| {
+        attr(e, "number").and_then(|n| n.split(['-', ' ']).next()?.parse::<u16>().ok())
+    };
+    loop {
+        let event = reader
+            .read_event()
+            .map_err(|e| format!("not a Beblia XML Bible: {e}"))?;
+        match event {
+            Event::Start(e) => match e.local_name().as_ref().to_ascii_lowercase().as_str() {
+                "bible" => {
+                    is_beblia = true;
+                    if let Some(name) = attr(&e, "translation") {
+                        translation = beblia_translation(&name);
+                    }
+                    if let Some(status) = attr(&e, "status") {
+                        translation.rights = status;
+                    }
+                }
+                "book" => {
+                    book = number(&e)
+                        .and_then(|n| u8::try_from(n).ok())
+                        .filter(|n| (1..=66).contains(n))
+                        .map(|n| (n, attr(&e, "name")));
+                }
+                "chapter" => chapter = number(&e).unwrap_or(0),
+                "verse" => {
+                    verse = number(&e);
+                    text.clear();
+                }
+                _ => {}
+            },
+            Event::Text(t) => {
+                if verse.is_some() {
+                    text.push_str(&t.xml10_content());
+                }
+            }
+            Event::GeneralRef(r) => {
+                if verse.is_some() {
+                    text.push_str(&entity(&r));
+                }
+            }
+            Event::CData(c) => {
+                if verse.is_some() {
+                    text.push_str(&c);
+                }
+            }
+            Event::End(e) => match e.local_name().as_ref().to_ascii_lowercase().as_str() {
+                "verse" => {
+                    if let (Some((n, name)), Some(v)) = (&book, verse.take()) {
+                        books.add(*n, chapter, v, &text, name.as_deref());
+                    }
+                }
+                "book" => book = None,
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !is_beblia {
+        return Err("not a Beblia XML Bible: no <bible>".into());
+    }
+    let books = books.done();
+    if books.is_empty() {
+        return Err("no verses found in the Beblia XML Bible".into());
+    }
+    Ok(BibleText { translation, books })
+}
+
+/// "English KJV" → language "en", name and abbreviation "KJV"; "Dutch
+/// Herziene Statenvertaling" → "nl" and that name (the importer asks for
+/// the abbreviation).
+fn beblia_translation(raw: &str) -> Translation {
+    let raw = raw.trim();
+    let mut translation = Translation {
+        name: raw.to_owned(),
+        ..Translation::default()
+    };
+    if let Some((first, rest)) = raw.split_once(' ')
+        && let Some(language) = language_name(first)
+        && !rest.trim().is_empty()
+    {
+        language.clone_into(&mut translation.language);
+        rest.trim().clone_into(&mut translation.name);
+    }
+    let name = translation.name.as_str();
+    if !name.contains(' ')
+        && name.chars().count() <= 8
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
+        translation.abbrev = name.to_owned();
+    }
+    translation
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,5 +536,82 @@ mod tests {
             ]
         );
         assert!(read_osis("<XMLBIBLE/>").is_err());
+    }
+
+    /// FB-26: a made-up Beblia sample (no real translation's text).
+    #[test]
+    fn beblia_books_chapters_and_verses() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<bible translation="Dutch SMP" status="Sample only">
+  <testament name="Old">
+    <book number="19">
+      <chapter number="23">
+        <verse number="1">Een voorbeeld &amp; nog een.</verse>
+        <verse number="2">  Tweede
+          regel.  </verse>
+      </chapter>
+    </book>
+  </testament>
+  <testament name="New">
+    <book number="43">
+      <chapter number="3">
+        <verse number="16">Derde vers.</verse>
+        <verse number="17"></verse>
+      </chapter>
+    </book>
+    <book number="70"><chapter number="1"><verse number="1">Not in the canon.</verse></chapter></book>
+  </testament>
+</bible>"#;
+        let bible = read_beblia(xml).unwrap();
+        let t = &bible.translation;
+        assert_eq!(
+            (t.name.as_str(), t.abbrev.as_str(), t.language.as_str()),
+            ("SMP", "SMP", "nl")
+        );
+        assert_eq!(t.rights, "Sample only");
+        let books: Vec<u8> = bible.books.iter().map(|b| b.book).collect();
+        assert_eq!(books, [19, 43], "book 70 is not one of the 66");
+        let psalm = &bible.books[0].verses;
+        assert_eq!(
+            psalm
+                .iter()
+                .map(|v| (v.chapter, v.verse, v.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (23, 1, "Een voorbeeld & nog een."),
+                (23, 2, "Tweede regel.")
+            ]
+        );
+        assert_eq!(
+            bible.books[1].verses.len(),
+            1,
+            "the empty verse is left out"
+        );
+    }
+
+    #[test]
+    fn beblia_titles_and_bad_files() {
+        let t = beblia_translation("English KJV");
+        assert_eq!(
+            (t.name.as_str(), t.abbrev.as_str(), t.language.as_str()),
+            ("KJV", "KJV", "en")
+        );
+        let t = beblia_translation("Dutch Herziene Voorbeeldvertaling");
+        assert_eq!(
+            (t.name.as_str(), t.abbrev.as_str(), t.language.as_str()),
+            ("Herziene Voorbeeldvertaling", "", "nl")
+        );
+        let t = beblia_translation("Sample Bible");
+        assert_eq!((t.name.as_str(), t.language.as_str()), ("Sample Bible", ""));
+        let broken = read_beblia(
+            r#"<bible translation="X"><book number="1"><chapter number="1"><verse number="1">a</chapter>"#,
+        );
+        assert!(broken.unwrap_err().starts_with("not a Beblia XML Bible"));
+        assert!(
+            read_beblia(r#"<bible translation="X"></bible>"#)
+                .unwrap_err()
+                .starts_with("no verses")
+        );
+        assert!(read_beblia("<XMLBIBLE/>").is_err());
     }
 }

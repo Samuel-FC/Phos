@@ -936,6 +936,22 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "canvas-editor");
 
+        // FB-27: files from Finder over the canvas light it up.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.hover_files_for_test = true;
+        }
+        let over = egui::pos2(700.0, 380.0);
+        frame(
+            &mut workspace,
+            &mut new_updates(),
+            vec![egui::Event::PointerMoved(over)],
+            0.05,
+        );
+        show(&mut workspace, &mut new_updates(), "drop-files");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.hover_files_for_test = false;
+        }
+
         // FB-01: Done closes the editor, and the render thread lets go of the
         // editor's canvas before the UI paints its last frame with it. That
         // frame must still paint: destroying the texture made the submission
@@ -1020,6 +1036,9 @@ mod tests {
             serde_json::json!({"type":"scene.add_action","scene":"Worship",
                 "action":{"type":"timer","timer":walk_in,"op":"start"}}),
             serde_json::json!({"type":"theme.set","theme":"Sermon"}),
+            // FB-25: the logo shows on Default and Easter only, so it is
+            // hidden (and its layers greyed out) while Sermon is on air.
+            serde_json::json!({"type":"source.set_themes","source":"Logo","themes":["Default","Easter"]}),
         ] {
             let command: probs_core::Command = serde_json::from_value(command).unwrap();
             h.execute(command, probs_core::Origin::Ui).unwrap();
@@ -1037,6 +1056,11 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Themes);
         }
         show(&mut workspace, &mut new_updates(), "themes");
+        h.execute(
+            serde_json::from_str(r#"{"type":"source.set_themes","source":"Logo"}"#).unwrap(),
+            probs_core::Origin::Ui,
+        )
+        .unwrap();
 
         // Lyrics: a song (invented text) with an arrangement, its second
         // slide on air, a Next lyrics element selected.

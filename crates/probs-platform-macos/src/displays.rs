@@ -62,6 +62,29 @@ pub fn configure_output_window(window: &impl HasWindowHandle) {
     unsafe { configure_view_window(appkit.ns_view) };
 }
 
+/// Where the mouse is over a window's content, in points from its top-left
+/// corner. AppKit sends a window no mouse moves while a drag from another
+/// app (files from Finder, FB-27) is over it, so the UI asks here. None off
+/// the main thread or for a window that is not an AppKit one.
+pub fn mouse_in_window(window: &impl HasWindowHandle) -> Option<(f64, f64)> {
+    MainThreadMarker::new()?;
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: an AppKit handle's view is the window's live content view, and
+    // we are on the main thread.
+    let view: &NSView = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+    let in_window = view.window()?.mouseLocationOutsideOfEventStream();
+    let local = view.convertPoint_fromView(in_window, None);
+    let y = if view.isFlipped() {
+        local.y
+    } else {
+        view.bounds().size.height - local.y
+    };
+    Some((local.x, y))
+}
+
 /// # Safety
 ///
 /// `ns_view` must be a live NSView, on the main thread.

@@ -1,4 +1,5 @@
-//! Bible texts (M5): the Bible library, importers (Zefania XML, OSIS, USFM)
+//! Bible texts (M5): the Bible library, importers (Zefania XML, OSIS, USFM,
+//! Beblia XML)
 //! and the Dutch/English reference parser ("Joh 3:16-18", "1 Kor 13",
 //! "Ps. 23:1-3").
 //!
@@ -24,7 +25,7 @@ pub use library::{Bibles, SearchHit};
 /// File extensions the importer reads.
 pub const EXTENSIONS: &[&str] = &["xml", "osis", "usfm", "sfm", "usx", "tsv", "txt"];
 
-/// Reads a translation from files: one Zefania or OSIS file, or the USFM
+/// Reads a translation from files: one Zefania, OSIS or Beblia file, or the USFM
 /// files of its books (or a folder of them). The translation's name,
 /// abbreviation and language are taken from the files where they say so;
 /// the importer asks for the rest.
@@ -57,6 +58,9 @@ pub fn import(paths: &[PathBuf]) -> Result<BibleText, String> {
         if head.contains("<osis") {
             return single(&files, xml::read_osis(text));
         }
+        if head.contains("<bible ") || head.contains("<bible>") {
+            return single(&files, xml::read_beblia(text));
+        }
         if head.starts_with("#probs-bible") {
             return single(&files, tsv::read(text));
         }
@@ -70,11 +74,13 @@ pub fn import(paths: &[PathBuf]) -> Result<BibleText, String> {
             continue;
         }
         if files.len() == 1 {
-            return Err("not a Bible file ProBS can read (Zefania XML, OSIS or USFM)".into());
+            return Err(
+                "not a Bible file ProBS can read (Zefania XML, OSIS, Beblia XML or USFM)".into(),
+            );
         }
     }
     if usfm_books.is_empty() {
-        return Err("no Bible books found (Zefania XML, OSIS or USFM)".into());
+        return Err("no Bible books found (Zefania XML, OSIS, Beblia XML or USFM)".into());
     }
     usfm_books.sort_by_key(|b| b.book);
     usfm_books.dedup_by_key(|b| b.book);
@@ -94,7 +100,7 @@ pub fn import(paths: &[PathBuf]) -> Result<BibleText, String> {
 
 fn single(files: &[PathBuf], read: Result<BibleText, String>) -> Result<BibleText, String> {
     if files.len() > 1 {
-        return Err("choose one Zefania or OSIS file at a time".into());
+        return Err("choose one Zefania, OSIS or Beblia file at a time".into());
     }
     read
 }

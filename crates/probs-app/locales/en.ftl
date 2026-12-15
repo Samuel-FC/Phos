@@ -101,6 +101,9 @@ paste-layer-copy = Paste as Copy
 copy-layers = Copy { $count } Layers
 paste-layers = Paste { $count } Layers
 paste-layers-copy = Paste { $count } Layers as Copies
+## Files dropped from Finder (FB-27)
+drop-nowhere = Drop files on a scene, its layers, the canvas editor or the Elements tab.
+drop-skipped = Skipped { $count }: only images, videos, sound and folders can be dropped.
 remove = Remove
 
 ## Inspector
@@ -523,7 +526,7 @@ bible-translations-title = Bible Translations
 bible-bundled = Bundled
 bible-import-file = Import File…
 bible-import-folder = Import USFM Folder…
-bible-import-hint = Zefania XML, OSIS or USFM. Licensed translations (HSV, NBV21) need a file the church is allowed to use; ProPresenter's Bibles can't be imported.
+bible-import-hint = Zefania XML, OSIS, Beblia XML or USFM. Licensed translations (HSV, NBV21) need a file the church is allowed to use; ProPresenter's Bibles can't be imported.
 bible-files = Bible files
 bible-import-title = Import a Translation
 bible-import-found = { $books } books, { $verses } verses.
@@ -615,6 +618,10 @@ theme-files-hint = While a theme is on air, the element shows its file for it in
 theme-own-file = Own file
 theme-choose = Choose…
 theme-remove-file-hint = Use the element's own file in this theme
+theme-visible-all = Visible on all themes
+theme-visible-all-hint = Off: tick the themes this element shows on, in every scene that uses it
+theme-visible-none = Shows on no theme: tick at least one.
+layer-theme-hidden = Not shown in the theme { $theme } (Inspector → Per theme)
 actions = ACTIONS
 add-action-hint = Something this scene does when it goes on air
 action-set-theme = Set theme

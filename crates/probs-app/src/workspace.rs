@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
-use probs_core::ids::{ItemId, OutputId, SceneId, ScreenId, SectionId, SourceId};
+use probs_core::ids::{ItemId, OutputId, SceneId, ScreenId, SectionId, SourceId, ThemeId};
 use probs_core::live::{LiveState, Panic, slide_index};
 use probs_core::model::{
     Mode, Project, SceneDef, SceneItem, SceneSection, Screen, Source, SourceKind, Transform,
@@ -44,6 +44,7 @@ use probs_platform_macos::audio::AudioDevice;
 
 mod audio;
 mod bible;
+mod drop;
 mod icons;
 mod inputs;
 mod lyrics;
@@ -237,8 +238,13 @@ pub(crate) struct Workspace {
     /// Opens the first column's + of LAYERS once, for the UI snapshot test.
     #[cfg(test)]
     add_menu_for_test: bool,
+    /// Acts as if files from Finder hover, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) hover_files_for_test: bool,
     /// A message for the status bar, e.g. a refused command.
     pub(crate) notice: Option<(String, Instant)>,
+    /// Files from Finder this frame (FB-27).
+    files: drop::FileDrop,
     /// A one-off message shown as a dialog (e.g. restored changes).
     pub(crate) dialog: Option<String>,
     /// A file action the toolbar asked for, picked up by the shell.
@@ -318,7 +324,10 @@ impl Workspace {
             screen_settings: None,
             #[cfg(test)]
             add_menu_for_test: false,
+            #[cfg(test)]
+            hover_files_for_test: false,
             notice: None,
+            files: drop::FileDrop::default(),
             dialog: None,
             file_request: None,
             canvases: HashMap::new(),
@@ -510,6 +519,7 @@ impl Workspace {
     /// Draws the workspace inside the window (below the status bar).
     pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
         let snap = self.engine.snapshot();
+        self.files_begin(ui.ctx());
         self.shortcuts(ui.ctx(), &snap);
         self.toolbar(ui, &snap);
         if self.inspector_visible(&snap) {
@@ -552,6 +562,7 @@ impl Workspace {
                 }
             });
         self.dialogs(ui.ctx(), &snap);
+        self.files_end();
         if let Some(after) = self.meters.next_look() {
             ui.ctx().request_repaint_after(after);
         }
@@ -1007,6 +1018,11 @@ impl Workspace {
             .interact(Sense::drag())
             .on_hover_text(&scene.name);
         // Drag a scene to reorder; every screen shares the order.
+        self.file_drop_zone(
+            ui,
+            response.rect,
+            drop::DropTarget::Scene(screen.id, scene.id),
+        );
         response.dnd_set_drag_payload(SceneDrag(scene.id));
         if let Some(below) = drop_target::<SceneDrag>(ui, &response)
             && let Some(dragged) = response.dnd_release_payload::<SceneDrag>()
@@ -1465,7 +1481,7 @@ impl Workspace {
             });
         });
         let frame = egui::Frame::NONE.inner_margin(egui::Margin::same(2));
-        let (_, dropped) = ui.dnd_drop_zone::<SourceId, ()>(frame, |ui| {
+        let (zone, dropped) = ui.dnd_drop_zone::<SourceId, ()>(frame, |ui| {
             ui.set_min_size(vec2(ui.available_width(), 120.0));
             if items.is_empty() {
                 ui.label(
@@ -1474,14 +1490,22 @@ impl Workspace {
                         .color(palette::TEXT_DIM),
                 );
             }
+            // The theme this scene shows in (FB-25: layers hidden in it are
+            // greyed out).
+            let theme = project.theme_of(Some(scene), snap.live.theme);
             // Top of the stack first.
             for (index, item) in items.iter().enumerate().rev() {
-                self.layer_row(ui, project, screen, scene, item, index, items);
+                self.layer_row(ui, project, screen, (scene, theme), item, index, items);
             }
         });
         if let Some(source) = dropped {
             self.place(screen.id, scene, *source);
         }
+        self.file_drop_zone(
+            ui,
+            zone.response.rect,
+            drop::DropTarget::Scene(screen.id, scene),
+        );
         self.scene_actions(ui, snap, scene);
     }
 
@@ -1726,17 +1750,12 @@ impl Workspace {
             })
             .collect();
         let reply = self.run_batch(commands);
-        let created: Vec<ItemId> = reply.map_or_else(Vec::new, |reply| {
-            let replies = if reply.replies.is_empty() {
-                vec![reply]
-            } else {
-                reply.replies
-            };
-            replies
-                .into_iter()
-                .filter_map(|r| r.created?.parse().ok())
-                .collect()
-        });
+        self.select_layers(screen, scene, drop::created_ids(reply));
+    }
+
+    /// Selects the layers just made (pasted or dropped): the top one, and
+    /// all of them picked when there are several.
+    fn select_layers(&mut self, screen: ScreenId, scene: SceneId, created: Vec<ItemId>) {
         if let Some(last) = created.last() {
             self.selected_item = Some(*last);
             self.selected_source = None;
@@ -1773,13 +1792,18 @@ impl Workspace {
         ui: &mut egui::Ui,
         project: &Project,
         screen: &Screen,
-        scene: SceneId,
+        (scene, theme): (SceneId, ThemeId),
         item: &SceneItem,
         index: usize,
         items: &[SceneItem],
     ) {
         let count = items.len();
         let name = item_name(project, item);
+        // FB-25: the element doesn't show in the theme this scene is in.
+        let theme_hidden = project
+            .sources
+            .get(&item.source)
+            .is_some_and(|s| !s.shows_in(theme));
         let of = (screen.id, scene);
         let picked = self.picks.layers_in(of).contains(&item.id);
         ui.horizontal(|ui| {
@@ -1794,9 +1818,23 @@ impl Workspace {
             };
             let name_width = (ui.available_width() - LAYER_ICONS).max(24.0);
             let mut text = RichText::new(&name);
-            if !item.visible {
+            if !item.visible || theme_hidden {
                 text = text.color(palette::TEXT_DIM);
             }
+            if theme_hidden {
+                text = text.italics();
+            }
+            let theme_name = project
+                .theme(theme)
+                .map_or_else(|| t("theme-default").to_owned(), |th| th.name.clone());
+            let hover = if theme_hidden {
+                format!(
+                    "{name}\n{}",
+                    tf("layer-theme-hidden", &[("theme", &theme_name)])
+                )
+            } else {
+                name.clone()
+            };
             let response = ui
                 .allocate_ui_with_layout(
                     vec2(name_width, ui.spacing().interact_size.y),
@@ -1813,7 +1851,7 @@ impl Workspace {
                 )
                 .inner
                 .interact(Sense::drag())
-                .on_hover_text(&name);
+                .on_hover_text(hover);
             let mut toggled: Option<(Option<bool>, Option<bool>)> = None;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -2567,6 +2605,7 @@ impl Workspace {
             .copied()
             .filter(|id| Some(*id) != selected)
             .collect();
+        self.file_drop_zone(ui, area, drop::DropTarget::Scene(screen_id, scene_id));
         let actions = match &mut self.canvas_editor {
             Some(editor) => editor.show(ui, area, canvas, items, texture, selected, &others),
             None => Vec::new(),
@@ -2726,6 +2765,7 @@ impl Workspace {
             egui::Id::unique("elements-empty"),
             Sense::click(),
         );
+        self.file_drop_zone(ui, ui.max_rect(), drop::DropTarget::Library);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button(t("new-element"), |ui| {
@@ -3508,6 +3548,23 @@ impl FileKind {
         }
     }
 
+    /// The extensions of its files (lower case).
+    fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Video => &["mp4", "mov", "m4v"],
+            Self::Audio => &["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf"],
+            Self::Image => &probs_media::slides::IMAGE_EXTENSIONS,
+        }
+    }
+
+    /// The kind of a file, by its extension.
+    fn of_path(path: &std::path::Path) -> Option<Self> {
+        let ext = path.extension()?.to_string_lossy().to_lowercase();
+        [Self::Image, Self::Video, Self::Audio]
+            .into_iter()
+            .find(|k| k.extensions().contains(&ext.as_str()))
+    }
+
     /// The element for `path`, keeping `looping` from the one it replaces.
     fn source(self, path: PathBuf, looping: bool) -> SourceKind {
         match self {
@@ -3519,14 +3576,9 @@ impl FileKind {
 }
 
 fn pick_media(kind: FileKind) -> Option<PathBuf> {
-    let extensions: &[&str] = match kind {
-        FileKind::Video => &["mp4", "mov", "m4v"],
-        FileKind::Audio => &["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf"],
-        FileKind::Image => &["png", "jpg", "jpeg", "heic", "tif", "tiff", "gif", "webp"],
-    };
     let name = kind.label();
     rfd::FileDialog::new()
-        .add_filter(name, extensions)
+        .add_filter(name, kind.extensions())
         .pick_file()
 }
 
@@ -4096,6 +4148,95 @@ mod tests {
         );
         h.execute(Command::Undo, Origin::Ui).unwrap();
         assert_eq!(layers(), before, "one undo takes both away");
+    }
+
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("not read".into())
+        }
+    }
+
+    /// FB-27: three images, a folder and a text file dropped on the canvas
+    /// editor give four layers on top (and four elements), one skipped
+    /// file, and one undo step.
+    #[test]
+    fn files_dropped_on_a_scene_become_layers_in_one_undo_step() {
+        let (_engine, mut workspace, title) = workspace();
+        let h = workspace.engine().clone();
+        let snap = h.snapshot();
+        let (screen, scene, _) = snap.project.item(title).unwrap();
+        workspace.open_editor(screen, scene);
+        let dir = std::env::temp_dir().join(format!("probs-dropped-{}", std::process::id()));
+        let folder = dir.join("Announcements");
+        std::fs::create_dir_all(&folder).unwrap();
+        let paths: Vec<std::path::PathBuf> = ["a.png", "b.jpg", "c.heic", "notes.txt"]
+            .iter()
+            .map(|n| dir.join(n))
+            .chain([folder.clone()])
+            .collect();
+        let ctx = context();
+        let over = egui::pos2(800.0, 400.0);
+        frame(
+            &ctx,
+            &mut workspace,
+            0,
+            vec![egui::Event::PointerMoved(over)],
+        );
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            time: Some(0.1),
+            events: vec![egui::Event::PointerMoved(over)],
+            dropped_files: paths
+                .iter()
+                .map(|p| -> egui::DroppedFileHandle { std::sync::Arc::new(Dropped(p.clone())) })
+                .collect(),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| workspace.show(ui));
+        output.textures_delta.clear();
+        let layers = || {
+            let snap = h.snapshot();
+            let items = snap.project.screen(screen).unwrap().instances[&scene]
+                .items
+                .clone();
+            let names: Vec<String> = items
+                .iter()
+                .map(|i| snap.project.sources[&i.source].name.clone())
+                .collect();
+            (names, snap.project.sources.len())
+        };
+        let (names, sources) = layers();
+        assert_eq!(names, ["Title", "a", "b", "c", "Announcements"]);
+        assert_eq!(sources, 5, "four new elements");
+        assert!(matches!(
+            h.snapshot().project.sources.values().find(|s| s.name == "Announcements").map(|s| &s.kind),
+            Some(probs_core::model::SourceKind::Slideshow { folder: Some(f), .. }) if *f == folder
+        ));
+        assert_eq!(
+            workspace.picks.layers_in((screen, scene)).len(),
+            4,
+            "picked"
+        );
+        assert!(
+            workspace
+                .notice
+                .as_ref()
+                .is_some_and(|(n, _)| n.starts_with("Skipped 1:")),
+            "{:?}",
+            workspace.notice
+        );
+        h.execute(Command::Undo, Origin::Ui).unwrap();
+        assert_eq!(layers(), (vec!["Title".to_owned()], 1), "one undo");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
