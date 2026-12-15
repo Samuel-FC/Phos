@@ -593,7 +593,7 @@ impl Decoder<'_> {
         // The length is known after the first open: a looping head past it
         // is placed then.
         let guess = if self.duration_ms == 0 {
-            head.media_ms
+            head.in_ms + head.media_ms
         } else {
             file_time(head, self.duration_ms)
         };
@@ -657,18 +657,32 @@ impl Decoder<'_> {
     /// Queues sound up to `AHEAD_MS` past the playhead.
     fn fill(&mut self, outs: &mut [PlayerOut], head: Playhead) {
         let target = (head.media_ms + AHEAD_MS).saturating_sub(self.base_ms) * PER_MS as u64;
+        // FB-29: the trim points, and the fade before the cut-off point.
+        let (start, end) = head.span(self.duration_ms);
+        let cut = head.out_ms.is_some() && self.duration_ms > 0;
+        let length = end - start;
         while self.pushed < target && !self.ended {
             if self.taken >= self.pending.len() {
-                match self.reader.as_mut().and_then(|r| r.next_chunk()) {
+                let chunk = self.reader.as_mut().and_then(|r| r.next_chunk());
+                // Sound past the cut-off point is not played.
+                let chunk = chunk.filter(|c| !cut || c.pts_ms < end).map(|mut c| {
+                    if cut {
+                        let keep = ((end - c.pts_ms) as usize * PER_MS) / CHANNELS * CHANNELS;
+                        c.samples.truncate(keep);
+                    }
+                    c
+                });
+                match chunk {
                     Some(chunk) => {
                         self.pending = chunk.samples;
                         self.taken = 0;
                         continue;
                     }
                     None if head.looping && self.duration_ms > 0 => {
-                        if !self.open(0) {
+                        if !self.open(start) {
                             self.ended = true;
                         }
+                        self.skip_to(start);
                         continue;
                     }
                     None => {
@@ -683,11 +697,26 @@ impl Decoder<'_> {
                 break;
             }
             let samples = &self.pending[self.taken..self.taken + n];
+            // The level of the sample `k` places on: down to silence at the
+            // cut-off point while the end fades.
+            let (base_ms, pushed) = (self.base_ms, self.pushed);
+            let level = |k: usize| match head.fade_out_ms {
+                Some(fade) if !head.looping && length > 0 => {
+                    let at = base_ms + (pushed + k as u64) / PER_MS as u64;
+                    let left = length.saturating_sub(at);
+                    if fade == 0 {
+                        if left == 0 { 0.0 } else { 1.0 }
+                    } else {
+                        (left as f32 / fade as f32).min(1.0)
+                    }
+                }
+                _ => 1.0,
+            };
             for out in outs.iter_mut() {
                 // A full queue (its device stopped) loses the rest.
                 let room = out.queue.slots().min(n) / CHANNELS * CHANNELS;
                 if let Ok(chunk) = out.queue.write_chunk_uninit(room) {
-                    chunk.fill_from_iter(samples.iter().copied());
+                    chunk.fill_from_iter(samples.iter().enumerate().map(|(k, s)| s * level(k)));
                 }
             }
             self.taken += n;
@@ -783,6 +812,7 @@ mod tests {
                 media_ms: b.load(Ordering::Relaxed) + started.elapsed().as_millis() as u64,
                 looping: false,
                 playing: p.load(Ordering::Relaxed),
+                ..Playhead::default()
             }),
             Box::new(|_| {}),
         );

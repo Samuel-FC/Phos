@@ -132,7 +132,7 @@ pub mod keys {
     pub const BOX_COLOR: &str = "box_color";
     pub const BOX_PADDING: &str = "box_padding";
     pub const BOX_RADIUS: &str = "box_radius";
-    /// Timer and clock format (`TimerFormat`, `ClockFormat`).
+    /// Timer, clock and video countdown format (`timers::TimeFormat`).
     pub const FORMAT: &str = "format";
     /// A countdown's colour once it reaches zero.
     pub const OVERRUN_COLOR: &str = "overrun_color";

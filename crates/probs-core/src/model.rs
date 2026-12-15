@@ -777,6 +777,9 @@ pub enum SourceKind {
         path: PathBuf,
         #[serde(default)]
         looping: bool,
+        /// Trim points and how it ends (FB-29).
+        #[serde(default, skip_serializing_if = "Playback::is_default")]
+        playback: Playback,
     },
     /// Sound only (background music, a jingle): plays on the screen's audio
     /// outputs while its scene is on air there.
@@ -803,6 +806,11 @@ pub enum SourceKind {
     /// Shows a timer (M3-01); its look is set per placement.
     Timer {
         timer: TimerId,
+    },
+    /// The time left of a video (FB-29) while it is on air on any screen,
+    /// counting down to its cut-off point; blank otherwise.
+    VideoCountdown {
+        video: SourceId,
     },
     /// The time of day.
     Clock,
@@ -893,6 +901,97 @@ fn default_slide_fade() -> u32 {
     1000
 }
 
+/// A video's trim points and end (FB-29). Its position on air counts from
+/// the cut-in point.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Playback {
+    /// The cut-in point in the file.
+    #[serde(default)]
+    pub in_ms: u64,
+    /// The cut-off point in the file; `None`: its end.
+    #[serde(default)]
+    pub out_ms: Option<u64>,
+    /// How it ends when it doesn't loop.
+    #[serde(default)]
+    pub end: VideoEnd,
+    /// The fade before the cut-off point, for the fading ends.
+    #[serde(default = "default_end_fade")]
+    pub end_fade_ms: u64,
+}
+
+/// How a video that doesn't loop ends (FB-29).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoEnd {
+    /// Its last frame stays.
+    #[default]
+    Hold,
+    /// It fades out, showing what is under it.
+    FadeClear,
+    /// It fades to black and stays black.
+    FadeBlack,
+}
+
+fn default_end_fade() -> u64 {
+    1000
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            in_ms: 0,
+            out_ms: None,
+            end: VideoEnd::Hold,
+            end_fade_ms: default_end_fade(),
+        }
+    }
+}
+
+impl Playback {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Where it starts and stops in a file of `duration_ms`.
+    pub fn span(&self, duration_ms: u64) -> (u64, u64) {
+        let end = self.out_ms.map_or(duration_ms, |o| o.min(duration_ms));
+        (self.in_ms.min(end), end)
+    }
+
+    /// How long it plays, trimmed, in a file of `duration_ms`.
+    pub fn length(&self, duration_ms: u64) -> u64 {
+        let (start, end) = self.span(duration_ms);
+        end - start
+    }
+
+    /// The time left at `media_ms` (from the cut-in point); a looping
+    /// video starts over at the cut-off point.
+    pub fn left(&self, duration_ms: u64, media_ms: u64, looping: bool) -> u64 {
+        let length = self.length(duration_ms);
+        if length == 0 {
+            0
+        } else if looping {
+            length - media_ms % length
+        } else {
+            length.saturating_sub(media_ms)
+        }
+    }
+
+    /// How much of the picture (and sound) is left at `media_ms`: 1 until
+    /// the end fade starts, then down to 0 at the cut-off point. Always 1
+    /// when it holds or loops.
+    pub fn end_level(&self, duration_ms: u64, media_ms: u64, looping: bool) -> f32 {
+        if looping || self.end == VideoEnd::Hold || duration_ms == 0 {
+            return 1.0;
+        }
+        let left = self.left(duration_ms, media_ms, false);
+        if self.end_fade_ms == 0 {
+            return if left == 0 { 0.0 } else { 1.0 };
+        }
+        (left as f32 / self.end_fade_ms as f32).clamp(0.0, 1.0)
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -955,6 +1054,7 @@ impl SourceKind {
             Self::Slideshow { .. } => "Slideshow",
             Self::Text => "Text",
             Self::Timer { .. } => "Timer",
+            Self::VideoCountdown { .. } => "Video countdown",
             Self::Clock => "Clock",
             Self::StageMessage => "Stage message",
             Self::LyricsCurrent => "Lyrics (current)",
@@ -996,10 +1096,14 @@ impl SourceKind {
         match self {
             Self::Color => PropertyBag::new().with(keys::COLOR, PropValue::Color(Rgba::BLACK)),
             Self::Text => text().with(keys::TEXT, PropValue::Text(String::new())),
+            Self::VideoCountdown { .. } => text().with(
+                keys::FORMAT,
+                PropValue::Text(crate::timers::TIMER_FORMAT.into()),
+            ),
             Self::Timer { .. } => text()
                 .with(
                     keys::FORMAT,
-                    PropValue::Text(crate::timers::TimerFormat::Auto.as_str().into()),
+                    PropValue::Text(crate::timers::TIMER_FORMAT.into()),
                 )
                 .with(
                     keys::OVERRUN_COLOR,
@@ -1007,7 +1111,7 @@ impl SourceKind {
                 ),
             Self::Clock => text().with(
                 keys::FORMAT,
-                PropValue::Text(crate::timers::ClockFormat::H24.as_str().into()),
+                PropValue::Text(crate::timers::CLOCK_FORMAT.into()),
             ),
             Self::LyricsNext => fading().with(keys::LINES, PropValue::Text("slide".into())),
             Self::BibleReference => fading()

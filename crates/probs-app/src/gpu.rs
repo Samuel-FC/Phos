@@ -1017,6 +1017,41 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Timers);
         }
         show(&mut workspace, &mut new_updates(), "timers");
+        // FB-30: a custom pattern shows Custom… and the pattern.
+        let custom: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"source.set_prop","source":timer_source.to_string(),"key":"format",
+            "value":{"text":"'T-'mm:ss"}}))
+        .unwrap();
+        h.execute(custom, probs_core::Origin::Ui).unwrap();
+        show(&mut workspace, &mut new_updates(), "timer-format-custom");
+
+        // FB-29: a trimmed video that fades to black, 3:45 long, 18 s in.
+        let clip: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"source.create","name":"Announcements clip","kind":{"type":"video",
+            "path":"/Videos/announcements.mov",
+            "playback":{"in_ms":12000,"out_ms":180000,"end":"fade_black","end_fade_ms":2000}}}))
+        .unwrap();
+        let clip: probs_core::ids::SourceId = h
+            .execute(clip, probs_core::Origin::Ui)
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        let seek: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"media.seek","source":clip.to_string(),"position_ms":18000}))
+        .unwrap();
+        h.execute(seek, probs_core::Origin::Ui).unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.video_status.insert(
+                clip,
+                crate::media::PlayStatus::Ready {
+                    duration_ms: 225_000,
+                },
+            );
+            w.select_source_for_test(clip);
+        }
+        show(&mut workspace, &mut new_updates(), "video-inspector");
 
         // Themes (FB-20): two themes, the logo with a Sermon file, the
         // Worship scene setting Sermon and starting the walk-in countdown.

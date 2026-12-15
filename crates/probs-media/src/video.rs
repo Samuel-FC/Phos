@@ -51,6 +51,21 @@ pub struct Playhead {
     pub looping: bool,
     /// Paused: a video stands on its frame, audio falls silent.
     pub playing: bool,
+    /// The cut-in point in the file: `media_ms` counts from here (FB-29).
+    pub in_ms: u64,
+    /// The cut-off point in the file; `None`: its end.
+    pub out_ms: Option<u64>,
+    /// The sound fades to silence over this long before the cut-off point
+    /// (a video that fades out at its end).
+    pub fade_out_ms: Option<u64>,
+}
+
+impl Playhead {
+    /// Where it starts and stops in a file of `duration_ms`.
+    pub fn span(&self, duration_ms: u64) -> (u64, u64) {
+        let end = self.out_ms.map_or(duration_ms, |o| o.min(duration_ms));
+        (self.in_ms.min(end), end)
+    }
 }
 
 /// What a player reports.
@@ -107,14 +122,21 @@ impl Drop for VideoPlayer {
     }
 }
 
-/// Where in the file a playhead points, for a file of `duration_ms`.
+/// Where in the file a playhead points, for a file of `duration_ms`: from
+/// the cut-in point, wrapping at the cut-off point when it loops, else
+/// staying there.
 pub fn file_time(head: Playhead, duration_ms: u64) -> u64 {
     if duration_ms == 0 {
-        0
+        return 0;
+    }
+    let (start, end) = head.span(duration_ms);
+    let length = end - start;
+    if length == 0 {
+        start
     } else if head.looping {
-        head.media_ms % duration_ms
+        start + head.media_ms % length
     } else {
-        head.media_ms.min(duration_ms)
+        start + head.media_ms.min(length)
     }
 }
 
@@ -234,6 +256,7 @@ mod tests {
                 media_ms: h.load(Ordering::Relaxed),
                 looping: true,
                 playing: true,
+                ..Playhead::default()
             }),
             Box::new(move |event| {
                 if let VideoEvent::Frame(f) = event {
@@ -274,6 +297,35 @@ mod tests {
                 1000
             ),
             1000
+        );
+        // FB-29: trimmed to 200–700 ms of the file.
+        let trimmed = |media_ms, looping| Playhead {
+            media_ms,
+            looping,
+            in_ms: 200,
+            out_ms: Some(700),
+            ..Playhead::default()
+        };
+        assert_eq!(file_time(trimmed(0, false), 1000), 200);
+        assert_eq!(file_time(trimmed(300, false), 1000), 500);
+        assert_eq!(
+            file_time(trimmed(900, false), 1000),
+            700,
+            "holds at the cut-off"
+        );
+        assert_eq!(
+            file_time(trimmed(600, true), 1000),
+            300,
+            "loops back to the cut-in"
+        );
+        let past = Playhead {
+            out_ms: Some(5000),
+            ..trimmed(100, false)
+        };
+        assert_eq!(
+            file_time(past, 1000),
+            300,
+            "a cut-off past the end is the end"
         );
     }
 }

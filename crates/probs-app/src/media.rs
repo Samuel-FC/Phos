@@ -357,9 +357,16 @@ impl Players {
                     });
                     return;
                 }
-                VideoEvent::Info(info) => PlayStatus::Ready {
-                    duration_ms: info.duration_ms,
-                },
+                VideoEvent::Info(info) => {
+                    let _ = render.send(RenderMessage::VideoLength {
+                        source: id,
+                        theme,
+                        duration_ms: info.duration_ms,
+                    });
+                    PlayStatus::Ready {
+                        duration_ms: info.duration_ms,
+                    }
+                }
                 VideoEvent::Failed(why) => PlayStatus::Failed(why),
             };
             statuses
@@ -411,15 +418,27 @@ fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<(SourceId, Them
 pub(crate) fn playhead(engine: EngineHandle, id: SourceId) -> PlayheadFn {
     Box::new(move || {
         let snap = engine.snapshot();
-        let looping = matches!(
-            snap.project.sources.get(&id).map(|s| &s.kind),
-            Some(SourceKind::Video { looping: true, .. } | SourceKind::Audio { looping: true, .. })
-        );
         let state = snap.live.media(id);
-        Playhead {
+        let mut head = Playhead {
             media_ms: state.media_ms(clock::now_ms()),
-            looping,
             playing: state.playing,
+            ..Playhead::default()
+        };
+        match snap.project.sources.get(&id).map(|s| &s.kind) {
+            Some(SourceKind::Video {
+                looping, playback, ..
+            }) => {
+                head.looping = *looping;
+                // FB-29: the trim points, and the sound fading with the
+                // picture at the end.
+                head.in_ms = playback.in_ms;
+                head.out_ms = playback.out_ms;
+                head.fade_out_ms = (playback.end != probs_core::model::VideoEnd::Hold)
+                    .then_some(playback.end_fade_ms);
+            }
+            Some(SourceKind::Audio { looping, .. }) => head.looping = *looping,
+            _ => {}
         }
+        head
     })
 }

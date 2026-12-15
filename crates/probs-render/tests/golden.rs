@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use probs_core::apply::apply;
 use probs_core::command::Command;
+use probs_core::ids::ThemeId;
 use probs_core::live::LiveState;
 use probs_core::model::Project;
 use probs_render::{Blend, Layer, Renderer, linear};
@@ -306,6 +307,62 @@ fn elements_hidden_by_the_theme_fade_in_with_it() {
     let end = program_pixel(&mut r, &project, &live, |s| s + 2000);
     assert!(near(half, [188, 0, 188, 255], 2), "half {half:?}");
     assert!(near(end, [0, 0, 255, 255], 2), "blue on top: {end:?}");
+}
+
+/// FB-29: a video that fades to black darkens over the fade before its
+/// cut-off point; one that fades to clear shows what is under it.
+#[test]
+fn videos_fade_to_black_or_clear_at_their_end() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    for json in [
+        r#"{"type":"source.create","name":"Clip","kind":{"type":"video","path":"/clip.mov","playback":{"out_ms":10000,"end":"fade_black","end_fade_ms":1000}}}"#,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"Clip"}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    let clip = project
+        .sources
+        .values()
+        .find(|s| s.name == "Clip")
+        .unwrap()
+        .id;
+    let green: Vec<u8> = [0, 255, 0, 255].repeat(16);
+    r.set_video_frame(clip, ThemeId::DEFAULT, 4, 4, &green);
+    r.set_video_length(clip, ThemeId::DEFAULT, 20_000);
+    live.media.insert(
+        clip,
+        probs_core::live::MediaLive {
+            position_ms: 0,
+            since_ms: 0,
+            playing: true,
+        },
+    );
+    let at = |r: &mut Renderer, project: &Project, live: &LiveState, now: u64| {
+        r.set_live_at(now, 0, live);
+        program_pixel(r, project, live, |_| now)
+    };
+    let before = at(&mut r, &project, &live, 5_000);
+    let half = at(&mut r, &project, &live, 9_500);
+    let after = at(&mut r, &project, &live, 10_500);
+    assert!(near(before, [0, 255, 0, 255], 2), "before {before:?}");
+    assert!(near(half, [0, 188, 0, 255], 3), "half {half:?}");
+    assert!(near(after, [0, 0, 0, 255], 1), "black {after:?}");
+
+    run(
+        &mut project,
+        &mut live,
+        &format!(
+            r#"{{"type":"source.update","source":"{clip}","kind":{{"type":"video","path":"/clip.mov","playback":{{"out_ms":10000,"end":"fade_clear","end_fade_ms":1000}}}}}}"#
+        ),
+    );
+    let half = at(&mut r, &project, &live, 9_500);
+    let after = at(&mut r, &project, &live, 10_500);
+    assert!(near(half, [188, 188, 0, 255], 3), "half over red {half:?}");
+    assert!(
+        near(after, [255, 0, 0, 255], 1),
+        "the red under it {after:?}"
+    );
 }
 
 #[test]

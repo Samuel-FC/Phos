@@ -126,6 +126,13 @@ pub enum RenderMessage {
         height: u32,
         bgra: Arc<Vec<u8>>,
     },
+    /// The length of a video source's file for a theme (FB-29: its end
+    /// fade and the video countdown).
+    VideoLength {
+        source: SourceId,
+        theme: ThemeId,
+        duration_ms: u64,
+    },
     /// The video source's file for a theme is no longer played.
     VideoGone(SourceId, ThemeId),
     /// The images of a slideshow folder, in show order.
@@ -484,6 +491,11 @@ impl Loop {
             } => self
                 .renderer
                 .set_video_frame(source, theme, width, height, &bgra),
+            RenderMessage::VideoLength {
+                source,
+                theme,
+                duration_ms,
+            } => self.renderer.set_video_length(source, theme, duration_ms),
             RenderMessage::VideoGone(source, theme) => self.renderer.remove_video(source, theme),
             RenderMessage::SlideFolder { folder, files } => {
                 self.renderer.set_slide_folder(folder, files);

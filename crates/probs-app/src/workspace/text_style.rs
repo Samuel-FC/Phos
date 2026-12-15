@@ -11,7 +11,7 @@ use probs_core::command::Ref;
 use probs_core::ids::{ItemId, SourceId};
 use probs_core::model::SourceKind;
 use probs_core::props::{PropValue, PropertyBag, Rgba, keys};
-use probs_core::timers::{ClockFormat, TimerFormat};
+use probs_core::timers;
 
 use super::{override_dot, prop_editor, section};
 use crate::i18n::t;
@@ -79,6 +79,9 @@ enum Editor {
         suffix: &'static str,
     },
     Choice(Vec<(String, &'static str)>),
+    /// A time format (FB-30): presets (value, label key), then Custom…
+    /// with a pattern field.
+    Format(&'static [(&'static str, &'static str)]),
     /// Colour and on/off use the generic editors.
     Plain,
 }
@@ -191,22 +194,19 @@ fn groups(kind: &SourceKind) -> Vec<(&'static str, bool, Vec<Row>)> {
                 row(
                     keys::FORMAT,
                     "style-format",
-                    Editor::Choice(
-                        TimerFormat::ALL
-                            .iter()
-                            .map(|f| {
-                                let label = match f {
-                                    TimerFormat::Auto => "timer-format-auto",
-                                    TimerFormat::Hours => "timer-format-hours",
-                                    TimerFormat::Minutes => "timer-format-minutes",
-                                };
-                                (f.as_str().to_owned(), label)
-                            })
-                            .collect(),
-                    ),
+                    Editor::Format(&timers::TIMER_PRESETS),
                 ),
                 row(keys::OVERRUN_COLOR, "style-overrun-colour", Editor::Plain),
             ],
+        )),
+        SourceKind::VideoCountdown { .. } => groups.push((
+            "style-timer",
+            true,
+            vec![row(
+                keys::FORMAT,
+                "style-format",
+                Editor::Format(&timers::TIMER_PRESETS),
+            )],
         )),
         SourceKind::Clock => groups.push((
             "style-clock",
@@ -214,20 +214,7 @@ fn groups(kind: &SourceKind) -> Vec<(&'static str, bool, Vec<Row>)> {
             vec![row(
                 keys::FORMAT,
                 "style-format",
-                Editor::Choice(
-                    ClockFormat::ALL
-                        .iter()
-                        .map(|f| {
-                            let label = match f {
-                                ClockFormat::H24 => "clock-format-24",
-                                ClockFormat::H24Seconds => "clock-format-24-seconds",
-                                ClockFormat::H12 => "clock-format-12",
-                                ClockFormat::H12Seconds => "clock-format-12-seconds",
-                            };
-                            (f.as_str().to_owned(), label)
-                        })
-                        .collect(),
-                ),
+                Editor::Format(&timers::CLOCK_PRESETS),
             )],
         )),
         SourceKind::StageMessage
@@ -289,8 +276,8 @@ fn groups(kind: &SourceKind) -> Vec<(&'static str, bool, Vec<Row>)> {
 fn built_in(kind: &SourceKind, key: &str) -> Option<PropValue> {
     match key {
         keys::FORMAT => Some(PropValue::Text(match kind {
-            SourceKind::Clock => ClockFormat::H24.as_str().into(),
-            _ => TimerFormat::Auto.as_str().into(),
+            SourceKind::Clock => timers::CLOCK_FORMAT.into(),
+            _ => timers::TIMER_FORMAT.into(),
         })),
         keys::OVERRUN_COLOR => Some(PropValue::Color(Rgba::rgb(0xff, 0x3b, 0x30))),
         keys::FADE_MS => Some(PropValue::Number(0.0)),
@@ -599,8 +586,62 @@ fn value_editor(
                 });
             picked
         }
+        (Editor::Format(presets), PropValue::Text(current)) => {
+            format_editor(ui, id, presets, current)
+        }
         _ => prop_editor(ui, id, value),
     }
+}
+
+/// A time format (FB-30): the presets, each shown with its example, and
+/// Custom…, which shows the pattern in a text field below.
+fn format_editor(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    presets: &[(&str, &'static str)],
+    current: &str,
+) -> Option<PropValue> {
+    let custom_key = id.with("custom");
+    let preset = presets.iter().find(|(v, _)| *v == current);
+    let mut custom = preset.is_none() || ui.data(|d| d.get_temp(custom_key).unwrap_or(false));
+    let mut picked = None;
+    ui.vertical(|ui| {
+        let shown = match preset {
+            Some((_, label)) if !custom => t(label),
+            _ => t("format-custom"),
+        };
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(shown)
+            .width(150.0)
+            .show_ui(ui, |ui| {
+                for (value, label) in presets {
+                    let on = !custom && *value == current;
+                    if ui.selectable_label(on, t(label)).clicked() {
+                        picked = Some(PropValue::Text((*value).to_owned()));
+                        custom = false;
+                    }
+                }
+                ui.separator();
+                if ui.selectable_label(custom, t("format-custom")).clicked() {
+                    custom = true;
+                }
+            });
+        if custom {
+            let mut text = current.to_owned();
+            let field = ui
+                .add(
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(150.0)
+                        .hint_text("hh:mm:ss"),
+                )
+                .on_hover_text(t("format-custom-hint"));
+            if field.changed() {
+                picked = Some(PropValue::Text(text));
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(custom_key, custom));
+    picked
 }
 
 #[cfg(test)]

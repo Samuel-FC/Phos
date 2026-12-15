@@ -704,7 +704,8 @@ pub fn apply(
         }
         Command::MediaPlay { source }
         | Command::MediaPause { source }
-        | Command::MediaRestart { source } => {
+        | Command::MediaRestart { source }
+        | Command::MediaSeek { source, .. } => {
             let id = resolve_source(project, source)?;
             if !matches!(
                 project.sources.get(&id).map(|s| &s.kind),
@@ -720,6 +721,11 @@ pub fn apply(
             let next = match command {
                 Command::MediaPlay { .. } => state.set_playing(true, now),
                 Command::MediaPause { .. } => state.set_playing(false, now),
+                Command::MediaSeek { position_ms, .. } => crate::live::MediaLive {
+                    position_ms: *position_ms,
+                    since_ms: now,
+                    playing: state.playing,
+                },
                 _ => crate::live::MediaLive::started(now),
             };
             live.media.insert(id, next);
@@ -894,6 +900,7 @@ pub fn apply(
             Reply::created(id)
         }
         Command::SourceCreate { name, kind, props } => {
+            check_kind(project, kind)?;
             let mut source = Source::new(non_empty(name)?, kind.clone());
             if let Some(props) = props {
                 source.props = source.props.merged(props);
@@ -905,6 +912,9 @@ pub fn apply(
         Command::SourceUpdate { source, name, kind } => {
             let id = resolve_source(project, source)?;
             let name = name.as_deref().map(non_empty).transpose()?;
+            if let Some(kind) = kind {
+                check_kind(project, kind)?;
+            }
             if let Some(kind) = kind
                 && kind.is_builtin()
                 && project.builtin(kind).is_some_and(|other| other != id)
@@ -1012,6 +1022,7 @@ pub fn apply(
             let screen = resolve_screen(project, screen)?;
             let scene = resolve_scene(project, scene)?;
             let name = name.as_deref().map(non_empty).transpose()?;
+            check_kind(project, kind)?;
             let source = if kind.is_builtin() {
                 builtin(project, kind, None)
             } else {
@@ -1478,6 +1489,22 @@ fn set_theme(
             });
         }
     }
+}
+
+/// Refuses an element that points at the wrong thing: a video countdown
+/// needs a video element (FB-29).
+fn check_kind(project: &Project, kind: &SourceKind) -> Result<(), CommandError> {
+    if let SourceKind::VideoCountdown { video } = kind
+        && !matches!(
+            project.sources.get(video).map(|s| &s.kind),
+            Some(SourceKind::Video { .. })
+        )
+    {
+        return Err(CommandError::invalid(
+            "a video countdown counts down a video element: choose one",
+        ));
+    }
+    Ok(())
 }
 
 /// A theme by "Default", name or id.
@@ -2510,6 +2537,62 @@ mod tests {
             f.run(serde_json::from_str(r#"{"type":"media.play","source":"Red"}"#).expect("json"))
                 .is_err()
         );
+    }
+
+    /// FB-29: trim points, the time left and the end fade's level; seeking;
+    /// a video countdown needs a video.
+    #[test]
+    fn videos_trim_fade_out_and_seek() {
+        use crate::model::{Playback, VideoEnd};
+        let p = Playback {
+            in_ms: 2_000,
+            out_ms: Some(8_000),
+            end: VideoEnd::FadeBlack,
+            end_fade_ms: 1_000,
+        };
+        assert_eq!(p.span(10_000), (2_000, 8_000));
+        assert_eq!(p.span(5_000), (2_000, 5_000), "a cut-off past the end");
+        assert_eq!(p.length(10_000), 6_000);
+        assert_eq!(p.left(10_000, 1_500, false), 4_500);
+        assert_eq!(p.left(10_000, 9_000, false), 0);
+        assert_eq!(p.left(10_000, 7_000, true), 5_000, "looping starts over");
+        assert!((p.end_level(10_000, 4_000, false) - 1.0).abs() < 1e-6);
+        assert!((p.end_level(10_000, 5_500, false) - 0.5).abs() < 1e-6);
+        assert!(p.end_level(10_000, 6_000, false).abs() < 1e-6);
+        assert!(
+            (p.end_level(10_000, 5_500, true) - 1.0).abs() < 1e-6,
+            "loops: no fade"
+        );
+        let hold = Playback::default();
+        assert!((hold.end_level(10_000, 10_000, false) - 1.0).abs() < 1e-6);
+        assert!(hold.is_default());
+
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"source.create","name":"Clip","kind":{"type":"video","path":"/clip.mp4","playback":{"in_ms":2000,"end":"fade_clear"}}}"#);
+        let clip = *f.project.sources.keys().next().expect("clip");
+        match &f.project.sources[&clip].kind {
+            SourceKind::Video { playback, .. } => {
+                assert_eq!(
+                    (playback.in_ms, playback.end, playback.end_fade_ms),
+                    (2000, VideoEnd::FadeClear, 1000)
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        f.ok(r#"{"type":"media.seek","source":"Clip","position_ms":1500}"#);
+        let state = f.live.media(clip);
+        assert_eq!(
+            (state.position_ms, state.playing),
+            (1500, false),
+            "paused where it was"
+        );
+        assert!(f.run(serde_json::from_str(r#"{"type":"source.create","name":"Bad","kind":{"type":"video_countdown","video":"00000000-0000-0000-0000-000000000000"}}"#).expect("json")).is_err());
+        f.ok(&format!(r#"{{"type":"source.create","name":"Left","kind":{{"type":"video_countdown","video":"{clip}"}}}}"#));
+        // An old project's video without playback still reads.
+        let old: SourceKind =
+            serde_json::from_str(r#"{"type":"video","path":"/a.mp4","looping":true}"#)
+                .expect("json");
+        assert!(matches!(old, SourceKind::Video { playback, .. } if playback.is_default()));
     }
 
     /// Samuel's case (FB-25): the sermon title shows on Clean only while
