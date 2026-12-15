@@ -131,12 +131,17 @@ fn on_air_by_screen(
     let mut on_air = BTreeMap::new();
     for screen in &project.screens {
         let slot = live.screen(screen.id);
-        let from = slot
-            .transition
-            .filter(|t| t.progress(now) < 1.0)
-            .and_then(|t| t.from);
+        let fading = slot.transition.filter(|t| t.progress(now) < 1.0);
+        let from = fading.and_then(|t| t.from.map(|s| (s, t.from_theme.unwrap_or(live.theme))));
         let mut sources = BTreeSet::new();
-        for scene in slot.program.into_iter().chain(from) {
+        // Each scene in the theme it shows in (FB-25: an element hidden in
+        // that theme is not on air).
+        for (scene, theme) in slot
+            .program
+            .map(|s| (s, live.theme))
+            .into_iter()
+            .chain(from)
+        {
             let Some(instance) = screen.instances.get(&scene) else {
                 continue;
             };
@@ -144,7 +149,7 @@ fn on_air_by_screen(
                 if project
                     .sources
                     .get(&item.source)
-                    .is_some_and(|s| wanted(&s.kind))
+                    .is_some_and(|s| s.shows_in(theme) && wanted(&s.kind))
                 {
                     sources.insert(item.source);
                 }

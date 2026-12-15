@@ -434,7 +434,20 @@ impl App {
                 simulated || snap.outputs.any_engaged(&snap.project, &snap.live);
         }
 
-        let raw_input = w.egui_state.take_egui_input(&w.window);
+        let mut raw_input = w.egui_state.take_egui_input(&w.window);
+        // FB-27: while files from Finder hover or drop, AppKit sends the
+        // window no mouse moves; put egui's pointer where the mouse is, so
+        // the target under it lights up and gets the drop.
+        let dragging_files = !raw_input.hovered_files.is_empty();
+        if (dragging_files || !raw_input.dropped_files.is_empty())
+            && let Some((x, y)) = probs_platform_macos::displays::mouse_in_window(w.window.as_ref())
+        {
+            let zoom = w.egui_ctx.zoom_factor();
+            raw_input.events.push(egui::Event::PointerMoved(egui::pos2(
+                x as f32 / zoom,
+                y as f32 / zoom,
+            )));
+        }
         let ui_state = &mut self.ui;
         let updates = &mut self.updates;
         let info = &w.info;
@@ -443,6 +456,11 @@ impl App {
             .run_ui(raw_input, |root| ui::show(root, ui_state, info, updates));
         w.egui_state
             .handle_platform_output(&w.window, output.platform_output);
+        if dragging_files {
+            // No events arrive during the drag: keep drawing so the
+            // highlight follows the mouse.
+            w.window.request_redraw();
+        }
         if std::mem::take(&mut self.ui.api.restart)
             && let Some(engine) = &self.engine
         {

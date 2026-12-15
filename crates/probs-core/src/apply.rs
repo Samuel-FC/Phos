@@ -547,6 +547,9 @@ pub fn apply(
             project.themes.retain(|t| t.id != id);
             for source in project.sources.values_mut() {
                 source.theme_files.remove(&id);
+                if let Some(themes) = &mut source.themes {
+                    themes.remove(&id);
+                }
             }
             for scene in &mut project.scenes {
                 scene
@@ -589,6 +592,19 @@ pub fn apply(
                 Some(path) => source.theme_files.insert(theme, path.clone()),
                 None => source.theme_files.remove(&theme),
             };
+            Reply::default()
+        }
+        Command::SourceSetThemes { source, themes } => {
+            let id = resolve_source(project, source)?;
+            let themes = themes
+                .as_ref()
+                .map(|refs| {
+                    refs.iter()
+                        .map(|r| resolve_theme(project, r))
+                        .collect::<Result<std::collections::BTreeSet<_>, _>>()
+                })
+                .transpose()?;
+            source_mut(project, id)?.themes = themes;
             Reply::default()
         }
         Command::SceneAddAction {
@@ -1448,10 +1464,9 @@ fn set_theme(
         };
         let changes = screen.instances.get(&program).is_some_and(|instance| {
             instance.items.iter().filter(|i| i.visible).any(|item| {
-                project
-                    .sources
-                    .get(&item.source)
-                    .is_some_and(|s| s.theme_key(old) != s.theme_key(theme))
+                project.sources.get(&item.source).is_some_and(|s| {
+                    s.theme_key(old) != s.theme_key(theme) || s.shows_in(old) != s.shows_in(theme)
+                })
             })
         });
         if changes {
@@ -2495,6 +2510,77 @@ mod tests {
             f.run(serde_json::from_str(r#"{"type":"media.play","source":"Red"}"#).expect("json"))
                 .is_err()
         );
+    }
+
+    /// Samuel's case (FB-25): the sermon title shows on Clean only while
+    /// Sermon is on air; switching themes crossfades it; deleting the theme
+    /// leaves it on no theme; and a video hidden by the theme is not on air.
+    #[test]
+    fn elements_show_on_the_themes_they_are_set_to() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Clean"}"#);
+        f.ok(r#"{"type":"theme.create","name":"Sermon"}"#);
+        f.ok(r#"{"type":"theme.create","name":"Worship"}"#);
+        f.ok(r#"{"type":"item.create","screen":"Wall","scene":"Clean","kind":{"type":"text"},"name":"Title"}"#);
+        f.ok(
+            r#"{"type":"source.create","name":"Clip","kind":{"type":"video","path":"/clip.mp4"}}"#,
+        );
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Clean","source":"Clip"}"#);
+        let source = |f: &Fixture, name: &str| {
+            f.project
+                .sources
+                .values()
+                .find(|s| s.name == name)
+                .expect("element")
+                .clone()
+        };
+        let title = source(&f, "Title");
+        let clip = source(&f, "Clip").id;
+        assert_eq!(title.themes, None, "all themes by default");
+        f.ok(r#"{"type":"source.set_themes","source":"Title","themes":["Sermon"]}"#);
+        f.ok(r#"{"type":"source.set_themes","source":"Clip","themes":["default","Worship"]}"#);
+        let sermon = f.project.themes[0].id;
+        let worship = f.project.themes[1].id;
+        let title = source(&f, "Title");
+        assert!(
+            !title.shows_in(ThemeId::DEFAULT) && title.shows_in(sermon) && !title.shows_in(worship)
+        );
+        assert!(
+            f.run(
+                serde_json::from_str(
+                    r#"{"type":"source.set_themes","source":"Title","themes":["Nope"]}"#
+                )
+                .expect("json")
+            )
+            .is_err()
+        );
+
+        f.ok(r#"{"type":"scene.take","scene":"Clean"}"#);
+        let wall = f.project.screens[0].id;
+        assert!(f.live.media(clip).playing, "the clip shows on Default");
+        f.ok(r#"{"type":"theme.set","theme":"Sermon"}"#);
+        let t = f.live.screen(wall).transition.expect("the title fades in");
+        assert_eq!(t.from_theme, Some(ThemeId::DEFAULT));
+        assert!(
+            crate::live::media_on_air(&f.project, &f.live).contains(&clip),
+            "still on air while it fades out in the old theme"
+        );
+        f.ok(r#"{"type":"project.update","transition":{"kind":"cut","duration_ms":0}}"#);
+        f.ok(r#"{"type":"theme.set","theme":"Worship"}"#);
+        assert!(
+            f.live.screen(wall).transition.is_some(),
+            "a theme change that shows or hides an element is a take"
+        );
+        f.ok(r#"{"type":"theme.set","theme":"Sermon"}"#);
+        assert!(!crate::live::media_on_air(&f.project, &f.live).contains(&clip));
+        assert!(!f.live.media.contains_key(&clip), "off air: stopped");
+
+        f.ok(r#"{"type":"theme.delete","theme":"Sermon"}"#);
+        let title = source(&f, "Title");
+        assert_eq!(title.themes, Some(Default::default()), "on no theme now");
+        f.ok(r#"{"type":"source.set_themes","source":"Title"}"#);
+        assert_eq!(source(&f, "Title").themes, None, "back to all themes");
     }
 
     /// Samuel's case (FB-20): one background element on every scene, with a

@@ -222,6 +222,16 @@ pub enum Command {
         #[serde(default)]
         path: Option<PathBuf>,
     },
+    /// Shows an element only while one of `themes` is on air ("Default",
+    /// names or ids), in every scene that uses it (FB-25). Without
+    /// `themes` it shows on all themes (the default); an empty list hides
+    /// it on every theme.
+    #[serde(rename = "source.set_themes")]
+    SourceSetThemes {
+        source: Ref,
+        #[serde(default)]
+        themes: Option<Vec<Ref>>,
+    },
     /// Adds an action to a scene, run when the scene goes on air (a take,
     /// or a click in Direct mode): once per take, also across linked
     /// screens. Without `index`, at the end.

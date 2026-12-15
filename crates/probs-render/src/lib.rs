@@ -569,11 +569,15 @@ impl Renderer {
             return Vec::new();
         };
         let mut layers = Vec::with_capacity(instance.items.len());
-        for item in instance
-            .items
-            .iter()
-            .filter(|i| i.visible && i.opacity > 0.0)
-        {
+        let theme = self.theme;
+        for item in instance.items.iter().filter(|i| {
+            i.visible
+                && i.opacity > 0.0
+                && project
+                    .sources
+                    .get(&i.source)
+                    .is_none_or(|s| s.shows_in(theme))
+        }) {
             match project.sources.get(&item.source).map(|s| &s.kind) {
                 Some(SourceKind::Slideshow { .. }) => self.slide_layers(project, item, &mut layers),
                 Some(SourceKind::StageMessage) => self.message_layers(project, item, &mut layers),
