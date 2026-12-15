@@ -176,7 +176,7 @@ impl Workspace {
         }
     }
 
-    fn notice(&mut self, text: String) {
+    pub(super) fn notice(&mut self, text: String) {
         self.notice = Some((text, std::time::Instant::now()));
     }
 }

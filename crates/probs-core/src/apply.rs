@@ -896,7 +896,15 @@ pub fn apply(
         // A built-in element exists once: "creating" one gives the one there
         // is (made now if needed), so older scripts keep working.
         Command::SourceCreate { name, kind, props } if kind.is_builtin() => {
-            let id = builtin(project, kind, Some(&non_empty(name)?));
+            let name = non_empty(name)?;
+            let id = builtin(project, kind, Some(&name));
+            // Every project has it from the start (FB-35): one never renamed
+            // takes the name, as it would have when made here.
+            if let Some(source) = project.sources.get_mut(&id)
+                && source.name == kind.label()
+            {
+                source.name = name;
+            }
             Reply::created(id)
         }
         Command::SourceCreate { name, kind, props } => {
@@ -2222,7 +2230,8 @@ mod tests {
             .values()
             .map(|s| s.name.as_str())
             .collect();
-        assert_eq!(names, ["Lyrics (current)", "Text", "Title"]);
+        // Never renamed, it took the name source.create gave (FB-35).
+        assert_eq!(names, ["Lyrics 2", "Text", "Title"]);
     }
 
     #[test]
@@ -2269,7 +2278,14 @@ mod tests {
             ))
             .unwrap();
         f.project.tidy();
-        assert_eq!(f.project.sources.len(), 1);
+        let lyrics = f
+            .project
+            .sources
+            .values()
+            .filter(|s| matches!(s.kind, SourceKind::LyricsCurrent));
+        assert_eq!(lyrics.count(), 1);
+        // Every built-in is there after tidying (FB-35).
+        assert_eq!(f.project.sources.len(), SourceKind::builtins().len());
         let item = f.project.item(id.parse().unwrap()).unwrap().2;
         assert_eq!(item.source, keep);
         // It still shows at 40, now as its own override.

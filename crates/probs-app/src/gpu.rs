@@ -1090,6 +1090,23 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "video-inspector");
 
+        // FB-29: the video countdown's Inspector, with its Text style.
+        let countdown: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"source.create","name":"Clip countdown",
+            "kind":{"type":"video_countdown","video":clip.to_string()}}))
+        .unwrap();
+        let countdown: probs_core::ids::SourceId = h
+            .execute(countdown, probs_core::Origin::Ui)
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(countdown);
+        }
+        show(&mut workspace, &mut new_updates(), "video-countdown");
+
         // Themes (FB-20): two themes, the logo with a Sermon file, the
         // Worship scene setting Sermon and starting the walk-in countdown.
         let sermon = h

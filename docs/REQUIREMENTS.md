@@ -171,6 +171,11 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-15 | FB-31: grabbing layers in the canvas editor | The **selected** layer acts as the top layer for grabbing (not visually): a drag inside it moves it, even when another layer (a PNG with transparency) is on top. Nothing else changes about which layer a click picks ("Only the selected one"). |
 | 2026-12-15 | FB-31: locked layers | A **locked** layer can't be selected by clicking in the canvas, only in the Layers pane. |
 | 2026-12-15 | FB-31: layers off the canvas | The canvas editor **zooms out just enough to show every layer**, with the canvas outlined, so a layer moved off the canvas can be grabbed and moved back. |
+| 2026-12-15 | FB-32: what Copy Format copies | **Style + size + position**: every style property (font, size, colours, outline, shadow, box, alignment, time format, …) and, from a layer, its X, Y, width, height, rotation, crop, opacity and blend. Its text and file stay. Pasted onto an element in the library only the style applies (elements have no position). |
+| 2026-12-15 | FB-32: which items take it | The same type (image to image, video to video, …), and **the text kinds share** one style: text, lyrics, Bible, timers, clocks, the stage message and the video countdown. Settings only one kind has (a clock's format on a timer, lyrics' lines) are left out. |
+| 2026-12-15 | FB-33: scene selection on linked screens | **Follow on click only**: clicking a scene on a linked screen selects it on every linked screen that has it (not excluded), so all Layers panes show it. Takes from elsewhere (Transition, Companion, web remote) leave the selections as they are. |
+| 2026-12-15 | FB-34: Transition All in Direct mode | Hidden while no screen is in Studio mode (each screen's own mode, or the project's): in Direct mode a click already goes live. |
+| 2026-12-15 | FB-35: built-in elements in the library | **All built-ins** always exist in every project and show in the Elements library: Lyrics (current, next), Bible (verse, reference) and the Stage message under Text, the Clock under Timer. None can be newly made, duplicated or deleted. |
 
 ## 3. Derived functional rules
 
