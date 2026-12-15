@@ -750,8 +750,9 @@ mod tests {
             SourceKind::Clock,
             SourceKind::StageMessage,
             SourceKind::VideoCountdown {
-                video: probs_core::ids::SourceId::new(),
+                video: Some(probs_core::ids::SourceId::new()),
             },
+            SourceKind::VideoCountdown { video: None },
         ];
         for kind in &kinds {
             assert!(is_text(kind));

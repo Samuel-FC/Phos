@@ -150,6 +150,10 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Inspector → Input:** a camera's device and **format** ("Device default", or e.g. "1920×1080 · 50 fps"); a capture's display or window and **Show pointer**; an NDI input's source. Below it, the state: a green dot with the picture size when live, or Starting…, No signal, Not connected, Camera / Screen Recording access is off (with **Open System Settings**), NDI Runtime not installed (with **Download…**), Not in a scene (an input runs while it is placed in a scene). Choosing another device renames an element still named after the old one.
 - **NDI out:** a screen's settings have **Add NDI** (once per screen): the output is "NDI · ProBS – <screen>", engaged and disengaged like a display; on air it shows how many receivers watch.
 
+## Implemented (feedback batch N, rc.18 and v0.8.0)
+- **Hide after, follow-up (FB-36):** once a layer has faded out on air, its row in the layer list is greyed and italic, like a layer the theme hides. Its tooltip says "Faded out on air: it hides 30 s after its scene went on air" (before that: "Fades out 30 s after its scene goes on air").
+- **Video countdown of any video (FB-29):** + ▸ Timer ▸ Video countdown ▸ **Any video on air**, and the same choice at the top of the Inspector's "Shows". It counts down whichever video is on air; with several, the one with the most time left.
+
 ## Implemented (feedback batch M, rc.17)
 - **Hide after (FB-36):** a layer's Inspector, under Opacity: **Hide after** [30.0 s] fade [1.0 s]. On air, the layer fades out that long after its scene went on air, and the rest of the scene stays. The next time the scene goes on air it shows again. Preview, the monitors' preview and Edit Canvas always show it. Every kind of layer has it.
 - **Web remote in Direct mode (FB-37):** no TRANSITION ALL while no screen is in Studio mode, and no PREVIEW tag from screens in Direct mode.

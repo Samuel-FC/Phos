@@ -860,9 +860,12 @@ pub enum SourceKind {
         timer: TimerId,
     },
     /// The time left of a video (FB-29) while it is on air on any screen,
-    /// counting down to its cut-off point; blank otherwise.
+    /// counting down to its cut-off point; blank otherwise. Without a
+    /// video it counts down whichever video is on air, the one with the
+    /// most time left when there are several.
     VideoCountdown {
-        video: SourceId,
+        #[serde(default)]
+        video: Option<SourceId>,
     },
     /// The time of day.
     Clock,

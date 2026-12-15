@@ -732,23 +732,14 @@ impl Renderer {
 
     /// A video countdown's seconds left (FB-29), rounded up: None (blank)
     /// while the video is not on air or its length is not known yet.
-    fn countdown_text(&mut self, project: &Project, video: SourceId) -> Option<i64> {
-        let source = project.sources.get(&video)?;
-        let SourceKind::Video {
-            looping, playback, ..
-        } = &source.kind
-        else {
-            return None;
-        };
+    fn countdown_text(&mut self, project: &Project, video: Option<SourceId>) -> Option<i64> {
         // On air on a screen: not merely played or scrubbed in the Inspector.
-        if !probs_core::live::media_on_air(project, &self.live).contains(&video) {
-            return None;
-        }
-        let state = self.live.media(video);
-        let theme = source.theme_key(self.live.theme);
-        let duration = *self.video_lengths.get(&(video, theme))?;
-        let left = playback.left(duration, state.media_ms(self.now_ms), *looping);
-        if state.playing {
+        // For "any video", the one with the most time left.
+        let (left, playing) = probs_core::live::countdown_videos(project, &self.live, video)
+            .into_iter()
+            .filter_map(|video| self.time_left(project, video))
+            .max_by_key(|(left, _)| *left)?;
+        if playing {
             let next = match left % 1000 {
                 0 => 1000,
                 n => n,
@@ -756,6 +747,22 @@ impl Renderer {
             self.wake_at(self.now_ms + next);
         }
         i64::try_from(left.div_ceil(1000)).ok()
+    }
+
+    /// A video's time left to its cut-off point, and whether it plays.
+    fn time_left(&self, project: &Project, video: SourceId) -> Option<(u64, bool)> {
+        let source = project.sources.get(&video)?;
+        let SourceKind::Video {
+            looping, playback, ..
+        } = &source.kind
+        else {
+            return None;
+        };
+        let state = self.live.media(video);
+        let theme = source.theme_key(self.live.theme);
+        let duration = *self.video_lengths.get(&(video, theme))?;
+        let left = playback.left(duration, state.media_ms(self.now_ms), *looping);
+        Some((left, state.playing))
     }
 
     /// An image fitted inside an item's rectangle, centred.
