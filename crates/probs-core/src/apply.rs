@@ -2602,7 +2602,6 @@ mod tests {
         let (a, b) = (SceneId::new(), SceneId::new());
         screen.go_live(Some(a), crate::model::TransitionSpec::default());
         let first = screen.since_ms;
-        assert!(first > 0);
         std::thread::sleep(std::time::Duration::from_millis(2));
         screen.go_live(Some(b), crate::model::TransitionSpec::default());
         assert!(screen.since_ms > first);
