@@ -385,6 +385,8 @@ impl Workspace {
             let ids = picked.iter().map(|i| i.id).collect();
             self.copy_layers(ui.ctx(), &snap.project, ids);
         }
+        let ids: Vec<ItemId> = picked.iter().map(|i| i.id).collect();
+        self.picked_format_menu(ui, &ids);
         ui.separator();
         type Set = fn(&mut Command, bool);
         type Applies = fn(&SceneItem) -> bool;
@@ -509,6 +511,7 @@ impl Workspace {
                 .collect();
             self.run_batch(commands);
         }
+        self.picked_elements_format_menu(ui, &picked);
         ui.separator();
         let delete = tf("delete-elements", &[("count", &picked.len())]);
         if ui

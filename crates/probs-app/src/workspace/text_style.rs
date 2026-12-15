@@ -29,7 +29,22 @@ pub(super) fn is_text(kind: &SourceKind) -> bool {
             | SourceKind::LyricsNext
             | SourceKind::BibleVerse
             | SourceKind::BibleReference
+            | SourceKind::VideoCountdown { .. }
     )
+}
+
+/// The style keys an element of `kind` has (FB-32), as its Text style
+/// section lists them.
+pub(super) fn style_keys(kind: &SourceKind) -> Vec<&'static str> {
+    groups(kind)
+        .into_iter()
+        .flat_map(|(_, _, rows)| rows.into_iter().map(|row| row.key))
+        .collect()
+}
+
+/// A style value from `props`, or the built-in one where none is set.
+pub(super) fn style_value(kind: &SourceKind, props: &PropertyBag, key: &str) -> Option<PropValue> {
+    props.get(key).cloned().or_else(|| built_in(kind, key))
 }
 
 /// The keys this section edits; the generic property list leaves them out.
@@ -734,6 +749,9 @@ mod tests {
             },
             SourceKind::Clock,
             SourceKind::StageMessage,
+            SourceKind::VideoCountdown {
+                video: probs_core::ids::SourceId::new(),
+            },
         ];
         for kind in &kinds {
             assert!(is_text(kind));

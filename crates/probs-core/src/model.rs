@@ -152,6 +152,7 @@ impl Project {
         screen.instances.insert(scene.id, SceneInstance::default());
         project.scenes.push(scene);
         project.screens.push(screen);
+        project.tidy();
         project
     }
 
@@ -225,7 +226,19 @@ impl Project {
     /// that is loaded or started.
     pub fn tidy(&mut self) {
         self.merge_builtins();
+        self.add_builtins();
         self.order_scenes();
+    }
+
+    /// Every built-in element exists from the start (FB-35), so the library
+    /// lists them; none can be made, copied or deleted.
+    fn add_builtins(&mut self) {
+        for kind in SourceKind::builtins() {
+            if self.builtin(&kind).is_none() {
+                let source = Source::new(kind.label(), kind);
+                self.sources.insert(source.id, source);
+            }
+        }
     }
 
     fn merge_builtins(&mut self) {
@@ -1000,7 +1013,7 @@ impl SourceKind {
     /// Built-in elements exist once per project (FB-09): each shows one
     /// thing (the lyrics, the verse, the clock, the stage message), so more
     /// than one would only differ in style, which is set per placement.
-    /// They are placed with + in a scene, not kept in the library.
+    /// Every project has them from the start, listed in the library (FB-35).
     pub fn is_builtin(&self) -> bool {
         matches!(
             self,
@@ -1011,6 +1024,18 @@ impl SourceKind {
                 | Self::BibleVerse
                 | Self::BibleReference
         )
+    }
+
+    /// The built-in kinds, one element each per project.
+    pub fn builtins() -> [Self; 6] {
+        [
+            Self::LyricsCurrent,
+            Self::LyricsNext,
+            Self::BibleVerse,
+            Self::BibleReference,
+            Self::StageMessage,
+            Self::Clock,
+        ]
     }
 
     /// Whether both are the same kind, whatever their settings.

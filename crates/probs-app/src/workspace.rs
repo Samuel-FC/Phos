@@ -45,6 +45,7 @@ use probs_platform_macos::audio::AudioDevice;
 mod audio;
 mod bible;
 mod drop;
+mod format;
 mod icons;
 mod inputs;
 mod lyrics;
@@ -244,6 +245,8 @@ pub(crate) struct Workspace {
     pub(crate) hover_files_for_test: bool,
     /// A message for the status bar, e.g. a refused command.
     pub(crate) notice: Option<(String, Instant)>,
+    /// The format Copy Format took (FB-32).
+    format: Option<format::CopiedFormat>,
     /// Files from Finder this frame (FB-27).
     files: drop::FileDrop,
     /// A one-off message shown as a dialog (e.g. restored changes).
@@ -328,6 +331,7 @@ impl Workspace {
             #[cfg(test)]
             hover_files_for_test: false,
             notice: None,
+            format: None,
             files: drop::FileDrop::default(),
             dialog: None,
             file_request: None,
@@ -632,6 +636,7 @@ impl Workspace {
             self.run(Command::ItemRemove { item });
         }
         self.clipboard_keys(ctx, snap);
+        self.format_keys(ctx, snap);
         self.slide_keys(ctx, snap);
     }
 
@@ -687,7 +692,13 @@ impl Workspace {
                             .strong(),
                     )
                     .fill(palette::LIVE);
-                    if ui.add(all).clicked() {
+                    // FB-34: in Direct mode a click already goes live.
+                    let studio = snap
+                        .project
+                        .screens
+                        .iter()
+                        .any(|s| snap.project.mode_of(s) == probs_core::model::Mode::Studio);
+                    if studio && ui.add(all).clicked() {
                         self.run(Command::TransitionAll);
                     }
                     if ui.button(t("clear-all")).clicked() {
@@ -795,6 +806,19 @@ impl Workspace {
                     }
                 });
             });
+    }
+
+    /// Selects a scene in a column; on a linked screen in every linked
+    /// column that has it, so all Layers panes show it (FB-33).
+    fn select_scene(&mut self, project: &Project, screen: &Screen, scene: SceneId) {
+        self.editing.insert(screen.id, scene);
+        if screen.linked && !screen.excludes(scene) {
+            for other in &project.screens {
+                if other.linked && !other.excludes(scene) {
+                    self.editing.insert(other.id, scene);
+                }
+            }
+        }
     }
 
     /// The scene whose layers a column shows: the one picked there, else
@@ -1055,7 +1079,7 @@ impl Workspace {
                 .click_scene(screen.id, scene.id, &order, modifiers)
         };
         if plain {
-            self.editing.insert(screen.id, scene.id);
+            self.select_scene(project, screen, scene.id);
             self.active_screen = Some(screen.id);
             if !excluded {
                 self.run(Command::SceneCue {
@@ -1593,12 +1617,7 @@ impl Workspace {
         }
         ui.separator();
         ui.menu_button(t("from-library"), |ui| {
-            let elements: Vec<&Source> = snap
-                .project
-                .sources
-                .values()
-                .filter(|s| !s.kind.is_builtin())
-                .collect();
+            let elements: Vec<&Source> = snap.project.sources.values().collect();
             if elements.is_empty() {
                 ui.label(
                     RichText::new(t("no-elements"))
@@ -1956,6 +1975,8 @@ impl Workspace {
                     let snap = self.engine.snapshot();
                     self.paste_buttons(ui, &snap, screen.id, scene);
                 }
+                ui.separator();
+                self.layer_format_menu(ui, project, item.id);
                 ui.separator();
                 if ui
                     .add_enabled(index + 1 < count, egui::Button::new(t("bring-forward")))
@@ -2815,10 +2836,11 @@ impl Workspace {
             .project
             .sources
             .values()
-            .filter(|s| !s.kind.is_builtin() && self.element_filter.matches(&s.kind))
+            .filter(|s| self.element_filter.matches(&s.kind))
             .filter(|s| search.is_empty() || s.name.to_lowercase().contains(&search))
             .collect();
-        let none_yet = !snap.project.sources.values().any(|s| !s.kind.is_builtin());
+        // The built-in elements are always there (FB-35).
+        let none_yet = snap.project.sources.is_empty();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for source in shown.iter().copied() {
@@ -2943,7 +2965,9 @@ impl Workspace {
                 text: source.name.clone(),
             });
         }
-        if ui.button(t("duplicate-element")).clicked() {
+        // A built-in element exists once: no copies, no deleting (FB-35).
+        let builtin = source.kind.is_builtin();
+        if !builtin && ui.button(t("duplicate-element")).clicked() {
             ui.close();
             if let Some(reply) = self.run(Command::SourceDuplicate {
                 source: Ref::from(source.id),
@@ -2953,6 +2977,8 @@ impl Workspace {
                 self.selected_item = None;
             }
         }
+        ui.separator();
+        self.element_format_menu(ui, source);
         // The scenes using it; clicking one shows its layers on the
         // screens that show the element.
         let used: Vec<(&SceneDef, Vec<ScreenId>)> = project
@@ -2987,6 +3013,9 @@ impl Workspace {
                 }
             }
         });
+        if builtin {
+            return;
+        }
         ui.separator();
         if ui
             .button(t("delete-element"))
@@ -3371,13 +3400,25 @@ impl ElementFilter {
     fn matches(self, kind: &SourceKind) -> bool {
         match self {
             Self::All => true,
-            Self::Text => matches!(kind, SourceKind::Text),
+            // The built-in text elements are text too (FB-35).
+            Self::Text => matches!(
+                kind,
+                SourceKind::Text
+                    | SourceKind::StageMessage
+                    | SourceKind::LyricsCurrent
+                    | SourceKind::LyricsNext
+                    | SourceKind::BibleVerse
+                    | SourceKind::BibleReference
+            ),
             Self::Image => matches!(kind, SourceKind::Image { .. }),
             Self::Video => matches!(kind, SourceKind::Video { .. }),
             Self::Audio => matches!(kind, SourceKind::Audio { .. }),
             Self::Slideshow => matches!(kind, SourceKind::Slideshow { .. }),
             Self::Colour => matches!(kind, SourceKind::Color),
-            Self::Timer => matches!(kind, SourceKind::Timer { .. }),
+            Self::Timer => matches!(
+                kind,
+                SourceKind::Timer { .. } | SourceKind::Clock | SourceKind::VideoCountdown { .. }
+            ),
             Self::Inputs => crate::inputs::is_input(kind),
         }
     }
@@ -4042,7 +4083,8 @@ mod tests {
             let items = snap.project.screen(screen).unwrap().instances[&scene]
                 .items
                 .clone();
-            (items, snap.project.sources.len())
+            let made = snap.project.sources.values();
+            (items, made.filter(|s| !s.kind.is_builtin()).count())
         };
         frame(
             &ctx,
@@ -4075,6 +4117,43 @@ mod tests {
 
     /// FB-18 follow-up: ⌘C with several layers picked copies them all;
     /// ⌘V pastes them in their order as one undo step, and picks them.
+    #[test]
+    fn a_scene_click_selects_it_on_every_linked_screen() {
+        let (_engine, mut workspace, _) = workspace();
+        let h = workspace.engine().clone();
+        for json in [
+            r#"{"type":"screen.create","name":"Side"}"#,
+            r#"{"type":"screen.create","name":"Stage"}"#,
+            r#"{"type":"screen.update","screen":"Stage","linked":false}"#,
+            r#"{"type":"scene.create","name":"Sermon"}"#,
+        ] {
+            h.execute(serde_json::from_str(json).unwrap(), Origin::Ui)
+                .unwrap();
+        }
+        let snap = h.snapshot();
+        let project = &snap.project;
+        let screen = |name: &str| project.screens.iter().find(|s| s.name == name).unwrap();
+        let scene = |name: &str| project.scenes.iter().find(|s| s.name == name).unwrap().id;
+        let (welcome, sermon) = (scene("Welcome"), scene("Sermon"));
+        for name in ["Wall", "Side", "Stage"] {
+            workspace.select_scene(project, screen(name), welcome);
+        }
+        workspace.select_scene(project, screen("Wall"), sermon);
+        let shown = |w: &Workspace, name: &str| w.shown_scene(&snap, screen(name).id);
+        assert_eq!(shown(&workspace, "Wall"), Some(sermon));
+        assert_eq!(shown(&workspace, "Side"), Some(sermon), "linked: follows");
+        assert_eq!(
+            shown(&workspace, "Stage"),
+            Some(welcome),
+            "not linked: stays"
+        );
+        // An unlinked screen's click stays its own.
+        workspace.select_scene(project, screen("Stage"), sermon);
+        workspace.select_scene(project, screen("Side"), welcome);
+        assert_eq!(shown(&workspace, "Wall"), Some(welcome));
+        assert_eq!(shown(&workspace, "Stage"), Some(sermon));
+    }
+
     #[test]
     fn picked_layers_copy_and_paste_together() {
         let (_engine, mut workspace, title) = workspace();
@@ -4198,7 +4277,8 @@ mod tests {
                 .iter()
                 .map(|i| snap.project.sources[&i.source].name.clone())
                 .collect();
-            (names, snap.project.sources.len())
+            let made = snap.project.sources.values();
+            (names, made.filter(|s| !s.kind.is_builtin()).count())
         };
         let (names, sources) = layers();
         assert_eq!(names, ["Title", "a", "b", "c", "Announcements"]);
