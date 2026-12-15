@@ -203,8 +203,8 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-35 | Built-in elements in the library | Core Model | L (rc.16) | Every project has its built-in elements from the start; the library lists them (Text, Timer). |
 | FB-36 | Hide after x seconds | Render Engine | M (rc.17) | A layer fades out a set time after its scene went on air (a livestream banner for 30 s). Follow-up N (rc.18): its layer row greys out once it has faded. |
 | FB-37 | Web remote in Direct mode | UI/UX | M (rc.17) | The remote hides Transition All and the PREVIEW tag in Direct mode. |
-| FB-38 | Text additions | Core Model | O (rc.19) | Text can be empty; text from outside (a URL that ProBS fetches, or pushed through the API); padding in Text style ▸ Layout. |
-| FB-39 | Enter saves a rename | UI/UX | O (rc.19) | Return saves and closes every name popup, and Escape cancels. |
+| FB-38 | Text additions | Core Model | O (v0.9.0-rc.1) | Text can be empty; text from outside (a URL that ProBS fetches, or pushed through the API); padding in Text style ▸ Layout. |
+| FB-39 | Enter saves a rename | UI/UX | O (v0.9.0-rc.1) | Return saves and closes every name popup, and Escape cancels. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
