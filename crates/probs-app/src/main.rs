@@ -9,13 +9,16 @@
 mod api_host;
 mod api_ui;
 mod canvas_editor;
+mod decklink;
 mod fonts;
 mod gpu;
 mod i18n;
+mod inputs;
 mod licences;
 mod logging;
 mod media;
 mod menu;
+mod ndi_out;
 mod outputs;
 #[cfg(target_os = "macos")]
 mod permissions_ui;

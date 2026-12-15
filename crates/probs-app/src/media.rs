@@ -10,6 +10,10 @@
 //! Videos (M2-06) get one player per source while a scene with them is on a
 //! program, a preview or fading out; the player follows the video's
 //! position in the live state.
+//!
+//! Live inputs (M7, [`crate::inputs`]), NDI outputs ([`crate::ndi_out`]) and
+//! DeckLink outputs ([`crate::decklink`])
+//! follow the project on the same thread.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -18,20 +22,25 @@ use std::time::Duration;
 
 use probs_core::Snapshot;
 use probs_core::clock;
-use probs_core::ids::SourceId;
+use probs_core::ids::{OutputId, ScreenId, SourceId, ThemeId};
 use probs_core::live::LiveState;
 use probs_core::model::{Project, SourceKind};
 use probs_media::video::PlayheadFn;
 use probs_media::{Listing, Playhead, SlideFolders, VideoEvent, VideoOpener, VideoPlayer};
 use probs_platform_macos::audio::AudioDevice;
 
-use crate::sound::Sound;
+use crate::decklink::{DeckLinkOutStatus, DeckLinkOutStatuses, DeckLinkOutputs};
+use crate::inputs::{
+    DeviceLists, Devices, InputStatus, InputStatuses, Inputs, SoundIn, SoundStatuses,
+};
+use crate::ndi_out::{NdiOutStatus, NdiOutStatuses, NdiOutputs};
+use crate::sound::{Levels, Sound};
 
 use crossbeam_channel::Sender;
 use probs_core::EngineHandle;
 use probs_media::{ImageDecoder, ImageLoader, MediaStatus, MediaUpdate};
 use probs_render::Renderer;
-use probs_render::thread::RenderMessage;
+use probs_render::thread::{Editor, RenderMessage};
 use winit::event_loop::EventLoopProxy;
 
 use crate::shell::UserEvent;
@@ -55,22 +64,51 @@ pub(crate) struct Media {
     folders: Arc<SlideFolders>,
     videos: PlayStatuses,
     audio_devices: Arc<Mutex<Vec<AudioDevice>>>,
+    levels: Levels,
+    inputs: InputStatuses,
+    input_sounds: SoundStatuses,
+    ndi_outputs: NdiOutStatuses,
+    decklink_outputs: DeckLinkOutStatuses,
+    devices: DeviceLists,
 }
 
 impl Media {
     pub(crate) fn start(
         engine: &EngineHandle,
         render: Sender<RenderMessage>,
+        editor: Editor,
         repaint: EventLoopProxy<UserEvent>,
     ) -> Self {
         let decoder: Arc<dyn ImageDecoder> = Arc::new(probs_platform_macos::image::ImageIo);
+        let cameras: Arc<dyn probs_media::Cameras> =
+            Arc::new(probs_platform_macos::camera::AvCameras);
+        let screens: Arc<dyn probs_media::Screens> =
+            Arc::new(probs_platform_macos::screen::ScreenCaptureKit);
+        let input_statuses: InputStatuses = Arc::default();
+        let sound_statuses: SoundStatuses = Arc::default();
+        let ndi_statuses: NdiOutStatuses = Arc::default();
+        let decklink_statuses: DeckLinkOutStatuses = Arc::default();
+        let devices = DeviceLists::start(Arc::clone(&cameras), Arc::clone(&screens));
+        let mut inputs = Inputs::new(
+            cameras,
+            screens,
+            render.clone(),
+            editor,
+            Arc::clone(&input_statuses),
+            Arc::clone(&sound_statuses),
+        );
+        let mut ndi_outputs = NdiOutputs::new(render.clone(), Arc::clone(&ndi_statuses));
+        let mut decklink_outputs =
+            DeckLinkOutputs::new(render.clone(), Arc::clone(&decklink_statuses));
         let opener: Arc<dyn VideoOpener> = Arc::new(probs_platform_macos::video::AvFoundation);
         let videos: PlayStatuses = Arc::default();
         let audio_devices: Arc<Mutex<Vec<AudioDevice>>> = Arc::default();
+        let levels: Levels = Arc::default();
         let mut sound = Sound::new(
             engine.clone(),
             Arc::clone(&videos),
             Arc::clone(&audio_devices),
+            Arc::clone(&levels),
             repaint.clone(),
         );
         let mut players = Players {
@@ -83,6 +121,7 @@ impl Media {
         };
         let to_render = render.clone();
         let folder_repaint = repaint.clone();
+        let follow_repaint = repaint.clone();
         let folders = Arc::new(SlideFolders::start(Box::new(move |folder, files| {
             let _ = to_render.send(RenderMessage::SlideFolder {
                 folder: folder.to_path_buf(),
@@ -145,7 +184,13 @@ impl Media {
                         last_images = images;
                     }
                     players.follow(&snap);
-                    sound.follow(&snap);
+                    let changed = inputs.follow(&snap)
+                        | ndi_outputs.follow(&snap)
+                        | decklink_outputs.follow(&snap);
+                    sound.follow(&snap, &ndi_outputs.buses(), &inputs.voices());
+                    if changed {
+                        let _ = follow_repaint.send_event(UserEvent::Repaint(Duration::ZERO));
+                    }
                     drop((loader, folders));
                     match events.recv_timeout(FOLLOW_EVERY) {
                         // A burst of changes (a drag) is looked at once.
@@ -160,7 +205,55 @@ impl Media {
             folders,
             videos,
             audio_devices,
+            levels,
+            inputs: input_statuses,
+            input_sounds: sound_statuses,
+            ndi_outputs: ndi_statuses,
+            decklink_outputs: decklink_statuses,
+            devices,
         }
+    }
+
+    /// How each live input element is doing.
+    pub(crate) fn input_statuses(&self) -> HashMap<SourceId, InputStatus> {
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// How each camera's sound is doing, while it plays.
+    pub(crate) fn input_sounds(&self) -> HashMap<SourceId, SoundIn> {
+        self.input_sounds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// How each engaged NDI output is doing.
+    pub(crate) fn ndi_statuses(&self) -> HashMap<OutputId, NdiOutStatus> {
+        self.ndi_outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// How each engaged DeckLink output is doing.
+    pub(crate) fn decklink_statuses(&self) -> HashMap<OutputId, DeckLinkOutStatus> {
+        self.decklink_outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The cameras, windows and NDI sources the pickers offer.
+    pub(crate) fn devices(&self) -> Arc<Devices> {
+        self.devices.get()
+    }
+
+    /// A picker shows windows: keep their list current for a while.
+    pub(crate) fn want_windows(&self) {
+        self.devices.want_windows();
     }
 
     /// The length of each played video, or why it does not play.
@@ -177,6 +270,22 @@ impl Media {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Each screen's peak sound level (left, right; 0–1) since the last
+    /// call, over all its buses. One reader: the UI, once a frame.
+    pub(crate) fn take_levels(&self) -> HashMap<ScreenId, [f32; 2]> {
+        let levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        levels
+            .iter()
+            .map(|(screen, buses)| {
+                let peak = buses.iter().fold([0.0f32; 2], |acc, bus| {
+                    let p = bus.take_peaks();
+                    [acc[0].max(p[0]), acc[1].max(p[1])]
+                });
+                (*screen, peak)
+            })
+            .collect()
     }
 
     /// The images of every slideshow folder, in show order.
@@ -196,38 +305,42 @@ struct Players {
     engine: EngineHandle,
     statuses: PlayStatuses,
     repaint: EventLoopProxy<UserEvent>,
-    playing: HashMap<SourceId, (PathBuf, VideoPlayer)>,
+    /// Per video element and theme file (FB-20): while a theme changes,
+    /// the old and new files play side by side for the crossfade.
+    playing: HashMap<(SourceId, ThemeId), (PathBuf, VideoPlayer)>,
 }
 
 impl Players {
     /// Starts players for the videos that are shown and stops the others.
     fn follow(&mut self, snap: &Snapshot) {
         let wanted = shown_videos(&snap.project, &snap.live);
-        let gone: Vec<SourceId> = self
+        let gone: Vec<(SourceId, ThemeId)> = self
             .playing
             .iter()
-            .filter(|(id, (path, _))| wanted.get(id) != Some(path))
-            .map(|(id, _)| *id)
+            .filter(|(key, (path, _))| wanted.get(key) != Some(path))
+            .map(|(key, _)| *key)
             .collect();
-        for id in gone {
+        for key @ (id, theme) in gone {
             // Dropping the player stops its thread.
-            self.playing.remove(&id);
-            let _ = self.render.send(RenderMessage::VideoGone(id));
-            self.statuses
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
+            self.playing.remove(&key);
+            let _ = self.render.send(RenderMessage::VideoGone(id, theme));
+            if !self.playing.keys().any(|(other, _)| *other == id) {
+                self.statuses
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+            }
         }
-        for (id, path) in wanted {
-            if self.playing.contains_key(&id) {
+        for (key, path) in wanted {
+            if self.playing.contains_key(&key) {
                 continue;
             }
-            let player = self.start(id, path.clone());
-            self.playing.insert(id, (path, player));
+            let player = self.start(key, path.clone());
+            self.playing.insert(key, (path, player));
         }
     }
 
-    fn start(&self, id: SourceId, path: PathBuf) -> VideoPlayer {
+    fn start(&self, (id, theme): (SourceId, ThemeId), path: PathBuf) -> VideoPlayer {
         let playhead = playhead(self.engine.clone(), id);
         let render = self.render.clone();
         let statuses = Arc::clone(&self.statuses);
@@ -237,15 +350,23 @@ impl Players {
                 VideoEvent::Frame(frame) => {
                     let _ = render.send(RenderMessage::VideoFrame {
                         source: id,
+                        theme,
                         width: frame.width,
                         height: frame.height,
                         bgra: frame.bgra,
                     });
                     return;
                 }
-                VideoEvent::Info(info) => PlayStatus::Ready {
-                    duration_ms: info.duration_ms,
-                },
+                VideoEvent::Info(info) => {
+                    let _ = render.send(RenderMessage::VideoLength {
+                        source: id,
+                        theme,
+                        duration_ms: info.duration_ms,
+                    });
+                    PlayStatus::Ready {
+                        duration_ms: info.duration_ms,
+                    }
+                }
                 VideoEvent::Failed(why) => PlayStatus::Failed(why),
             };
             statuses
@@ -259,26 +380,32 @@ impl Players {
 }
 
 /// The video sources in a scene that is on a program, in a preview or
-/// fading out, with their files.
-fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<SourceId, PathBuf> {
+/// fading out, with the file each shows there: its own or a theme's (FB-20).
+fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<(SourceId, ThemeId), PathBuf> {
     let now = clock::now_ms();
     let mut shown = BTreeMap::new();
     for screen in &project.screens {
         let slot = live.screen(screen.id);
-        let from = slot
-            .transition
-            .filter(|t| t.progress(now) < 1.0)
-            .and_then(|t| t.from);
-        let scenes = [slot.program, slot.preview, from];
-        for scene in scenes.into_iter().flatten() {
-            let Some(instance) = screen.instances.get(&scene) else {
+        let fading = slot.transition.filter(|t| t.progress(now) < 1.0);
+        let scenes = [
+            (slot.program, live.theme),
+            (slot.preview, project.theme_of(slot.preview, live.theme)),
+            (
+                fading.and_then(|t| t.from),
+                fading.and_then(|t| t.from_theme).unwrap_or(live.theme),
+            ),
+        ];
+        for (scene, theme) in scenes {
+            let Some(instance) = scene.and_then(|s| screen.instances.get(&s)) else {
                 continue;
             };
             for item in instance.items.iter().filter(|i| i.visible) {
-                if let Some(SourceKind::Video { path, .. }) =
-                    project.sources.get(&item.source).map(|s| &s.kind)
-                {
-                    shown.insert(item.source, path.clone());
+                let Some(source) = project.sources.get(&item.source) else {
+                    continue;
+                };
+                let key = source.theme_key(theme);
+                if let SourceKind::Video { path, .. } = source.kind_in(key).as_ref() {
+                    shown.insert((item.source, key), path.clone());
                 }
             }
         }
@@ -291,15 +418,27 @@ fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<SourceId, PathB
 pub(crate) fn playhead(engine: EngineHandle, id: SourceId) -> PlayheadFn {
     Box::new(move || {
         let snap = engine.snapshot();
-        let looping = matches!(
-            snap.project.sources.get(&id).map(|s| &s.kind),
-            Some(SourceKind::Video { looping: true, .. } | SourceKind::Audio { looping: true, .. })
-        );
         let state = snap.live.media(id);
-        Playhead {
+        let mut head = Playhead {
             media_ms: state.media_ms(clock::now_ms()),
-            looping,
             playing: state.playing,
+            ..Playhead::default()
+        };
+        match snap.project.sources.get(&id).map(|s| &s.kind) {
+            Some(SourceKind::Video {
+                looping, playback, ..
+            }) => {
+                head.looping = *looping;
+                // FB-29: the trim points, and the sound fading with the
+                // picture at the end.
+                head.in_ms = playback.in_ms;
+                head.out_ms = playback.out_ms;
+                head.fade_out_ms = (playback.end != probs_core::model::VideoEnd::Hold)
+                    .then_some(playback.end_fade_ms);
+            }
+            Some(SourceKind::Audio { looping, .. }) => head.looping = *looping,
+            _ => {}
         }
+        head
     })
 }

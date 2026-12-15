@@ -5,14 +5,17 @@
 //! per Mac in the app settings, keyed by screen id, so a project opened on
 //! another Mac does not fight over devices.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SectionId, SourceId, TimerId};
+use crate::ids::{
+    EntryId, ItemId, MessageId, SceneId, ScreenId, SectionId, SongId, SourceId, ThemeId, TimerId,
+};
 use crate::props::{PropValue, PropertyBag, Rgba, keys};
 
 /// The project file format version. Bump it with a migration in
@@ -37,6 +40,90 @@ pub struct Project {
     pub timers: IndexMap<TimerId, TimerDef>,
     pub messages: IndexMap<MessageId, StageMessage>,
     pub settings: ProjectSettings,
+    /// The service's songs and Bible passages, in order (FB-13).
+    #[serde(default)]
+    pub playlists: Playlists,
+    /// The themes besides the default one, in menu order (FB-20).
+    #[serde(default)]
+    pub themes: Vec<Theme>,
+}
+
+/// A theme (FB-20): a named look, such as "Sermon". Image, video and
+/// slideshow elements can have a file for it
+/// ([`Source::theme_files`]); while it is on air they show that file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Theme {
+    pub id: ThemeId,
+    pub name: String,
+}
+
+/// Something a scene does when it goes on air (FB-20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SceneAction {
+    /// Puts a theme on air ([`ThemeId::DEFAULT`]: the default one).
+    SetTheme { theme: ThemeId },
+    /// Starts, stops, resets or sets a timer (`seconds` for `set`).
+    Timer {
+        timer: TimerId,
+        op: TimerOp,
+        #[serde(default)]
+        seconds: i64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerOp {
+    Start,
+    Stop,
+    Reset,
+    Set,
+}
+
+/// The project's two playlists (FB-13). Songs stay in the Mac's library;
+/// an entry names one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Playlists {
+    #[serde(default)]
+    pub songs: Vec<SongEntry>,
+    #[serde(default)]
+    pub passages: Vec<PassageEntry>,
+}
+
+/// A song in the song playlist.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SongEntry {
+    pub id: EntryId,
+    pub song: SongId,
+    /// The title when it was added: shown when the song is not in this
+    /// Mac's library, and used to find it there by title.
+    pub title: String,
+    /// The arrangement it is sung in; none: the song's own.
+    #[serde(default)]
+    pub arrangement: Option<String>,
+}
+
+/// A Bible passage in the Bible playlist, read in the translation in use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PassageEntry {
+    pub id: EntryId,
+    /// Language-neutral ("JHN 3:16-20"), so any translation reads it.
+    pub reference: String,
+    /// As it read when it was added ("Johannes 3:16-20").
+    pub title: String,
+    /// Its own translation (abbreviation); none: the one in Bible Settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<String>,
+}
+
+/// Which playlist.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistKind {
+    #[default]
+    Songs,
+    Passages,
 }
 
 impl Default for Project {
@@ -50,6 +137,8 @@ impl Default for Project {
             timers: IndexMap::new(),
             messages: IndexMap::new(),
             settings: ProjectSettings::default(),
+            playlists: Playlists::default(),
+            themes: Vec::new(),
         }
     }
 }
@@ -63,6 +152,7 @@ impl Project {
         screen.instances.insert(scene.id, SceneInstance::default());
         project.scenes.push(scene);
         project.screens.push(screen);
+        project.tidy();
         project
     }
 
@@ -76,6 +166,20 @@ impl Project {
 
     pub fn scene(&self, id: SceneId) -> Option<&SceneDef> {
         self.scenes.iter().find(|s| s.id == id)
+    }
+
+    pub fn theme(&self, id: ThemeId) -> Option<&Theme> {
+        self.themes.iter().find(|t| t.id == id)
+    }
+
+    /// The theme a scene shows in: the one it puts on air, else `on_air`.
+    /// A cued scene shows in Preview as it will look after the take.
+    pub fn theme_of(&self, scene: Option<SceneId>, on_air: ThemeId) -> ThemeId {
+        scene
+            .and_then(|s| self.scene(s))
+            .and_then(SceneDef::sets_theme)
+            .filter(|t| t.is_default() || self.theme(*t).is_some())
+            .unwrap_or(on_air)
     }
 
     pub fn section(&self, id: SectionId) -> Option<&SceneSection> {
@@ -122,7 +226,19 @@ impl Project {
     /// that is loaded or started.
     pub fn tidy(&mut self) {
         self.merge_builtins();
+        self.add_builtins();
         self.order_scenes();
+    }
+
+    /// Every built-in element exists from the start (FB-35), so the library
+    /// lists them; none can be made, copied or deleted.
+    fn add_builtins(&mut self) {
+        for kind in SourceKind::builtins() {
+            if self.builtin(&kind).is_none() {
+                let source = Source::new(kind.label(), kind);
+                self.sources.insert(source.id, source);
+            }
+        }
     }
 
     fn merge_builtins(&mut self) {
@@ -250,6 +366,18 @@ impl FrameRate {
         Self::Fps59_94,
         Self::Fps60,
     ];
+
+    /// The rate as a fraction, for outputs that need it exact (NDI).
+    pub fn ratio(self) -> (i32, i32) {
+        match self {
+            Self::Fps25 => (25, 1),
+            Self::Fps29_97 => (30_000, 1001),
+            Self::Fps30 => (30, 1),
+            Self::Fps50 => (50, 1),
+            Self::Fps59_94 => (60_000, 1001),
+            Self::Fps60 => (60, 1),
+        }
+    }
 
     pub fn as_f64(self) -> f64 {
         match self {
@@ -412,6 +540,9 @@ pub struct SceneDef {
     /// The section it is in (`None`: above the first header).
     #[serde(default)]
     pub section: Option<SectionId>,
+    /// What it does when it goes on air (FB-20), in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<SceneAction>,
 }
 
 impl SceneDef {
@@ -422,7 +553,17 @@ impl SceneDef {
             color: None,
             hotkey: None,
             section: None,
+            actions: Vec::new(),
         }
+    }
+
+    /// The theme this scene puts on air, if one of its actions sets one
+    /// (the last, if several do).
+    pub fn sets_theme(&self) -> Option<ThemeId> {
+        self.actions.iter().rev().find_map(|a| match a {
+            SceneAction::SetTheme { theme } => Some(*theme),
+            SceneAction::Timer { .. } => None,
+        })
     }
 }
 
@@ -478,6 +619,44 @@ pub struct SceneItem {
     /// Sparse overrides of the source's properties.
     #[serde(default)]
     pub overrides: PropertyBag,
+    /// Fades out this long after its scene went on air (FB-36): a banner
+    /// for 30 seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_after: Option<HideAfter>,
+}
+
+/// A layer that hides itself a while after its scene went on air (FB-36).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HideAfter {
+    /// How long it shows, from the moment its scene went on air.
+    pub after_ms: u64,
+    /// How long it then fades out.
+    #[serde(default = "default_hide_fade")]
+    pub fade_ms: u64,
+}
+
+fn default_hide_fade() -> u64 {
+    1000
+}
+
+impl HideAfter {
+    /// How much of the layer shows `on_air_ms` after its scene went on air:
+    /// 1 until the time, down to 0 over the fade.
+    pub fn level(&self, on_air_ms: u64) -> f32 {
+        if on_air_ms < self.after_ms {
+            1.0
+        } else if self.fade_ms == 0 {
+            0.0
+        } else {
+            let into = (on_air_ms - self.after_ms) as f32 / self.fade_ms as f32;
+            (1.0 - into).max(0.0)
+        }
+    }
+
+    /// When (after going on air) it is gone.
+    pub fn gone_ms(&self) -> u64 {
+        self.after_ms + self.fade_ms
+    }
 }
 
 impl SceneItem {
@@ -492,6 +671,7 @@ impl SceneItem {
             locked: false,
             blend: BlendMode::Normal,
             overrides: PropertyBag::new(),
+            hide_after: None,
         }
     }
 }
@@ -564,6 +744,15 @@ pub struct Source {
     /// The global defaults of its properties.
     #[serde(default)]
     pub props: PropertyBag,
+    /// Its file per theme (FB-20): an image's or video's file, or a
+    /// slideshow's folder. A theme without one shows the element's own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub theme_files: BTreeMap<ThemeId, PathBuf>,
+    /// The themes it shows on (FB-25), in every scene that uses it: `None`
+    /// (the default) all of them; otherwise only while one of these is on
+    /// air ([`ThemeId::DEFAULT`] for the default theme).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub themes: Option<BTreeSet<ThemeId>>,
 }
 
 impl Source {
@@ -574,7 +763,57 @@ impl Source {
             name: name.into(),
             kind,
             props,
+            theme_files: BTreeMap::new(),
+            themes: None,
         }
+    }
+
+    /// Whether it shows while `theme` is on air (FB-25).
+    pub fn shows_in(&self, theme: ThemeId) -> bool {
+        self.themes.as_ref().is_none_or(|t| t.contains(&theme))
+    }
+
+    /// The theme whose file it shows while `theme` is on air: `theme` when
+    /// it has a file for it, else the default.
+    pub fn theme_key(&self, theme: ThemeId) -> ThemeId {
+        if self.theme_files.contains_key(&theme) {
+            theme
+        } else {
+            ThemeId::DEFAULT
+        }
+    }
+
+    /// What it shows while `theme` is on air: its kind, with the theme's
+    /// file in place of its own.
+    pub fn kind_in(&self, theme: ThemeId) -> Cow<'_, SourceKind> {
+        let Some(file) = self.theme_files.get(&theme) else {
+            return Cow::Borrowed(&self.kind);
+        };
+        let mut kind = self.kind.clone();
+        match &mut kind {
+            SourceKind::Image { path } | SourceKind::Video { path, .. } => *path = file.clone(),
+            SourceKind::Slideshow { folder, .. } => *folder = Some(file.clone()),
+            _ => return Cow::Borrowed(&self.kind),
+        }
+        Cow::Owned(kind)
+    }
+
+    /// Every file it may show: its own and one per theme (for loading
+    /// ahead, so a theme change is instant).
+    pub fn all_kinds(&self) -> impl Iterator<Item = Cow<'_, SourceKind>> {
+        std::iter::once(ThemeId::DEFAULT)
+            .chain(self.theme_files.keys().copied())
+            .map(|theme| self.kind_in(theme))
+    }
+}
+
+impl SourceKind {
+    /// Whether it can have a file per theme (FB-20).
+    pub fn themeable(&self) -> bool {
+        matches!(
+            self,
+            Self::Image { .. } | Self::Video { .. } | Self::Slideshow { .. }
+        )
     }
 }
 
@@ -590,6 +829,9 @@ pub enum SourceKind {
         path: PathBuf,
         #[serde(default)]
         looping: bool,
+        /// Trim points and how it ends (FB-29).
+        #[serde(default, skip_serializing_if = "Playback::is_default")]
+        playback: Playback,
     },
     /// Sound only (background music, a jingle): plays on the screen's audio
     /// outputs while its scene is on air there.
@@ -617,6 +859,14 @@ pub enum SourceKind {
     Timer {
         timer: TimerId,
     },
+    /// The time left of a video (FB-29) while it is on air on any screen,
+    /// counting down to its cut-off point; blank otherwise. Without a
+    /// video it counts down whichever video is on air, the one with the
+    /// most time left when there are several.
+    VideoCountdown {
+        #[serde(default)]
+        video: Option<SourceId>,
+    },
     /// The time of day.
     Clock,
     /// The stage message on air (M3-03), wherever this is placed.
@@ -625,23 +875,176 @@ pub enum SourceKind {
     LyricsNext,
     BibleVerse,
     BibleReference,
+    /// A camera or capture card (AVFoundation, M7-06), by its unique ID on
+    /// this Mac; its `name` finds it again on another Mac.
     Camera {
         device_uid: String,
+        #[serde(default)]
+        name: String,
+        /// The picture size and rate to capture; none: the device's own.
+        #[serde(default)]
+        format: Option<CaptureFormat>,
+        /// Play its sound (M7-08), off by default.
+        #[serde(default)]
+        sound: bool,
+        /// The Mac sound input its sound comes from (CoreAudio UID); empty:
+        /// the input with the camera's name (capture cards are both).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        sound_input: String,
     },
+    /// A DeckLink connector's signal (M7-03), by the connector's id on this
+    /// Mac; its mode is detected.
+    #[serde(rename = "decklink_in")]
     DeckLinkIn {
         device: String,
-        port: u32,
+        /// The connector's name when chosen, shown while it is missing.
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        sound: bool,
     },
+    /// An NDI source on the network (M7-05), by its full name
+    /// ("STUDIO-PC (Camera 1)").
     NdiIn {
         name: String,
+        /// Play the sound the source sends (M7-08).
+        #[serde(default)]
+        sound: bool,
     },
+    /// A display (by UUID) or one window, captured with ScreenCaptureKit
+    /// (M7-07).
     ScreenCapture {
+        #[serde(default)]
         display_uuid: String,
+        /// A window instead of the display, found by its app and title.
+        #[serde(default)]
+        window: Option<CaptureWindow>,
+        /// Show the mouse pointer.
+        #[serde(default)]
+        cursor: bool,
+        /// Play the sound of the display, or of the window's app (M7-08).
+        #[serde(default)]
+        sound: bool,
     },
+    /// A live video element whose input is not chosen yet (FB-21): it
+    /// shows black. Choosing an input turns it into that input's kind,
+    /// keeping the element, its layers and its settings.
+    NoInput {
+        /// "Play its sound", kept for the input chosen next.
+        #[serde(default)]
+        sound: bool,
+    },
+}
+
+/// The picture size and frame rate a camera or capture card delivers.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureFormat {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+}
+
+/// A window to capture: its app (bundle ID) and title, which find it again
+/// after the app restarts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureWindow {
+    pub app: String,
+    pub title: String,
 }
 
 fn default_slide_fade() -> u32 {
     1000
+}
+
+/// A video's trim points and end (FB-29). Its position on air counts from
+/// the cut-in point.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Playback {
+    /// The cut-in point in the file.
+    #[serde(default)]
+    pub in_ms: u64,
+    /// The cut-off point in the file; `None`: its end.
+    #[serde(default)]
+    pub out_ms: Option<u64>,
+    /// How it ends when it doesn't loop.
+    #[serde(default)]
+    pub end: VideoEnd,
+    /// The fade before the cut-off point, for the fading ends.
+    #[serde(default = "default_end_fade")]
+    pub end_fade_ms: u64,
+}
+
+/// How a video that doesn't loop ends (FB-29).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoEnd {
+    /// Its last frame stays.
+    #[default]
+    Hold,
+    /// It fades out, showing what is under it.
+    FadeClear,
+    /// It fades to black and stays black.
+    FadeBlack,
+}
+
+fn default_end_fade() -> u64 {
+    1000
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            in_ms: 0,
+            out_ms: None,
+            end: VideoEnd::Hold,
+            end_fade_ms: default_end_fade(),
+        }
+    }
+}
+
+impl Playback {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Where it starts and stops in a file of `duration_ms`.
+    pub fn span(&self, duration_ms: u64) -> (u64, u64) {
+        let end = self.out_ms.map_or(duration_ms, |o| o.min(duration_ms));
+        (self.in_ms.min(end), end)
+    }
+
+    /// How long it plays, trimmed, in a file of `duration_ms`.
+    pub fn length(&self, duration_ms: u64) -> u64 {
+        let (start, end) = self.span(duration_ms);
+        end - start
+    }
+
+    /// The time left at `media_ms` (from the cut-in point); a looping
+    /// video starts over at the cut-off point.
+    pub fn left(&self, duration_ms: u64, media_ms: u64, looping: bool) -> u64 {
+        let length = self.length(duration_ms);
+        if length == 0 {
+            0
+        } else if looping {
+            length - media_ms % length
+        } else {
+            length.saturating_sub(media_ms)
+        }
+    }
+
+    /// How much of the picture (and sound) is left at `media_ms`: 1 until
+    /// the end fade starts, then down to 0 at the cut-off point. Always 1
+    /// when it holds or loops.
+    pub fn end_level(&self, duration_ms: u64, media_ms: u64, looping: bool) -> f32 {
+        if looping || self.end == VideoEnd::Hold || duration_ms == 0 {
+            return 1.0;
+        }
+        let left = self.left(duration_ms, media_ms, false);
+        if self.end_fade_ms == 0 {
+            return if left == 0 { 0.0 } else { 1.0 };
+        }
+        (left as f32 / self.end_fade_ms as f32).clamp(0.0, 1.0)
+    }
 }
 
 fn default_true() -> bool {
@@ -652,7 +1055,7 @@ impl SourceKind {
     /// Built-in elements exist once per project (FB-09): each shows one
     /// thing (the lyrics, the verse, the clock, the stage message), so more
     /// than one would only differ in style, which is set per placement.
-    /// They are placed with + in a scene, not kept in the library.
+    /// Every project has them from the start, listed in the library (FB-35).
     pub fn is_builtin(&self) -> bool {
         matches!(
             self,
@@ -665,9 +1068,47 @@ impl SourceKind {
         )
     }
 
+    /// The built-in kinds, one element each per project.
+    pub fn builtins() -> [Self; 6] {
+        [
+            Self::LyricsCurrent,
+            Self::LyricsNext,
+            Self::BibleVerse,
+            Self::BibleReference,
+            Self::StageMessage,
+            Self::Clock,
+        ]
+    }
+
     /// Whether both are the same kind, whatever their settings.
     pub fn same_kind(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
+    /// Whether its sound plays on the screens it is on air on (M7-08):
+    /// always for videos and audio, for a live input when asked.
+    pub fn plays_sound(&self) -> bool {
+        match self {
+            Self::Video { .. } | Self::Audio { .. } => true,
+            Self::Camera { sound, .. }
+            | Self::DeckLinkIn { sound, .. }
+            | Self::NdiIn { sound, .. }
+            | Self::ScreenCapture { sound, .. }
+            | Self::NoInput { sound } => *sound,
+            _ => false,
+        }
+    }
+
+    /// A live input's "Play its sound" switch, if it has one.
+    pub fn sound_switch(&mut self) -> Option<&mut bool> {
+        match self {
+            Self::Camera { sound, .. }
+            | Self::DeckLinkIn { sound, .. }
+            | Self::NdiIn { sound, .. }
+            | Self::ScreenCapture { sound, .. }
+            | Self::NoInput { sound } => Some(sound),
+            _ => None,
+        }
     }
 
     /// A short label for the element library.
@@ -680,6 +1121,7 @@ impl SourceKind {
             Self::Slideshow { .. } => "Slideshow",
             Self::Text => "Text",
             Self::Timer { .. } => "Timer",
+            Self::VideoCountdown { .. } => "Video countdown",
             Self::Clock => "Clock",
             Self::StageMessage => "Stage message",
             Self::LyricsCurrent => "Lyrics (current)",
@@ -690,7 +1132,21 @@ impl SourceKind {
             Self::DeckLinkIn { .. } => "DeckLink input",
             Self::NdiIn { .. } => "NDI input",
             Self::ScreenCapture { .. } => "Screen capture",
+            Self::NoInput { .. } => "Live video",
         }
+    }
+
+    /// Whether it is a live video element (FB-21): a camera, screen
+    /// capture, NDI or DeckLink input, or one without its input yet.
+    pub fn is_live_video(&self) -> bool {
+        matches!(
+            self,
+            Self::Camera { .. }
+                | Self::ScreenCapture { .. }
+                | Self::NdiIn { .. }
+                | Self::DeckLinkIn { .. }
+                | Self::NoInput { .. }
+        )
     }
 
     /// The properties a new source of this kind starts with.
@@ -707,10 +1163,14 @@ impl SourceKind {
         match self {
             Self::Color => PropertyBag::new().with(keys::COLOR, PropValue::Color(Rgba::BLACK)),
             Self::Text => text().with(keys::TEXT, PropValue::Text(String::new())),
+            Self::VideoCountdown { .. } => text().with(
+                keys::FORMAT,
+                PropValue::Text(crate::timers::TIMER_FORMAT.into()),
+            ),
             Self::Timer { .. } => text()
                 .with(
                     keys::FORMAT,
-                    PropValue::Text(crate::timers::TimerFormat::Auto.as_str().into()),
+                    PropValue::Text(crate::timers::TIMER_FORMAT.into()),
                 )
                 .with(
                     keys::OVERRUN_COLOR,
@@ -718,7 +1178,7 @@ impl SourceKind {
                 ),
             Self::Clock => text().with(
                 keys::FORMAT,
-                PropValue::Text(crate::timers::ClockFormat::H24.as_str().into()),
+                PropValue::Text(crate::timers::CLOCK_FORMAT.into()),
             ),
             Self::LyricsNext => fading().with(keys::LINES, PropValue::Text("slide".into())),
             Self::BibleReference => fading()
@@ -763,6 +1223,35 @@ pub struct StageMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inputs saved before M7 (only a device or display) still load.
+    #[test]
+    fn older_input_elements_load() {
+        let camera: SourceKind =
+            serde_json::from_str(r#"{"type":"camera","device_uid":"cam"}"#).expect("camera");
+        assert_eq!(
+            camera,
+            SourceKind::Camera {
+                device_uid: "cam".into(),
+                name: String::new(),
+                format: None,
+                sound: false,
+                sound_input: String::new(),
+            }
+        );
+        let capture: SourceKind =
+            serde_json::from_str(r#"{"type":"screen_capture","display_uuid":"d"}"#)
+                .expect("capture");
+        assert_eq!(
+            capture,
+            SourceKind::ScreenCapture {
+                display_uuid: "d".into(),
+                window: None,
+                cursor: false,
+                sound: false,
+            }
+        );
+    }
 
     #[test]
     fn a_project_survives_a_json_round_trip() {

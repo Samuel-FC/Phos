@@ -141,7 +141,7 @@ Each task below is one Trello card. Card names are prefixed with the ID, e.g. `M
 | ID | Task | Category | Acceptance criteria |
 |---|---|---|---|
 | M7-01 | DeckLink SDK FFI crate and device enumeration | Outputs | Devices, sub-devices and modes listed. Clear message when Desktop Video is missing. |
-| M7-02 | DeckLink playout per connector | Outputs | GPU conversion to UYVY/v210, scheduled playback, no drops at 1080p50 and 2160p50, embedded audio. |
+| M7-02 | DeckLink playout per connector | Outputs | The screen's mode or a chosen one (scaled), scheduled playback, no drops at 1080p50 and 2160p50. Fill only; no embedded audio yet (M7-10, M7-11). |
 | M7-03 | DeckLink input source | Inputs & Media | Capture as a source with mode auto-detect. |
 | M7-04 | NDI runtime loading and NDI output per screen | Outputs | "ProBS – <screen>" visible in NDI tools, with audio. Install hint when the runtime is missing. |
 | M7-05 | NDI input source | Inputs & Media | Browse and receive sources. Low latency. |
@@ -149,6 +149,8 @@ Each task below is one Trello card. Card names are prefixed with the ID, e.g. `M
 | M7-07 | Screen and window capture source (ScreenCaptureKit) | Inputs & Media | Pick a display or window. Permission handled. |
 | M7-08 | Audio routing per screen and embedding into DeckLink/NDI | Audio | Per-screen bus → device and/or embedded channels. Meters. |
 | M7-09 | Screens & Outputs settings UI | UI/UX | Assign targets, modes, fps and the display arrangement view. Per-machine device mapping. |
+| M7-10 | DeckLink fill and key | Outputs | A screen out as fill on one connector and its transparency (key) on another, frame-locked, for an ATEM's downstream or upstream keyer (lyrics over cameras on the livestream). Soon needed: the church is switching to an ATEM. |
+| M7-11 | DeckLink audio embedding | Audio | A screen's program sound embedded on SDI channels 1–2, after its fader and mute, as one more bus per output (ADR-023). |
 
 ### M8 · Hardening & v1.0
 | ID | Task | Category | Acceptance criteria |
@@ -160,7 +162,7 @@ Each task below is one Trello card. Card names are prefixed with the ID, e.g. `M
 | M8-05 | v1.0.0 release checklist | Distribution & Updates | All M0–M7 cards done, release notes written, tag `v1.0.0`. |
 
 ### Feedback (FB): Samuel's Bugs, Changes and Wishes
-Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses the app. Each session, Claude classifies them, gives them an `FB-xx` ID, writes the plan on the card, and moves them to **To Do** or **Backlog** (process: `TRACKING.md`). The order was decided on 2026-12-13: **batch A** (bugs and quick fixes), then **batch B** (FB-08, FB-09, FB-11 and the FB-05 follow-up), then **M6**, then **batch C**.
+Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses the app. Each session, Claude classifies them, gives them an `FB-xx` ID, writes the plan on the card, and moves them to **To Do** or **Backlog** (process: `TRACKING.md`). The order was decided on 2026-12-13: **batch A** (bugs and quick fixes), then **batch B** (FB-08, FB-09, FB-11 and the FB-05 follow-up), then **M6**, then **batch C**. Batch D (FB-12) came after M6; **batch E** (2026-12-14) is FB-15, FB-14, FB-13 in that order, before FB-10. After M7 rc 1 (2026-12-14): **batch F** (FB-16, FB-17, FB-19) as rc A, **FB-20** as rc B, then M7 rc 2, then FB-18.
 
 | ID | Task | Category | Batch | Acceptance |
 |---|---|---|---|---|
@@ -175,7 +177,32 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-09 | Scene items: + per scene, built-in fixed items, copy/paste, library filters | Components | B | See the Trello card for the decisions. |
 | FB-11 | Snap to the safe-area borders | UI/UX | B | With Safe areas and Snap on, layers snap to the action-safe and title-safe borders too. |
 | FB-10 | Slideshow redesign: slides as stacks of components | Inputs & Media | C (after M6) | Design questions first (on the card), then build. |
-| FB-12 | UI simplifications | UI/UX | (Samuel decides) | Screen info and stats into the screen's Settings; link and gear icons; an on/off dot before the screen name; To Black/To Logo and Engage Outputs out of the toolbar; Studio/Direct into a new Settings → View tab. Plan on the card. |
+| FB-12 | UI simplifications | UI/UX | D (after M6, before FB-10) | Screen info and stats into the screen's Settings; link and gear icons; an on/off dot before the screen name; To Black/To Logo and Engage Outputs out of the toolbar; Studio/Direct into a new Settings → View tab. Plan on the card. |
+| FB-13 | Playlists for lyrics and Bible | Lyrics | E (third) | A song playlist and a Bible playlist per project; "+ Song"/"+ Passage" windows; Next/Previous Song and Passage (select only) in the app, API, remote and Companion. Plan on the card. |
+| FB-14 | Duplicate a scene with shared or copied elements | Core Model | E (second) | `scene.duplicate` with `copies`; a dialog lists the scene's elements as Shared or Copy. |
+| FB-15 | Rename elements from a layer or the inspector | UI/UX | E (first) | Rename… on a layer's right-click menu; click the inspector title to rename the element. |
+| FB-16 | Studio mode: Transition swaps Preview and Program | Core Model | F (rc A) | Taking the preview puts the old program into Preview; a second Transition goes back. Named takes leave Preview alone. |
+| FB-17 | The web remote always works as in Direct mode | API & Control | F (rc A) | A tap on a scene in the remote puts it on program (`scene.take`), skipping Preview. |
+| FB-19 | Song editor without a height limit | Lyrics | F (rc A) | The lyrics text and the preview fill the window's height; a taller window shows more without scrolling. |
+| FB-20 | Themes and scene actions | Core Model | G (rc B) | Themes per project, one on air; media elements get a file per theme; toolbar indicator and Themes tab; ACTIONS under LAYERS (Set theme, Timers) run on take; `theme.*` and action commands for the API, Companion and remote. Decisions in REQUIREMENTS. |
+| FB-21 | Switching the input of a live video element | Inputs & Media | next (own rc) | "+ Live video" adds an element with no input; the Inspector's Input picker lists every camera, display or window, NDI source and DeckLink input and switches in place; the Elements filter "Inputs" becomes "Live video". Decisions in REQUIREMENTS. |
+| FB-18 | Multi-select | UI/UX | after FB-21; follow-up H (rc.12) | Shift and ⌘ selection in scenes, layers, playlists and the Elements library, with the batch actions in REQUIREMENTS (2026-12-14). Follow-up: copy and paste of several layers (not scenes, REQUIREMENTS 2026-12-15). |
+| FB-22 | DeckLink: Desktop Video 14 and later | Outputs | M7 rc 3 (with M7-01) | Bind the 14.2.1 interfaces (`IDeckLinkOutput_v14_2_1` BE2D9020…, `IDeckLinkInput_v14_2_1` C21CDB6E…, `IDeckLinkVideoFrame_v14_2_1` 3F716FE0…) and the `CreateDeckLinkIteratorInstance_0004` / `CreateDeckLinkAPIInformationInstance_0001` entry points, which Desktop Video 14 to 16 all provide; read the driver version at runtime, show it under THIS MAC, and say clearly when it is older than 14 or missing. |
+| FB-23 | Lock and eye icons on layers | UI/UX | H (rc.12) | The layer's name left, then an eye and a lock on the right, both clickable. Visible and unlocked are dim; hidden is a struck-through eye with the greyed name; locked is a clear lock, unlocked an almost transparent open lock. |
+| FB-24 | Font family: type to jump | UI/UX | H (rc.12) | With the font list open, typing letters jumps to the first family that starts with them, as in macOS menus (no filter). |
+| FB-25 | Element visibility per theme | Core Model | I (rc.13) | Inspector: "Visible on all themes" on by default; off, a tick per theme. Hidden elements aren't drawn while another theme is on air, in every scene, and a theme switch crossfades them like the rest. A command for the API. |
+| FB-26 | Beblia XML Bibles | Bible | I (rc.13) | Translations → Import accepts the Beblia "Holy-Bible-XML-Format" (`<bible><testament><book number><chapter number><verse number>`), detected by its content. Tested with a made-up sample, no Bible text in the repo. |
+| FB-27 | Drag and drop files from Finder | Inputs & Media | I (rc.13) | Images and videos become elements, a folder a slideshow, referenced by path. On a scene's row, its layers or the canvas: added on top, fitted. On Elements: library only. One undo step per drop. |
+| FB-28 | Submenus in the + element picker | UI/UX | H (rc.12) | Lyrics ▸ (Current, Next), Bible ▸ (Verse, Reference), Slideshow ▸ (From Folder…, From Images…), next to Timer ▸ and From Library ▸. |
+| FB-29 | Video Inspector options | Inputs & Media | J (rc.14) | End of a non-looping video: hold, fade to clear or fade to black (fade adjustable, 1 s). A timeline in the Inspector with cut-in and cut-off points (per element). A video countdown element: time left of one video while it is on air anywhere, nothing otherwise. Follow-up N (rc.18): or of any video on air, the one with the most time left. |
+| FB-30 | Time formats | Core Model | J (rc.14) | Presets plus a custom pattern (hh:mm:ss, h.mm a, …) for timers, clocks and the video countdown. |
+| FB-31 | Unreachable layers in the canvas editor | UI/UX | K (rc.15) | The selected layer is grabbed first, locked layers aren't picked by a click in the canvas, and the editor zooms out to show layers off the canvas. |
+| FB-32 | Copy Format | UI/UX | L (rc.16) | Copy a layer's or element's format and paste it onto others of the same type (text kinds share): style, and from a layer its place and size. |
+| FB-33 | Scene selection follows on linked screens | UI/UX | L (rc.16) | Clicking a scene selects it on every linked screen, so all Layers panes show it. |
+| FB-34 | No Transition All in Direct mode | UI/UX | L (rc.16) | The toolbar's Transition All shows only while a screen is in Studio mode. |
+| FB-35 | Built-in elements in the library | Core Model | L (rc.16) | Every project has its built-in elements from the start; the library lists them (Text, Timer). |
+| FB-36 | Hide after x seconds | Render Engine | M (rc.17) | A layer fades out a set time after its scene went on air (a livestream banner for 30 s). Follow-up N (rc.18): its layer row greys out once it has faded. |
+| FB-37 | Web remote in Direct mode | UI/UX | M (rc.17) | The remote hides Transition All and the PREVIEW tag in Direct mode. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
@@ -196,7 +223,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 |---|---|
 | Interop between wgpu and Metal/IOSurface is fiddly | Spike it early in M2 (M2-02, M2-06). Fall back to a CPU upload path for images. |
 | egui performance with many monitors | Monitors are native textures, so egui only draws quads. Previews are throttled. |
-| DeckLink C++ SDK FFI | A thin C shim with a minimal surface. Test it on Samuel's hardware early, possibly as a spike right after M2. |
+| DeckLink C++ SDK FFI | Bound by hand in Rust to Desktop Video 14's interfaces (ADR-024), checked against a stand-in driver compiled from the SDK headers; the real test is on the church Mac mini (M7 rc 3). |
 | Unsigned app UX | Self-signed stable identity (ADR-003), clear README, updates without quarantine. |
 | Copyright of Bible and lyrics content | Only public-domain texts are bundled. Users import their licensed files. |
 | A live service interrupted by an update or a crash | Live guard on updates, autosaved live state, and the output thread isolated from the UI. |

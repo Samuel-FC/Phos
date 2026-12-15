@@ -198,6 +198,25 @@ impl App {
             MenuAction::Open => self.file_action(FileAction::Open),
             MenuAction::Save => self.file_action(FileAction::Save),
             MenuAction::SaveAs => self.file_action(FileAction::SaveAs),
+            MenuAction::ModeStudio | MenuAction::ModeDirect => {
+                let mode = if action == MenuAction::ModeStudio {
+                    probs_core::model::Mode::Studio
+                } else {
+                    probs_core::model::Mode::Direct
+                };
+                if let Some(workspace) = &self.ui.workspace {
+                    workspace.engine().send(
+                        probs_core::Command::ProjectUpdate {
+                            mode: Some(mode),
+                            transition: None,
+                        },
+                        probs_core::Origin::Ui,
+                    );
+                }
+                if let Some(menu) = &self.menu {
+                    menu.mode_clicked();
+                }
+            }
             MenuAction::EngageOutputs | MenuAction::DisengageOutputs => {
                 if let Some(workspace) = &self.ui.workspace {
                     let command = if action == MenuAction::EngageOutputs {
@@ -342,10 +361,11 @@ impl App {
         }
         let Some(w) = &mut self.window else { return };
         if let Some(workspace) = &self.ui.workspace {
-            let title = format!(
-                "{} — ProBS",
-                Workspace::title(&workspace.engine().snapshot())
-            );
+            let snap = workspace.engine().snapshot();
+            if let Some(menu) = &self.menu {
+                menu.show_mode(snap.project.settings.mode);
+            }
+            let title = format!("{} — ProBS", Workspace::title(&snap));
             if w.window.title() != title {
                 w.window.set_title(&title);
             }
@@ -381,6 +401,16 @@ impl App {
                 workspace.slide_folders = media.slide_folders();
                 workspace.video_status = media.play_statuses();
                 workspace.audio_devices = media.audio_devices();
+                workspace.input_status = media.input_statuses();
+                workspace.ndi_status = media.ndi_statuses();
+                workspace.decklink_status = media.decklink_statuses();
+                workspace.meters.feed(media.take_levels());
+                workspace.input_sound = media.input_sounds();
+                workspace.devices = media.devices();
+                workspace.ndi_installed = probs_ndi_sys::Ndi::installed();
+                if std::mem::take(&mut workspace.wants_windows) {
+                    media.want_windows();
+                }
             }
             workspace.displays = w
                 .outputs
@@ -391,6 +421,8 @@ impl App {
                     name: d.name.clone(),
                     size: d.size,
                     hosts_control: d.hosts_control,
+                    frame: d.frame,
+                    hz: d.hz,
                 })
                 .collect();
         }
@@ -402,7 +434,20 @@ impl App {
                 simulated || snap.outputs.any_engaged(&snap.project, &snap.live);
         }
 
-        let raw_input = w.egui_state.take_egui_input(&w.window);
+        let mut raw_input = w.egui_state.take_egui_input(&w.window);
+        // FB-27: while files from Finder hover or drop, AppKit sends the
+        // window no mouse moves; put egui's pointer where the mouse is, so
+        // the target under it lights up and gets the drop.
+        let dragging_files = !raw_input.hovered_files.is_empty();
+        if (dragging_files || !raw_input.dropped_files.is_empty())
+            && let Some((x, y)) = probs_platform_macos::displays::mouse_in_window(w.window.as_ref())
+        {
+            let zoom = w.egui_ctx.zoom_factor();
+            raw_input.events.push(egui::Event::PointerMoved(egui::pos2(
+                x as f32 / zoom,
+                y as f32 / zoom,
+            )));
+        }
         let ui_state = &mut self.ui;
         let updates = &mut self.updates;
         let info = &w.info;
@@ -411,6 +456,11 @@ impl App {
             .run_ui(raw_input, |root| ui::show(root, ui_state, info, updates));
         w.egui_state
             .handle_platform_output(&w.window, output.platform_output);
+        if dragging_files {
+            // No events arrive during the drag: keep drawing so the
+            // highlight follows the mouse.
+            w.window.request_redraw();
+        }
         if std::mem::take(&mut self.ui.api.restart)
             && let Some(engine) = &self.engine
         {
@@ -630,7 +680,14 @@ impl ControlWindow {
         let media = engine
             .as_ref()
             .zip(render.as_ref())
-            .map(|(engine, render)| Media::start(engine, render.sender(), proxy.clone()));
+            .map(|(engine, render)| {
+                Media::start(
+                    engine,
+                    render.sender(),
+                    Arc::clone(&render.editor),
+                    proxy.clone(),
+                )
+            });
 
         let egui_ctx = egui::Context::default();
         theme::apply(&egui_ctx);

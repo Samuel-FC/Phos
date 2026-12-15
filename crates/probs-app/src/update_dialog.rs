@@ -97,12 +97,6 @@ pub(crate) fn dialog(ctx: &egui::Context, updates: &mut UpdateController, engage
                 buttons(ui, |ui| close_button(ui, updates));
             }
         }
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new(t("update-verified-note"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
     });
     if response.should_close() {
         updates.dialog_open = false;
@@ -402,8 +396,6 @@ fn mb(bytes: u64) -> f64 {
 
 /// The Updates section of the Settings dialog.
 pub(crate) fn settings_section(ui: &mut egui::Ui, updates: &mut UpdateController) {
-    ui.label(RichText::new(t("updates")).font(fonts::semibold(15.0)));
-    ui.add_space(4.0);
     ui.label(
         RichText::new(tf("update-you-have", &[("version", &updates.current)]))
             .color(palette::TEXT_DIM),
@@ -414,15 +406,11 @@ pub(crate) fn settings_section(ui: &mut egui::Ui, updates: &mut UpdateController
     let mut automatic = updates.settings.check_automatically;
     if ui
         .checkbox(&mut automatic, t("check-automatically"))
+        .on_hover_text(t("check-automatically-hint"))
         .changed()
     {
         updates.set_check_automatically(automatic);
     }
-    ui.label(
-        RichText::new(t("check-automatically-hint"))
-            .small()
-            .color(palette::TEXT_DIM),
-    );
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if ui.button(t("check-now")).clicked() {

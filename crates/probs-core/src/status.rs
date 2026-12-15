@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use crate::bible::RefStyle;
 use crate::command::Presenting;
 use crate::engine::Snapshot;
-use crate::ids::{MessageId, SceneId, ScreenId, SectionId, SongId, TimerId};
+use crate::ids::{EntryId, MessageId, SceneId, ScreenId, SectionId, SongId, ThemeId, TimerId};
 use crate::live::Panic;
-use crate::model::{Mode, SceneSection, TimerKind};
+use crate::model::{Mode, SceneSection, Theme, TimerKind};
 use crate::props::Rgba;
-use crate::timers::{self, TimerFormat};
+use crate::timers::{self, TimeFormat};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Status {
@@ -35,6 +35,13 @@ pub struct Status {
     pub presenting: Presenting,
     /// Whether any output of this Mac is on air.
     pub outputs_engaged: bool,
+    /// The themes in menu order, the default one first, named "Default"
+    /// (FB-20).
+    #[serde(default)]
+    pub themes: Vec<Theme>,
+    /// The theme on air.
+    #[serde(default)]
+    pub theme: ThemeId,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -73,6 +80,12 @@ pub struct LyricsStatus {
     /// What the Current and Next lyrics elements show now.
     pub current: Option<String>,
     pub next: Option<String>,
+    /// The project's song playlist, in order (FB-13).
+    #[serde(default)]
+    pub playlist: Vec<EntryStatus>,
+    /// The playlist entry selected; Next Song goes on from it.
+    #[serde(default)]
+    pub entry: Option<EntryId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +99,10 @@ pub struct SlideStatus {
     /// The section ("Verse 1") or the verses' reference ("Johannes 3:16").
     pub label: String,
     pub text: String,
+    /// A song section's colour in the slide grid ("#3b82f6"); none for
+    /// Bible slides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgba>,
 }
 
 /// The passage the operator works with, its slides, and where it is.
@@ -101,6 +118,23 @@ pub struct BibleStatus {
     /// The verse text and reference on screen now.
     pub current: Option<String>,
     pub reference: Option<String>,
+    /// The project's Bible playlist, in order (FB-13).
+    #[serde(default)]
+    pub playlist: Vec<EntryStatus>,
+    /// The playlist entry selected.
+    #[serde(default)]
+    pub entry: Option<EntryId>,
+}
+
+/// A playlist entry (FB-13): a song or a passage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EntryStatus {
+    pub id: EntryId,
+    /// The song's title, or the passage ("Johannes 3:16-20").
+    pub title: String,
+    /// A passage's own translation (abbreviation), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -165,7 +199,7 @@ pub fn status(snapshot: &Snapshot, now_ms: u64, wall_ms: u64) -> Status {
             TimerStatus {
                 id: timer.id,
                 name: timer.name.clone(),
-                text: TimerFormat::Auto.write(reading.seconds()),
+                text: TimeFormat::Auto.duration(reading.seconds()),
                 running: reading.running,
                 ended: reading.ended,
                 kind: match timer.kind {
@@ -205,6 +239,13 @@ pub fn status(snapshot: &Snapshot, now_ms: u64, wall_ms: u64) -> Status {
             .map(str::to_owned),
         presenting: live.presenting,
         outputs_engaged: snapshot.outputs.any_engaged(project, live),
+        themes: std::iter::once(Theme {
+            id: ThemeId::DEFAULT,
+            name: "Default".into(),
+        })
+        .chain(project.themes.iter().cloned())
+        .collect(),
+        theme: live.theme,
     }
 }
 
@@ -215,20 +256,31 @@ fn lyrics(snapshot: &Snapshot) -> LyricsStatus {
         on_air: lyrics.on_air,
         current: text.current,
         next: text.next,
+        playlist: snapshot
+            .project
+            .playlists
+            .songs
+            .iter()
+            .map(|e| EntryStatus {
+                id: e.id,
+                title: e.title.clone(),
+                translation: None,
+            })
+            .collect(),
+        entry: lyrics.entry,
         ..LyricsStatus::default()
     };
     if let Some((deck, position)) = lyrics.deck() {
         status.slides = deck
             .order()
             .into_iter()
-            .map(|at| SlideStatus {
-                label: deck
-                    .song
-                    .sections
-                    .get(at.section)
-                    .map(|s| s.label.clone())
-                    .unwrap_or_default(),
-                text: deck.song.slide(at).to_owned(),
+            .map(|at| {
+                let section = deck.song.sections.get(at.section);
+                SlideStatus {
+                    label: section.map(|s| s.label.clone()).unwrap_or_default(),
+                    text: deck.song.slide(at).to_owned(),
+                    color: section.map(crate::songs::Section::grid_color),
+                }
             })
             .collect();
         status.song = Some(SongSummary {
@@ -249,6 +301,18 @@ fn bible(snapshot: &Snapshot) -> BibleStatus {
         on_air: on_screen.is_some(),
         current: on_screen.as_ref().map(|s| s.text()),
         reference: on_screen.as_ref().map(|s| s.reference(RefStyle::default())),
+        playlist: snapshot
+            .project
+            .playlists
+            .passages
+            .iter()
+            .map(|e| EntryStatus {
+                id: e.id,
+                title: e.title.clone(),
+                translation: e.translation.clone(),
+            })
+            .collect(),
+        entry: bible.entry,
         ..BibleStatus::default()
     };
     if let Some((passage, position)) = bible.deck() {
@@ -258,6 +322,7 @@ fn bible(snapshot: &Snapshot) -> BibleStatus {
             .map(|verses| SlideStatus {
                 label: passage.reference(verses, RefStyle::default()),
                 text: passage.text(verses),
+                color: None,
             })
             .collect();
         status.passage = Some(passage.title());

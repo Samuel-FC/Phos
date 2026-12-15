@@ -395,7 +395,9 @@ mod tests {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
     /// Renders one UI frame into `view` through the same painter as the window.
-    /// `time` advances egui's clock so fade-in animations finish.
+    /// `time` advances egui's clock so fade-in animations finish; `events`
+    /// are this frame's input (a click in the interaction checks).
+    #[expect(clippy::too_many_arguments, reason = "a test helper")]
     fn render(
         target: &Target<'_>,
         painter: &mut EguiPainter,
@@ -404,6 +406,7 @@ mod tests {
         updates: &mut UpdateController,
         info: &ui::AppInfo,
         time: f64,
+        events: Vec<egui::Event>,
     ) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -411,6 +414,7 @@ mod tests {
                 egui::vec2(SIZE[0] as f32, SIZE[1] as f32),
             )),
             time: Some(time),
+            events,
             ..Default::default()
         };
         let output = ctx.run_ui(input, |root| ui::show(root, state, info, updates));
@@ -618,22 +622,43 @@ mod tests {
             updates.not_installable = None;
             updates
         };
-        let mut time = 0.0;
-        let mut show = |state: &mut ui::UiState, updates: &mut UpdateController, name: &str| {
+        let time = std::cell::Cell::new(0.0);
+        let frame = |state: &mut ui::UiState, updates: &mut UpdateController, events, dt: f64| {
+            time.set(time.get() + dt);
+            render(
+                &target,
+                &mut painter.borrow_mut(),
+                &ctx,
+                state,
+                updates,
+                &info,
+                time.get(),
+                events,
+            );
+        };
+        let show = |state: &mut ui::UiState, updates: &mut UpdateController, name: &str| {
             // A few frames, one second apart, so fade-ins have finished.
             for _ in 0..3 {
-                time += 1.0;
-                render(
-                    &target,
-                    &mut painter.borrow_mut(),
-                    &ctx,
-                    state,
-                    updates,
-                    &info,
-                    time,
-                );
+                frame(state, updates, Vec::new(), 1.0);
             }
             target.snapshot(name);
+        };
+        // A click: move there, press, release (quickly, or it is no click),
+        // and a frame to settle.
+        let click = |state: &mut ui::UiState,
+                     updates: &mut UpdateController,
+                     at: egui::Pos2,
+                     button: egui::PointerButton| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(state, updates, vec![egui::Event::PointerMoved(at)], 0.05);
+            frame(state, updates, vec![press(true)], 0.05);
+            frame(state, updates, vec![press(false)], 0.05);
+            frame(state, updates, Vec::new(), 0.05);
         };
 
         show(&mut ui::UiState::default(), &mut new_updates(), "main");
@@ -758,6 +783,35 @@ mod tests {
             .collect();
         workspace.render_stats = render.stats.lock().unwrap().clone();
         workspace.media_status = loader.statuses();
+        // The screen dots (FB-12): the LED wall on air (its display is
+        // connected here), the side screen on air with its display
+        // unplugged, the stage a placeholder (off).
+        for command in [
+            serde_json::json!({"type":"output.add","screen":"Side screen",
+                "target":{"type":"display","uuid":"side-uuid","name":"Side TV"}}),
+            serde_json::json!({"type":"output.engage","screen":"Side screen"}),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(command).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        workspace.displays = vec![
+            crate::workspace::DisplayChoice {
+                uuid: "built-in".into(),
+                name: "Built-in Retina Display".into(),
+                size: [3024, 1964],
+                hosts_control: true,
+                frame: [0.0, 0.0, 1512.0, 982.0],
+                hz: Some(120),
+            },
+            crate::workspace::DisplayChoice {
+                uuid: "0000-TEST".into(),
+                name: "LED processor".into(),
+                size: [3840, 1080],
+                hosts_control: false,
+                frame: [1512.0, -200.0, 3840.0, 1080.0],
+                hz: Some(50),
+            },
+        ];
         let mut workspace = ui::UiState {
             workspace: Some(workspace),
             api_status: Some("API on port 7070".into()),
@@ -832,6 +886,33 @@ mod tests {
             .find(|i| snap.project.sources[&i.source].name == "Logo")
             .unwrap()
             .id;
+        // FB-23: the layer rows show a locked layer (the logo) and a hidden
+        // one by their icons.
+        let other = side.instances[&welcome]
+            .items
+            .iter()
+            .find(|i| i.id != logo_item)
+            .map(|i| i.id);
+        for (item, visible, locked) in [
+            (Some(logo_item), None, Some(true)),
+            (other, Some(false), None),
+        ] {
+            if let Some(item) = item {
+                h.execute(
+                    probs_core::Command::ItemUpdate {
+                        item,
+                        name: None,
+                        transform: None,
+                        opacity: None,
+                        visible,
+                        locked,
+                        blend: None,
+                    },
+                    probs_core::Origin::Ui,
+                )
+                .expect("updates the layer");
+            }
+        }
         render
             .sender()
             .send(probs_render::thread::RenderMessage::Editor(Some((
@@ -854,6 +935,81 @@ mod tests {
             w.edit_for_test(side.id, welcome, logo_item);
         }
         show(&mut workspace, &mut new_updates(), "canvas-editor");
+
+        // FB-31: a layer moved off the canvas zooms the editor out.
+        let logo_at = side.instances[&welcome]
+            .items
+            .iter()
+            .find(|i| i.id == logo_item)
+            .unwrap()
+            .transform;
+        let move_logo = |h: &probs_core::EngineHandle, transform| {
+            h.execute(
+                probs_core::Command::ItemUpdate {
+                    item: logo_item,
+                    name: None,
+                    transform: Some(transform),
+                    opacity: None,
+                    visible: None,
+                    locked: None,
+                    blend: None,
+                },
+                probs_core::Origin::Ui,
+            )
+            .expect("moves the logo");
+        };
+        move_logo(
+            &h,
+            probs_core::model::Transform {
+                x: side.canvas.width as f32 + 150.0,
+                y: -250.0,
+                ..logo_at
+            },
+        );
+        // FB-36: the Inspector's Hide after row, on.
+        let hide = |h: &probs_core::EngineHandle, hide_after| {
+            h.execute(
+                probs_core::Command::ItemSetHideAfter {
+                    item: logo_item,
+                    hide_after,
+                },
+                probs_core::Origin::Ui,
+            )
+            .expect("sets hide after");
+        };
+        // Welcome went on air at the start, more than a second ago: the
+        // logo has faded out on air, so its layer row is greyed (FB-36).
+        hide(
+            &h,
+            Some(probs_core::model::HideAfter {
+                after_ms: 1000,
+                fade_ms: 0,
+            }),
+        );
+        std::thread::sleep(Duration::from_millis(1100));
+        show(
+            &mut workspace,
+            &mut new_updates(),
+            "canvas-editor-off-canvas",
+        );
+        hide(&h, None);
+        move_logo(&h, logo_at);
+
+        // FB-27: files from Finder over the canvas light it up.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.hover_files_for_test = true;
+        }
+        let over = egui::pos2(700.0, 380.0);
+        frame(
+            &mut workspace,
+            &mut new_updates(),
+            vec![egui::Event::PointerMoved(over)],
+            0.05,
+        );
+        show(&mut workspace, &mut new_updates(), "drop-files");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.hover_files_for_test = false;
+        }
 
         // FB-01: Done closes the editor, and the render thread lets go of the
         // editor's canvas before the UI paints its last frame with it. That
@@ -920,6 +1076,102 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Timers);
         }
         show(&mut workspace, &mut new_updates(), "timers");
+        // FB-30: a custom pattern shows Custom… and the pattern.
+        let custom: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"source.set_prop","source":timer_source.to_string(),"key":"format",
+            "value":{"text":"'T-'mm:ss"}}))
+        .unwrap();
+        h.execute(custom, probs_core::Origin::Ui).unwrap();
+        show(&mut workspace, &mut new_updates(), "timer-format-custom");
+
+        // FB-29: a trimmed video that fades to black, 3:45 long, 18 s in.
+        let clip: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"source.create","name":"Announcements clip","kind":{"type":"video",
+            "path":"/Videos/announcements.mov",
+            "playback":{"in_ms":12000,"out_ms":180000,"end":"fade_black","end_fade_ms":2000}}}))
+        .unwrap();
+        let clip: probs_core::ids::SourceId = h
+            .execute(clip, probs_core::Origin::Ui)
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        let seek: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"media.seek","source":clip.to_string(),"position_ms":18000}))
+        .unwrap();
+        h.execute(seek, probs_core::Origin::Ui).unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.video_status.insert(
+                clip,
+                crate::media::PlayStatus::Ready {
+                    duration_ms: 225_000,
+                },
+            );
+            w.select_source_for_test(clip);
+        }
+        show(&mut workspace, &mut new_updates(), "video-inspector");
+
+        // FB-29: the video countdown's Inspector, with its Text style.
+        let countdown: probs_core::Command = serde_json::from_value(serde_json::json!({
+            "type":"source.create","name":"Clip countdown",
+            "kind":{"type":"video_countdown","video":clip.to_string()}}))
+        .unwrap();
+        let countdown: probs_core::ids::SourceId = h
+            .execute(countdown, probs_core::Origin::Ui)
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(countdown);
+        }
+        show(&mut workspace, &mut new_updates(), "video-countdown");
+
+        // Themes (FB-20): two themes, the logo with a Sermon file, the
+        // Worship scene setting Sermon and starting the walk-in countdown.
+        let sermon = h
+            .execute(
+                serde_json::from_str(r#"{"type":"theme.create","name":"Sermon"}"#).unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap()
+            .created
+            .unwrap();
+        for command in [
+            serde_json::json!({"type":"theme.create","name":"Easter"}),
+            serde_json::json!({"type":"source.set_theme_file","source":"Logo","theme":"Sermon","path":logo}),
+            serde_json::json!({"type":"scene.add_action","scene":"Worship",
+                "action":{"type":"set_theme","theme":sermon}}),
+            serde_json::json!({"type":"scene.add_action","scene":"Worship",
+                "action":{"type":"timer","timer":walk_in,"op":"start"}}),
+            serde_json::json!({"type":"theme.set","theme":"Sermon"}),
+            // FB-25: the logo shows on Default and Easter only, so it is
+            // hidden (and its layers greyed out) while Sermon is on air.
+            serde_json::json!({"type":"source.set_themes","source":"Logo","themes":["Default","Easter"]}),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(command).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let logo_source = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Logo")
+            .unwrap()
+            .id;
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(logo_source);
+            w.show_tab_for_test(crate::workspace::Tab::Themes);
+        }
+        show(&mut workspace, &mut new_updates(), "themes");
+        h.execute(
+            serde_json::from_str(r#"{"type":"source.set_themes","source":"Logo"}"#).unwrap(),
+            probs_core::Origin::Ui,
+        )
+        .unwrap();
 
         // Lyrics: a song (invented text) with an arrangement, its second
         // slide on air, a Next lyrics element selected.
@@ -933,7 +1185,10 @@ mod tests {
                 "arrangement":"Default"}}"#,
             r#"{"type":"song.create","song":{"title":"Evening Hymn","authors":"Bob Maker","sections":[{"label":"Verse 1","slides":["The day is over"]}]}}"#,
             r#"{"type":"song.create","song":{"title":"Één Lied","sections":[{"label":"Couplet 1","slides":["Een nieuw lied"]}]}}"#,
-            r#"{"type":"lyrics.select_song","song":"Morning Light"}"#,
+            r#"{"type":"playlist.add_song","song":"Morning Light"}"#,
+            r#"{"type":"playlist.add_song","song":"Evening Hymn"}"#,
+            r#"{"type":"playlist.add_song","song":"Één Lied"}"#,
+            r#"{"type":"playlist.next"}"#,
             r#"{"type":"lyrics.show_slide","position":1}"#,
             r#"{"type":"source.create","name":"Next lyrics","kind":{"type":"lyrics_next"}}"#,
         ] {
@@ -958,6 +1213,10 @@ mod tests {
         // a Reference element selected.
         for json in [
             r#"{"type":"bible.select","reference":"Joh 3:14-18","translation":"SV"}"#,
+            r#"{"type":"playlist.add_passage","reference":"Joh 3:14-18"}"#,
+            r#"{"type":"playlist.add_passage","reference":"Ps 23"}"#,
+            r#"{"type":"playlist.add_passage","reference":"1 Kor 13:4-7"}"#,
+            r#"{"type":"playlist.next","list":"passages"}"#,
             r#"{"type":"bible.show_slide","position":2}"#,
             r#"{"type":"source.create","name":"Scripture","kind":{"type":"bible_reference"}}"#,
         ] {
@@ -977,6 +1236,24 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Bible);
         }
         show(&mut workspace, &mut new_updates(), "bible");
+        // FB-13: + Passage and the gear's settings, then the Song Library.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.open_bible_windows_for_test("Ps 23");
+        }
+        show(&mut workspace, &mut new_updates(), "bible-windows");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.open_song_library_for_test();
+            w.show_tab_for_test(crate::workspace::Tab::Lyrics);
+        }
+        show(&mut workspace, &mut new_updates(), "song-library");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.close_song_library_for_test();
+            w.edit_song_for_test(Some("Morning Light"));
+        }
+        show(&mut workspace, &mut new_updates(), "song-editor");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.edit_song_for_test(None);
+        }
         drop(render);
 
         let mut about = ui::UiState {
@@ -996,6 +1273,282 @@ mod tests {
             "the Licences dialog closed on its own"
         );
 
+        // A screen's settings, with the details the header used to show.
+        let led = h
+            .snapshot()
+            .project
+            .screens
+            .iter()
+            .find(|s| s.name == "LED wall")
+            .unwrap()
+            .id;
+        // An NDI output on air with two receivers watching (M7-04), and a
+        // DeckLink connector playing the mode that fits the screen (M7-02).
+        for command in [
+            serde_json::json!({"type":"output.add","screen":"LED wall","target":{"type":"ndi"}}),
+            serde_json::json!({"type":"output.add","screen":"LED wall","target":{
+                "type":"decklink","device":"1234ABCD-0","name":"DeckLink 8K Pro (1)"}}),
+            serde_json::json!({"type":"output.engage","screen":"LED wall"}),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(command).unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        let ndi_output = h
+            .snapshot()
+            .outputs
+            .bindings
+            .iter()
+            .find(|b| matches!(b.target, probs_core::outputs::OutputTarget::Ndi { .. }))
+            .unwrap()
+            .id;
+        let decklink_output = h
+            .snapshot()
+            .outputs
+            .bindings
+            .iter()
+            .find(|b| matches!(b.target, probs_core::outputs::OutputTarget::DeckLink { .. }))
+            .unwrap()
+            .id;
+        let mode = |code: &str, name: &str, width, height, scale| probs_decklink_sys::DisplayMode {
+            code: probs_decklink_sys::parse_fourcc(code).unwrap(),
+            name: name.into(),
+            width,
+            height,
+            duration: 1000,
+            scale,
+            progressive: true,
+        };
+        let modes = vec![
+            mode("Hp25", "1080p25", 1920, 1080, 25000),
+            mode("Hp50", "1080p50", 1920, 1080, 50000),
+            mode("4k50", "2160p50", 3840, 2160, 50000),
+        ];
+        let connector = |n: usize, output: bool| probs_decklink_sys::Device {
+            id: format!("1234ABCD-{n}"),
+            name: format!("DeckLink 8K Pro ({})", n + 1),
+            model: "DeckLink 8K Pro".into(),
+            output_modes: if output { modes.clone() } else { Vec::new() },
+            input_modes: modes.clone(),
+            detects_input_format: true,
+        };
+        if let Some(w) = &mut workspace.workspace {
+            w.ndi_installed = true;
+            w.ndi_status.insert(
+                ndi_output,
+                crate::ndi_out::NdiOutStatus::Sending { watching: 2 },
+            );
+            w.devices = std::sync::Arc::new(crate::inputs::Devices {
+                decklink: crate::decklink::Driver::Ready {
+                    version: "14.2.1".into(),
+                    devices: vec![connector(0, true), connector(1, true), connector(2, false)],
+                },
+                ..Default::default()
+            });
+            w.decklink_status.insert(
+                decklink_output,
+                crate::decklink::DeckLinkOutStatus::Playing {
+                    mode: "2160p50".into(),
+                    missed: 0,
+                },
+            );
+            w.open_screen_settings_for_test(led);
+        }
+        show(&mut workspace, &mut new_updates(), "screen-settings");
+        // A screen without outputs: the placeholder row (M7-09 follow-up).
+        let stage = h
+            .snapshot()
+            .project
+            .screens
+            .iter()
+            .find(|s| s.name == "Stage")
+            .map(|s| s.id);
+        if let (Some(w), Some(stage)) = (&mut workspace.workspace, stage) {
+            w.open_screen_settings_for_test(stage);
+        }
+        show(
+            &mut workspace,
+            &mut new_updates(),
+            "screen-settings-placeholder",
+        );
+        // A scene's + menu with its submenus (FB-28).
+        if let Some(w) = &mut workspace.workspace {
+            w.open_add_menu_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "add-menu");
+        // Duplicate… with an element set to Copy (FB-14).
+        if let Some(w) = &mut workspace.workspace {
+            w.open_duplicate_for_test(&h.snapshot().project);
+        }
+        show(&mut workspace, &mut new_updates(), "duplicate-scene");
+        // The Elements library (FB-15): a click selects an element, a
+        // right-click opens its menu (Rename…, Duplicate, Used in, Delete).
+        if let Some(w) = &mut workspace.workspace {
+            w.close_duplicate_for_test();
+            w.clear_selection_for_test();
+            w.show_tab_for_test(crate::workspace::Tab::Elements);
+        }
+        let mut updates = new_updates();
+        show(&mut workspace, &mut updates, "elements");
+        let logo_id = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Logo")
+            .unwrap()
+            .id;
+        let tile = ctx
+            .read_response(egui::Id::unique(("element", logo_id)))
+            .expect("the Logo tile is drawn")
+            .rect
+            .center();
+        click(
+            &mut workspace,
+            &mut updates,
+            tile,
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(
+            workspace
+                .workspace
+                .as_ref()
+                .and_then(crate::workspace::Workspace::selected_source_for_test),
+            Some(logo_id),
+            "a click selects the element"
+        );
+        click(
+            &mut workspace,
+            &mut updates,
+            tile,
+            egui::PointerButton::Secondary,
+        );
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "a right-click opens the menu"
+        );
+        target.snapshot("element-menu");
+        frame(
+            &mut workspace,
+            &mut updates,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.05,
+        );
+        // Live inputs (M7): a camera element with its device, its format
+        // and how it is doing; an NDI input without the runtime.
+        let made = h
+            .execute(
+                serde_json::from_value(serde_json::json!({"type":"source.create",
+                    "name":"Studio camera","kind":{"type":"camera","device_uid":"cam-1",
+                    "name":"Studio camera","format":{"width":1920,"height":1080,"fps":50.0},
+                    "sound":true}}))
+                .unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap();
+        let camera: probs_core::ids::SourceId = made.created.unwrap().parse().unwrap();
+        if let Some(w) = &mut workspace.workspace {
+            let mode = |width, height, fps| probs_media::CaptureMode { width, height, fps };
+            w.devices = std::sync::Arc::new(crate::inputs::Devices {
+                cameras: vec![probs_media::CameraDevice {
+                    uid: "cam-1".into(),
+                    name: "Studio camera".into(),
+                    modes: vec![
+                        mode(1920, 1080, 50.0),
+                        mode(1920, 1080, 25.0),
+                        mode(1280, 720, 50.0),
+                    ],
+                }],
+                windows: None,
+                ndi_sources: None,
+                sound_inputs: vec![probs_platform_macos::audio::AudioDevice {
+                    uid: "studio-audio".into(),
+                    name: "Studio camera".into(),
+                }],
+                decklink: crate::decklink::Driver::default(),
+            });
+            w.input_status.insert(
+                camera,
+                crate::inputs::InputStatus::Live {
+                    width: 1920,
+                    height: 1080,
+                },
+            );
+            w.select_source_for_test(camera);
+        }
+        show(&mut workspace, &mut new_updates(), "camera-inspector");
+
+        // Live video (FB-21): an element without its input yet, and the
+        // Elements tab showing only live video with LIVE badges.
+        let made = h
+            .execute(
+                serde_json::from_value(serde_json::json!({"type":"source.create",
+                    "name":"Live video","kind":{"type":"no_input"}}))
+                .unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap();
+        let live: probs_core::ids::SourceId = made.created.unwrap().parse().unwrap();
+        if let Some(w) = &mut workspace.workspace {
+            w.input_status
+                .insert(live, crate::inputs::InputStatus::NoInput);
+            w.select_source_for_test(live);
+            w.filter_live_video_for_test();
+            w.show_tab_for_test(crate::workspace::Tab::Elements);
+        }
+        show(&mut workspace, &mut new_updates(), "live-video");
+
+        // Multi-select (FB-18): two scenes picked in the first column, and
+        // three text elements sharing one style editor.
+        let snap = h.snapshot();
+        let texts: Vec<probs_core::ids::SourceId> = snap
+            .project
+            .sources
+            .values()
+            .filter(|s| s.name.starts_with("Element "))
+            .take(3)
+            .map(|s| s.id)
+            .collect();
+        let scenes: Vec<probs_core::ids::SceneId> = snap
+            .project
+            .scenes
+            .iter()
+            .skip(1)
+            .take(2)
+            .map(|s| s.id)
+            .collect();
+        if let Some(w) = &mut workspace.workspace {
+            w.pick_for_test(snap.project.screens[0].id, scenes, texts);
+        }
+        show(&mut workspace, &mut new_updates(), "multi-select");
+
+        // Sound (M7-08): the Audio tab with a strip per screen, one of them
+        // with a sound output and a level on its meters.
+        let snap = h.snapshot();
+        let side = snap.project.screens[1].id;
+        h.execute(
+            serde_json::from_value(
+                serde_json::json!({"type":"output.add","screen":"Side screen",
+                "target":{"type":"audio_device","uid":"hall","name":"Hall speakers"}}),
+            )
+            .unwrap(),
+            probs_core::Origin::Ui,
+        )
+        .unwrap();
+        if let Some(w) = &mut workspace.workspace {
+            w.meters.feed(std::collections::HashMap::from([
+                (side, [0.5, 0.35]),
+                (snap.project.screens[0].id, [0.9, 0.95]),
+            ]));
+            w.show_tab_for_test(crate::workspace::Tab::Audio);
+        }
+        show(&mut workspace, &mut new_updates(), "audio");
+
         let mut settings = ui::UiState {
             settings_open: true,
             ..Default::default()
@@ -1006,11 +1559,18 @@ mod tests {
         checked.settings.api.token = "5f0c2e9a8b7d4c13a6e1f0b2d3c4e5f6".into();
         checked.phase = Phase::UpToDate;
         checked.last_checked = std::time::Instant::now().checked_sub(Duration::from_secs(180));
-        show(&mut settings, &mut checked, "settings");
-        assert!(
-            settings.settings_open,
-            "the Settings dialog closed on its own"
-        );
+        for (tab, name) in [
+            (ui::SettingsTab::RemoteControl, "settings-remote"),
+            (ui::SettingsTab::Updates, "settings-updates"),
+            (ui::SettingsTab::Permissions, "settings-permissions"),
+        ] {
+            settings.settings_tab = tab;
+            show(&mut settings, &mut checked, name);
+            assert!(
+                settings.settings_open,
+                "the Settings dialog closed on its own"
+            );
+        }
 
         // Every state of the update dialog.
         let states: [(&str, Phase, Option<Release>, bool); 6] = [

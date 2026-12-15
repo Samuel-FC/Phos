@@ -20,6 +20,7 @@ pub mod live;
 pub mod model;
 pub mod outputs;
 pub mod persist;
+pub mod playlist;
 pub mod props;
 pub mod songs;
 pub mod status;

@@ -19,14 +19,13 @@ use std::time::{Duration, Instant};
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
-use probs_core::ids::OutputId;
-use probs_core::ids::{ItemId, SceneId, ScreenId, SectionId, SourceId};
+use probs_core::ids::{ItemId, OutputId, SceneId, ScreenId, SectionId, SourceId, ThemeId};
 use probs_core::live::{LiveState, Panic, slide_index};
 use probs_core::model::{
-    FrameRate, Mode, ModeOverride, Project, SceneDef, SceneItem, SceneSection, Screen, Source,
-    SourceKind, Transform, TransitionKind, TransitionSpec,
+    Mode, Project, SceneDef, SceneItem, SceneSection, Screen, Source, SourceKind, Transform,
+    TransitionKind, TransitionSpec,
 };
-use probs_core::outputs::{OutputBinding, OutputTarget};
+use probs_core::outputs::OutputTarget;
 use probs_core::props::{PropValue, Rgba, effective};
 use probs_core::{Command, EngineHandle, Origin, Reply, Snapshot};
 use probs_media::MediaStatus;
@@ -34,18 +33,31 @@ use probs_render::thread::ScreenStats;
 use serde::{Deserialize, Serialize};
 
 use crate::canvas_editor::{CanvasEditor, EditorAction};
+use crate::decklink::DeckLinkOutStatus;
 use crate::fonts;
 use crate::i18n::{t, tf};
+use crate::inputs::{Devices, InputStatus};
 use crate::media::PlayStatus;
+use crate::ndi_out::NdiOutStatus;
 use crate::theme::palette;
 use probs_platform_macos::audio::AudioDevice;
 
+mod audio;
 mod bible;
+mod drop;
+mod format;
+mod icons;
+mod inputs;
 mod lyrics;
+mod multi;
+mod screen_header;
+mod screens;
 
 pub(crate) use bible::open_bibles;
 mod text_style;
+mod themes;
 mod timers;
+mod video;
 
 const MIN_COLUMN: f32 = 240.0;
 /// The width of an element tile in the Elements tab, inside its margin.
@@ -61,6 +73,8 @@ pub(crate) enum Tab {
     Media,
     Timers,
     Audio,
+    /// FB-20; added after the others, so saved layouts get it at the end.
+    Themes,
 }
 
 impl Tab {
@@ -72,6 +86,7 @@ impl Tab {
             Self::Media => t("tab-media"),
             Self::Timers => t("tab-timers"),
             Self::Audio => t("tab-audio"),
+            Self::Themes => t("tab-themes"),
         }
     }
 }
@@ -103,6 +118,7 @@ impl Default for WorkspacePrefs {
                 Tab::Bible,
                 Tab::Media,
                 Tab::Timers,
+                Tab::Themes,
                 Tab::Audio,
             ]),
         }
@@ -115,10 +131,15 @@ impl WorkspacePrefs {
     }
 
     pub(crate) fn load() -> Self {
-        std::fs::read_to_string(Self::path())
+        let mut prefs: Self = std::fs::read_to_string(Self::path())
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // A layout saved before a tab existed gets it (FB-20: Themes).
+        if prefs.dock.find_tab(&Tab::Themes).is_none() {
+            prefs.dock.push_to_first_leaf(Tab::Themes);
+        }
+        prefs
     }
 
     pub(crate) fn save(&self) {
@@ -135,6 +156,25 @@ impl WorkspacePrefs {
             tracing::warn!("could not save {}: {e}", path.display());
         }
     }
+}
+
+/// The inspector's title while it is edited: renames the element (FB-15).
+struct TitleEdit {
+    source: SourceId,
+    /// The name before editing.
+    name: String,
+    text: String,
+    focused: bool,
+}
+
+/// The Duplicate dialog of a scene (FB-14): which elements the copy gets
+/// copies of instead of sharing them.
+struct DuplicateScene {
+    scene: SceneId,
+    /// The column it was opened from: it shows the copy afterwards.
+    screen: ScreenId,
+    name: String,
+    copies: Vec<SourceId>,
 }
 
 /// A rename in progress.
@@ -161,13 +201,16 @@ pub(crate) enum FileAction {
 }
 
 /// A connected display, as the output pickers list it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DisplayChoice {
     pub(crate) uuid: String,
     pub(crate) name: String,
     pub(crate) size: [u32; 2],
     /// This window is on it: an output there covers the controls.
     pub(crate) hosts_control: bool,
+    /// Where macOS arranges it, in points: x, y, width, height.
+    pub(crate) frame: [f32; 4],
+    pub(crate) hz: Option<u32>,
 }
 
 pub(crate) struct Workspace {
@@ -175,22 +218,37 @@ pub(crate) struct Workspace {
     pub(crate) prefs: WorkspacePrefs,
     selected_item: Option<ItemId>,
     selected_source: Option<SourceId>,
+    /// The inspector's title being renamed (FB-15).
+    title_edit: Option<TitleEdit>,
     /// The inspector was asked for with nothing selected (toolbar, ⌥⌘I).
     inspector_open: bool,
     /// The scene whose layers each column shows.
     editing: HashMap<ScreenId, SceneId>,
     /// The column worked in last: ⌘V pastes into its scene (FB-09).
     active_screen: Option<ScreenId>,
-    /// The layer ⌘C copied, and the text it put on the clipboard: ⌘V
-    /// pastes the layer while the clipboard still holds that text.
-    copied: Option<(ItemId, String)>,
+    /// The layers ⌘C copied (the bottom of the stack first), and the text
+    /// it put on the clipboard: ⌘V pastes them while the clipboard still
+    /// holds that text.
+    copied: Option<(Vec<ItemId>, String)>,
     /// The Elements tab's kind filter and search text (FB-09).
     element_filter: ElementFilter,
     element_search: String,
     rename: Option<Rename>,
+    /// The Duplicate dialog of a scene (FB-14).
+    duplicate: Option<DuplicateScene>,
     screen_settings: Option<ScreenId>,
+    /// Opens the first column's + of LAYERS once, for the UI snapshot test.
+    #[cfg(test)]
+    add_menu_for_test: bool,
+    /// Acts as if files from Finder hover, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) hover_files_for_test: bool,
     /// A message for the status bar, e.g. a refused command.
     pub(crate) notice: Option<(String, Instant)>,
+    /// The format Copy Format took (FB-32).
+    format: Option<format::CopiedFormat>,
+    /// Files from Finder this frame (FB-27).
+    files: drop::FileDrop,
     /// A one-off message shown as a dialog (e.g. restored changes).
     pub(crate) dialog: Option<String>,
     /// A file action the toolbar asked for, picked up by the shell.
@@ -213,10 +271,31 @@ pub(crate) struct Workspace {
     pub(crate) video_status: HashMap<SourceId, PlayStatus>,
     /// The sound output devices connected now.
     pub(crate) audio_devices: Vec<AudioDevice>,
+    /// How each live input element is doing (M7).
+    pub(crate) input_status: HashMap<SourceId, InputStatus>,
+    /// How each engaged NDI output is doing.
+    pub(crate) ndi_status: HashMap<OutputId, NdiOutStatus>,
+    /// How each engaged DeckLink output is doing.
+    pub(crate) decklink_status: HashMap<OutputId, DeckLinkOutStatus>,
+    /// The cameras, windows, NDI sources and DeckLink connectors the
+    /// pickers offer.
+    pub(crate) devices: Arc<Devices>,
+    /// Whether the NDI Runtime is installed.
+    pub(crate) ndi_installed: bool,
+    /// A picker showed windows this frame: the shell keeps them listed.
+    pub(crate) wants_windows: bool,
     /// The timer whose form is open in Timers & Messages.
     timer_edit: Option<timers::TimerEdit>,
     /// The quick message being typed.
     quick_message: String,
+    /// The Themes window (FB-20).
+    themes: themes::ThemesView,
+    /// The sound meters (M7-08), fed by the shell every frame.
+    pub(crate) meters: audio::Meters,
+    /// How each camera's sound is doing (M7-08).
+    pub(crate) input_sound: HashMap<SourceId, crate::inputs::SoundIn>,
+    /// Rows picked with Shift or ⌘ (FB-18).
+    picks: multi::Picks,
     /// This Mac's song library (`None` if it could not be opened).
     library: Option<Arc<probs_lyrics::Library>>,
     lyrics: lyrics::LyricsView,
@@ -237,6 +316,7 @@ impl Workspace {
             prefs,
             selected_item: None,
             selected_source: None,
+            title_edit: None,
             inspector_open: false,
             editing: HashMap::new(),
             active_screen: None,
@@ -244,8 +324,15 @@ impl Workspace {
             element_filter: ElementFilter::All,
             element_search: String::new(),
             rename: None,
+            duplicate: None,
             screen_settings: None,
+            #[cfg(test)]
+            add_menu_for_test: false,
+            #[cfg(test)]
+            hover_files_for_test: false,
             notice: None,
+            format: None,
+            files: drop::FileDrop::default(),
             dialog: None,
             file_request: None,
             canvases: HashMap::new(),
@@ -257,13 +344,45 @@ impl Workspace {
             slide_folders: HashMap::new(),
             video_status: HashMap::new(),
             audio_devices: Vec::new(),
+            input_status: HashMap::new(),
+            ndi_status: HashMap::new(),
+            decklink_status: HashMap::new(),
+            devices: Arc::default(),
+            ndi_installed: false,
+            wants_windows: false,
             timer_edit: None,
             quick_message: String::new(),
+            themes: themes::ThemesView::default(),
+            meters: audio::Meters::default(),
+            input_sound: HashMap::new(),
+            picks: multi::Picks::default(),
             library,
             lyrics: lyrics::LyricsView::default(),
             bibles,
             bible: bible::BibleView::default(),
         }
+    }
+
+    /// Picks scenes in a column and elements (FB-18), for the UI snapshot
+    /// test.
+    #[cfg(test)]
+    pub(crate) fn pick_for_test(
+        &mut self,
+        screen: ScreenId,
+        scenes: Vec<SceneId>,
+        elements: Vec<SourceId>,
+    ) {
+        self.picks.scenes.ids = scenes;
+        self.picks.scenes_on = Some(screen);
+        self.picks.elements.ids = elements;
+        self.selected_item = None;
+        self.element_filter = ElementFilter::All;
+    }
+
+    /// Shows only live video in the Elements tab, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn filter_live_video_for_test(&mut self) {
+        self.element_filter = ElementFilter::Inputs;
     }
 
     /// Opens a dock tab, for the UI snapshot test.
@@ -291,6 +410,17 @@ impl Workspace {
         self.canvas_editor = Some(CanvasEditor::new(screen, scene));
     }
 
+    /// Closes the Duplicate… dialog, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn close_duplicate_for_test(&mut self) {
+        self.duplicate = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_source_for_test(&self) -> Option<SourceId> {
+        self.selected_source
+    }
+
     /// Selects an element and closes the canvas editor, for the UI snapshot
     /// test.
     #[cfg(test)]
@@ -298,6 +428,52 @@ impl Workspace {
         self.canvas_editor = None;
         self.selected_item = None;
         self.selected_source = Some(source);
+    }
+
+    /// Opens a screen's settings window, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn open_screen_settings_for_test(&mut self, screen: ScreenId) {
+        self.screen_settings = Some(screen);
+    }
+
+    /// Opens the + of LAYERS in the first column, for the UI snapshot test
+    /// (FB-28).
+    #[cfg(test)]
+    pub(crate) fn open_add_menu_for_test(&mut self) {
+        self.screen_settings = None;
+        self.add_menu_for_test = true;
+    }
+
+    /// Opens the Duplicate dialog of the scene with the most elements, with
+    /// its first own element set to Copy, for the UI snapshot test (FB-14).
+    #[cfg(test)]
+    pub(crate) fn open_duplicate_for_test(&mut self, project: &Project) {
+        self.screen_settings = None;
+        let count = |scene: SceneId| {
+            project
+                .screens
+                .iter()
+                .filter_map(|s| s.instances.get(&scene))
+                .map(|i| i.items.len())
+                .sum::<usize>()
+        };
+        let Some(scene) = project.scenes.iter().max_by_key(|s| count(s.id)) else {
+            return;
+        };
+        let copy = project
+            .screens
+            .iter()
+            .filter_map(|s| s.instances.get(&scene.id))
+            .flat_map(|i| i.items.iter().rev())
+            .filter_map(|item| project.sources.get(&item.source))
+            .find(|source| !source.kind.is_builtin())
+            .map(|source| source.id);
+        self.duplicate = Some(DuplicateScene {
+            scene: scene.id,
+            screen: project.screens[0].id,
+            name: String::new(),
+            copies: copy.into_iter().collect(),
+        });
     }
 
     /// Clears the selection (hiding the inspector), for the UI snapshot test.
@@ -348,6 +524,7 @@ impl Workspace {
     /// Draws the workspace inside the window (below the status bar).
     pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
         let snap = self.engine.snapshot();
+        self.files_begin(ui.ctx());
         self.shortcuts(ui.ctx(), &snap);
         self.toolbar(ui, &snap);
         if self.inspector_visible(&snap) {
@@ -390,6 +567,10 @@ impl Workspace {
                 }
             });
         self.dialogs(ui.ctx(), &snap);
+        self.files_end();
+        if let Some(after) = self.meters.next_look() {
+            ui.ctx().request_repaint_after(after);
+        }
     }
 
     /// The inspector shows while something is selected, or when asked for
@@ -433,7 +614,9 @@ impl Workspace {
 
     fn shortcuts(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         use egui::{Key, KeyboardShortcut, Modifiers};
-        if ctx.egui_wants_keyboard_input() {
+        // An open menu or list has the keys: typing in the font list
+        // (FB-24) must not step the slides on air with Space or the arrows.
+        if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
             return;
         }
         let inspector = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::I);
@@ -453,11 +636,13 @@ impl Workspace {
             self.run(Command::ItemRemove { item });
         }
         self.clipboard_keys(ctx, snap);
+        self.format_keys(ctx, snap);
         self.slide_keys(ctx, snap);
     }
 
-    /// ⌘C copies the selected layer; ⌘V pastes it as the same element and
-    /// ⇧⌘V as an independent copy, into the scene worked in (FB-09).
+    /// ⌘C copies the selected layer, or all picked layers when it is one of
+    /// them (FB-18); ⌘V pastes them as the same elements and ⇧⌘V as
+    /// independent copies, into the scene worked in (FB-09).
     /// egui-winit turns ⌘C and ⌘V into Copy and Paste events (⌘V only with
     /// text on the clipboard, hence the layer's name goes there).
     fn clipboard_keys(&mut self, ctx: &egui::Context, snap: &Snapshot) {
@@ -471,7 +656,8 @@ impl Workspace {
             (copy, pasted)
         });
         if copy && let Some(item) = self.selected_item {
-            self.copy_layer(ctx, &snap.project, item);
+            let items = self.layers_to_copy(&snap.project, item);
+            self.copy_layers(ctx, &snap.project, items);
         }
         let as_copy = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
         let independent = ctx.input_mut(|i| i.consume_shortcut(&as_copy));
@@ -500,26 +686,19 @@ impl Workspace {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(Self::title(snap)).font(fonts::semibold(14.0)));
                     ui.add_space(12.0);
-                    let mode = snap.project.settings.mode;
-                    for (m, label) in [
-                        (Mode::Studio, t("mode-studio")),
-                        (Mode::Direct, t("mode-direct")),
-                    ] {
-                        if ui.selectable_label(mode == m, label).clicked() && mode != m {
-                            self.run(Command::ProjectUpdate {
-                                mode: Some(m),
-                                transition: None,
-                            });
-                        }
-                    }
-                    ui.add_space(12.0);
                     let all = egui::Button::new(
                         RichText::new(t("transition-all"))
                             .color(Color32::WHITE)
                             .strong(),
                     )
                     .fill(palette::LIVE);
-                    if ui.add(all).clicked() {
+                    // FB-34: in Direct mode a click already goes live.
+                    let studio = snap
+                        .project
+                        .screens
+                        .iter()
+                        .any(|s| snap.project.mode_of(s) == probs_core::model::Mode::Studio);
+                    if studio && ui.add(all).clicked() {
                         self.run(Command::TransitionAll);
                     }
                     if ui.button(t("clear-all")).clicked() {
@@ -544,30 +723,12 @@ impl Workspace {
                     .response
                     .on_hover_text(t("transition-default-hint"));
                     ui.add_space(8.0);
+                    self.theme_picker(ui, snap);
+                    // To Black and To Logo are API-only now (FB-12); a panic
+                    // started there can still be undone here.
                     let panicked = snap.live.screens.values().any(|s| s.panic.is_some());
-                    if ui
-                        .button(t("panic-black"))
-                        .on_hover_text(t("panic-black-hint"))
-                        .clicked()
-                    {
-                        self.run(Command::ScreenPanic {
-                            screen: None,
-                            to: Panic::Black,
-                        });
-                    }
-                    if ui
-                        .button(t("panic-logo"))
-                        .on_hover_text(t("panic-logo-hint"))
-                        .clicked()
-                    {
-                        self.run(Command::ScreenPanic {
-                            screen: None,
-                            to: Panic::Logo,
-                        });
-                    }
-                    ui.add_space(8.0);
-                    self.outputs_button(ui, snap);
                     if panicked {
+                        ui.add_space(8.0);
                         let restore = egui::Button::new(
                             RichText::new(t("panic-restore"))
                                 .color(Color32::BLACK)
@@ -647,6 +808,19 @@ impl Workspace {
             });
     }
 
+    /// Selects a scene in a column; on a linked screen in every linked
+    /// column that has it, so all Layers panes show it (FB-33).
+    fn select_scene(&mut self, project: &Project, screen: &Screen, scene: SceneId) {
+        self.editing.insert(screen.id, scene);
+        if screen.linked && !screen.excludes(scene) {
+            for other in &project.screens {
+                if other.linked && !other.excludes(scene) {
+                    self.editing.insert(other.id, scene);
+                }
+            }
+        }
+    }
+
     /// The scene whose layers a column shows: the one picked there, else
     /// its preview, its program, or the first scene.
     fn shown_scene(&self, snap: &Snapshot, screen: ScreenId) -> Option<SceneId> {
@@ -706,78 +880,12 @@ impl Workspace {
                     .id_salt("column")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // Header: name, link, settings; then the output and canvas.
-                        ui.horizontal(|ui| {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button(t("screen-settings")).clicked() {
-                                    self.screen_settings = Some(screen.id);
-                                }
-                                self.engage_chip(ui, snap, screen.id);
-                                let link = if screen.linked {
-                                    t("linked")
-                                } else {
-                                    t("unlinked")
-                                };
-                                let chip = egui::Button::new(RichText::new(link).small().color(
-                                    if screen.linked {
-                                        palette::ACCENT
-                                    } else {
-                                        palette::TEXT_DIM
-                                    },
-                                ))
-                                .small()
-                                .fill(if screen.linked {
-                                    palette::ACCENT_BG
-                                } else {
-                                    palette::BG_RAISED
-                                });
-                                if ui.add(chip).on_hover_text(t("linked-hint")).clicked() {
-                                    self.run(screen_update(screen.id, |u| {
-                                        if let Command::ScreenUpdate { linked, .. } = u {
-                                            *linked = Some(!screen.linked);
-                                        }
-                                    }));
-                                }
-                                // The name takes what is left, cut off if long.
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&screen.name).font(fonts::semibold(14.0)),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(&screen.name);
-                                });
-                            });
-                        });
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(
-                                    "{} · {}×{} · {} fps · {}",
-                                    self.output_summary(snap, screen.id),
-                                    screen.canvas.width,
-                                    screen.canvas.height,
-                                    screen.fps.label(),
-                                    match mode {
-                                        Mode::Studio => t("mode-studio"),
-                                        Mode::Direct => t("mode-direct"),
-                                    }
-                                ))
-                                .small()
-                                .color(palette::TEXT_DIM),
-                            )
-                            .truncate(),
-                        );
-                        ui.add_space(6.0);
+                        // Header (FB-12): dot, name, link and settings icons.
+                        // The output, canvas and render details are in Settings.
+                        self.screen_header(ui, snap, screen);
+                        ui.add_space(4.0);
 
                         let canvas = self.canvases.get(&screen.id).copied();
-                        if let Some(stats) = self.render_stats.get(&screen.id) {
-                            ui.label(
-                                egui::RichText::new(render_stats(stats))
-                                    .small()
-                                    .color(palette::TEXT_DIM),
-                            );
-                        }
                         let status = live.panic.map(|p| match p {
                             Panic::Black => t("panic-status-black"),
                             Panic::Logo => t("panic-status-logo"),
@@ -792,48 +900,33 @@ impl Workspace {
                             t("live"),
                             status,
                         );
+                        self.mini_meter(ui, screen.id, program.rect);
                         if program.double_clicked()
                             && let Some(scene) = live.program
                         {
                             self.open_editor(screen.id, scene);
                         }
-                        ui.horizontal(|ui| {
-                            let target = Some(Ref::from(screen.id));
-                            if live.panic.is_some() {
-                                if ui.small_button(t("panic-restore")).clicked() {
-                                    self.run(Command::ScreenRestore { screen: target });
-                                }
-                            } else {
-                                if ui.small_button(t("panic-black")).clicked() {
-                                    self.run(Command::ScreenPanic {
-                                        screen: target.clone(),
-                                        to: Panic::Black,
+                        if live.panic.is_some() || screen.transition.is_some() {
+                            ui.horizontal(|ui| {
+                                if live.panic.is_some()
+                                    && ui.small_button(t("panic-restore")).clicked()
+                                {
+                                    self.run(Command::ScreenRestore {
+                                        screen: Some(Ref::from(screen.id)),
                                     });
                                 }
-                                let logo = ui
-                                    .add_enabled(
-                                        screen.logo.is_some(),
-                                        egui::Button::new(t("panic-logo")).small(),
-                                    )
-                                    .on_disabled_hover_text(t("logo-missing-hint"));
-                                if logo.clicked() {
-                                    self.run(Command::ScreenPanic {
-                                        screen: target,
-                                        to: Panic::Logo,
+                                if let Some(spec) = screen.transition {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(transition_summary(&spec))
+                                                .small()
+                                                .color(palette::TEXT_DIM),
+                                        )
+                                        .on_hover_text(t("transition-own-hint"));
                                     });
                                 }
-                            }
-                            if let Some(spec) = screen.transition {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(transition_summary(&spec))
-                                            .small()
-                                            .color(palette::TEXT_DIM),
-                                    )
-                                    .on_hover_text(t("transition-own-hint"));
-                                });
-                            }
-                        });
+                            });
+                        }
                         if mode == Mode::Studio {
                             ui.add_space(4.0);
                             let take = egui::Button::new(t("transition"))
@@ -941,20 +1034,52 @@ impl Workspace {
                     ui.painter().rect_filled(dot, 2.0, to_color32(color));
                 }
                 // Long names are cut off, so the column keeps its width.
-                ui.add(egui::Button::selectable(editing == Some(scene.id), text).truncate())
+                let picked = self.picks.scene_picked(screen.id, scene.id);
+                ui.add(
+                    egui::Button::selectable(editing == Some(scene.id) || picked, text).truncate(),
+                )
             })
             .inner
             .interact(Sense::drag())
             .on_hover_text(&scene.name);
         // Drag a scene to reorder; every screen shares the order.
+        self.file_drop_zone(
+            ui,
+            response.rect,
+            drop::DropTarget::Scene(screen.id, scene.id),
+        );
         response.dnd_set_drag_payload(SceneDrag(scene.id));
         if let Some(below) = drop_target::<SceneDrag>(ui, &response)
             && let Some(dragged) = response.dnd_release_payload::<SceneDrag>()
         {
             self.drop_scene(project, dragged.0, scene.section, index, below);
         }
-        if response.clicked() {
-            self.editing.insert(screen.id, scene.id);
+        // A section header dropped between scenes (FB-08): the scenes below
+        // the line join it. Not between its own scenes.
+        let own = response
+            .dnd_hover_payload::<SectionDrag>()
+            .is_some_and(|d| scene.section == Some(d.0));
+        if !own
+            && let Some(below) = drop_target::<SectionDrag>(ui, &response)
+            && let Some(dragged) = response.dnd_release_payload::<SectionDrag>()
+        {
+            self.drop_section_at(project, dragged.0, scene, index, below);
+        }
+        // Shift and ⌘ pick scenes (FB-18); a plain click cues.
+        let plain = response.clicked() && {
+            let order: Vec<SceneId> = scene_rows(project)
+                .into_iter()
+                .filter_map(|row| match row {
+                    SceneRow::Scene(s, _) => Some(s.id),
+                    SceneRow::Header(_) => None,
+                })
+                .collect();
+            let modifiers = ui.input(|i| i.modifiers);
+            self.picks
+                .click_scene(screen.id, scene.id, &order, modifiers)
+        };
+        if plain {
+            self.select_scene(project, screen, scene.id);
             self.active_screen = Some(screen.id);
             if !excluded {
                 self.run(Command::SceneCue {
@@ -969,6 +1094,10 @@ impl Workspace {
                 screen: Some(Ref::from(screen.id)),
             });
         }
+        if self.picks.scene_picked(screen.id, scene.id) {
+            response.context_menu(|ui| self.scenes_menu(ui, snap, screen.id));
+            return;
+        }
         response.context_menu(|ui| {
             if ui.button(t("edit-canvas")).clicked() {
                 self.open_editor(screen.id, scene.id);
@@ -979,14 +1108,14 @@ impl Workspace {
                     text: scene.name.clone(),
                 });
             }
-            if ui.button(t("duplicate-scene")).clicked()
-                && let Some(reply) = self.run(Command::SceneDuplicate {
-                    scene: Ref::from(scene.id),
-                    name: None,
-                })
-                && let Some(id) = reply.created.and_then(|id| id.parse().ok())
-            {
-                self.editing.insert(screen.id, id);
+            if ui.button(t("duplicate-scene")).clicked() {
+                self.duplicate = Some(DuplicateScene {
+                    scene: scene.id,
+                    screen: screen.id,
+                    name: String::new(),
+                    copies: Vec::new(),
+                });
+                ui.close();
             }
             ui.menu_button(t("colour"), |ui| {
                 if let Some(color) = colour_menu(ui, scene.color) {
@@ -1158,6 +1287,7 @@ impl Workspace {
                 self.run(Command::SectionMove {
                     section: Ref::from(dragged.0),
                     index,
+                    scene: None,
                 });
             }
         }
@@ -1271,6 +1401,48 @@ impl Workspace {
     }
 
     /// A scene dropped on row `target` of `section` (before it, or `after`).
+    /// A section header dropped above or below `scene`, the `index`th of its
+    /// group: the header goes on that line, and the scenes below it up to the
+    /// next header join it. Below a group's last scene it is a plain move
+    /// between sections.
+    fn drop_section_at(
+        &mut self,
+        project: &Project,
+        dragged: SectionId,
+        scene: &SceneDef,
+        index: usize,
+        below: bool,
+    ) {
+        let next = if below {
+            project.scenes_in(scene.section).nth(index + 1)
+        } else {
+            Some(scene)
+        };
+        if let Some(next) = next {
+            self.run(Command::SectionMove {
+                section: Ref::from(dragged),
+                index: 0,
+                scene: Some(Ref::from(next.id)),
+            });
+            return;
+        }
+        let Some(from) = project.sections.iter().position(|s| s.id == dragged) else {
+            return;
+        };
+        let after = scene
+            .section
+            .and_then(|id| project.sections.iter().position(|s| s.id == id));
+        let to = after.map_or(0, |i| i + 1);
+        let index = if from < to { to - 1 } else { to };
+        if index != from {
+            self.run(Command::SectionMove {
+                section: Ref::from(dragged),
+                index,
+                scene: None,
+            });
+        }
+    }
+
     fn drop_scene(
         &mut self,
         project: &Project,
@@ -1282,6 +1454,20 @@ impl Workspace {
         let Some(moving) = project.scene(dragged) else {
             return;
         };
+        // Picked scenes move together (FB-18).
+        if self.picks.scenes.many() && self.picks.scenes.contains(dragged) {
+            let order: Vec<SceneId> = project.scenes.iter().map(|s| s.id).collect();
+            let group = self.picks.scenes.in_order(&order);
+            let row = project.scenes_in(section).nth(target).map(|s| s.id);
+            let spot = match (row, after) {
+                (Some(row), false) => multi::SceneSpot::Before(row),
+                (Some(row), true) => multi::SceneSpot::After(row),
+                (None, _) => multi::SceneSpot::End,
+            };
+            let moves = multi::scene_group_moves(project, &group, section, spot);
+            self.run_batch(moves);
+            return;
+        }
         if moving.section == section {
             let Some(from) = project.scenes_in(section).position(|s| s.id == dragged) else {
                 return;
@@ -1305,15 +1491,22 @@ impl Workspace {
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("layers")).small().color(palette::TEXT_DIM));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button(RichText::new("+").strong(), |ui| {
-                    self.add_layer_menu(ui, snap, screen.id, scene);
-                })
-                .response
-                .on_hover_text(t("add-layer-hint"));
+                let menu = ui
+                    .menu_button(RichText::new("+").strong(), |ui| {
+                        self.add_layer_menu(ui, snap, screen.id, scene);
+                    })
+                    .response
+                    .on_hover_text(t("add-layer-hint"));
+                #[cfg(test)]
+                if std::mem::take(&mut self.add_menu_for_test) {
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&menu));
+                }
+                #[cfg(not(test))]
+                let _ = menu;
             });
         });
         let frame = egui::Frame::NONE.inner_margin(egui::Margin::same(2));
-        let (_, dropped) = ui.dnd_drop_zone::<SourceId, ()>(frame, |ui| {
+        let (zone, dropped) = ui.dnd_drop_zone::<SourceId, ()>(frame, |ui| {
             ui.set_min_size(vec2(ui.available_width(), 120.0));
             if items.is_empty() {
                 ui.label(
@@ -1322,14 +1515,32 @@ impl Workspace {
                         .color(palette::TEXT_DIM),
                 );
             }
+            // The theme this scene shows in (FB-25: layers hidden in it are
+            // greyed out).
+            let theme = project.theme_of(Some(scene), snap.live.theme);
+            // When this scene went on air on this screen (FB-36: layers that
+            // have hidden themselves are greyed out too).
+            let since = snap
+                .live
+                .screens
+                .get(&screen.id)
+                .filter(|l| l.program == Some(scene) && l.panic.is_none())
+                .map(|l| l.since_ms);
             // Top of the stack first.
             for (index, item) in items.iter().enumerate().rev() {
-                self.layer_row(ui, project, screen, scene, item, index, items);
+                let shown = (scene, theme, since);
+                self.layer_row(ui, project, screen, shown, item, index, items);
             }
         });
         if let Some(source) = dropped {
             self.place(screen.id, scene, *source);
         }
+        self.file_drop_zone(
+            ui,
+            zone.response.rect,
+            drop::DropTarget::Scene(screen.id, scene),
+        );
+        self.scene_actions(ui, snap, scene);
     }
 
     /// The + of a scene's layers (FB-09): make any kind of element and place
@@ -1356,20 +1567,23 @@ impl Workspace {
                 }
             }
         }
-        if ui.button(t("kind-slideshow-folder")).clicked() {
-            ui.close();
-            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
-                self.create_item(screen, scene, name, new_slideshow(Some(folder), Vec::new()));
+        // FB-28: the ways to make a slideshow in a submenu.
+        ui.menu_button(t("kind-slideshow"), |ui| {
+            if ui.button(t("menu-slideshow-folder")).clicked() {
+                ui.close();
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
+                    self.create_item(screen, scene, name, new_slideshow(Some(folder), Vec::new()));
+                }
             }
-        }
-        if ui.button(t("kind-slideshow-images")).clicked() {
-            ui.close();
-            if let Some(files) = pick_images() {
-                let name = Some(t("kind-slideshow").to_owned());
-                self.create_item(screen, scene, name, new_slideshow(None, files));
+            if ui.button(t("menu-slideshow-images")).clicked() {
+                ui.close();
+                if let Some(files) = pick_images() {
+                    let name = Some(t("kind-slideshow").to_owned());
+                    self.create_item(screen, scene, name, new_slideshow(None, files));
+                }
             }
-        }
+        });
         ui.menu_button(t("kind-timer"), |ui| {
             if snap.project.timers.is_empty() {
                 ui.label(
@@ -1384,8 +1598,26 @@ impl Workspace {
                     self.create_item(screen, scene, Some(timer.name.clone()), kind);
                 }
             }
+            if let Some((video, name)) = video_countdown_menu(ui, &snap.project) {
+                let kind = SourceKind::VideoCountdown { video };
+                self.create_item(screen, scene, Some(name), kind);
+            }
         });
         ui.separator();
+        if let Some((name, kind)) = self.input_menus(ui) {
+            self.create_item(screen, scene, Some(name), kind);
+        }
+        ui.separator();
+        // FB-28: Lyrics ▸ and Bible ▸, then the other built-ins.
+        for (menu, kinds) in builtin_menus() {
+            ui.menu_button(menu, |ui| {
+                for (label, kind) in kinds {
+                    if ui.button(label).clicked() {
+                        self.create_item(screen, scene, None, kind);
+                    }
+                }
+            });
+        }
         for (label, kind) in builtin_kinds() {
             if ui.button(label).clicked() {
                 self.create_item(screen, scene, None, kind);
@@ -1393,12 +1625,7 @@ impl Workspace {
         }
         ui.separator();
         ui.menu_button(t("from-library"), |ui| {
-            let elements: Vec<&Source> = snap
-                .project
-                .sources
-                .values()
-                .filter(|s| !s.kind.is_builtin())
-                .collect();
+            let elements: Vec<&Source> = snap.project.sources.values().collect();
             if elements.is_empty() {
                 ui.label(
                     RichText::new(t("no-elements"))
@@ -1432,15 +1659,28 @@ impl Workspace {
         screen: ScreenId,
         scene: SceneId,
     ) {
-        let ready = self
-            .copied
-            .as_ref()
-            .is_some_and(|(item, _)| snap.project.item(*item).is_some());
-        for (key, shortcut, independent) in [
-            ("paste-layer", "⌘V", false),
-            ("paste-layer-copy", "⇧⌘V", true),
-        ] {
-            let button = egui::Button::new(t(key)).shortcut_text(shortcut);
+        let count = self.copied.as_ref().map_or(0, |(items, _)| {
+            items
+                .iter()
+                .filter(|i| snap.project.item(**i).is_some())
+                .count()
+        });
+        let labels = if count > 1 {
+            [
+                tf("paste-layers", &[("count", &count)]),
+                tf("paste-layers-copy", &[("count", &count)]),
+            ]
+        } else {
+            [
+                t("paste-layer").to_owned(),
+                t("paste-layer-copy").to_owned(),
+            ]
+        };
+        for ((label, shortcut), independent) in
+            labels.into_iter().zip(["⌘V", "⇧⌘V"]).zip([false, true])
+        {
+            let ready = count > 0;
+            let button = egui::Button::new(label).shortcut_text(shortcut);
             if ui.add_enabled(ready, button).clicked() {
                 self.paste_into(screen, scene, independent);
                 ui.close();
@@ -1486,29 +1726,77 @@ impl Workspace {
         }
     }
 
-    /// ⌘C on a layer (FB-09): remembers it and puts its name on the
-    /// clipboard, so ⌘V knows nothing else was copied since.
-    fn copy_layer(&mut self, ctx: &egui::Context, project: &Project, item: ItemId) {
-        let Some((_, _, layer)) = project.item(item) else {
-            return;
+    /// What ⌘C copies with `item` selected: every picked layer of its scene
+    /// (bottom first) when it is one of them, else it alone (FB-18).
+    fn layers_to_copy(&self, project: &Project, item: ItemId) -> Vec<ItemId> {
+        let Some((screen, scene, _)) = project.item(item) else {
+            return Vec::new();
         };
-        let text = item_name(project, layer);
-        ctx.copy_text(text.clone());
-        self.copied = Some((item, text));
+        let picked = self.picks.layers_in((screen, scene));
+        if !picked.contains(&item) {
+            return vec![item];
+        }
+        project
+            .screen(screen)
+            .and_then(|s| s.instances.get(&scene))
+            .map(|i| {
+                i.items
+                    .iter()
+                    .map(|l| l.id)
+                    .filter(|id| picked.contains(id))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
-    /// Pastes the copied layer into a scene on a screen.
+    /// ⌘C on layers (FB-09, FB-18): remembers them and puts their names on
+    /// the clipboard, so ⌘V knows nothing else was copied since.
+    fn copy_layers(&mut self, ctx: &egui::Context, project: &Project, items: Vec<ItemId>) {
+        let names: Vec<String> = items
+            .iter()
+            .filter_map(|i| project.item(*i))
+            .map(|(_, _, layer)| item_name(project, layer))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let text = names.join("\n");
+        ctx.copy_text(text.clone());
+        self.copied = Some((items, text));
+    }
+
+    /// Pastes the copied layers into a scene on a screen, in their order,
+    /// as one undo step; the pasted layers are picked.
     fn paste_into(&mut self, screen: ScreenId, scene: SceneId, independent: bool) {
-        let Some((item, _)) = self.copied.clone() else {
+        let Some((items, _)) = self.copied.clone() else {
             return;
         };
-        let reply = self.run(Command::ItemCopy {
-            item,
-            screen: Ref::from(screen),
-            scene: Ref::from(scene),
-            independent,
-        });
-        self.select_created(screen, reply);
+        let snap = self.engine.snapshot();
+        let commands: Vec<Command> = items
+            .into_iter()
+            .filter(|i| snap.project.item(*i).is_some())
+            .map(|item| Command::ItemCopy {
+                item,
+                screen: Ref::from(screen),
+                scene: Ref::from(scene),
+                independent,
+            })
+            .collect();
+        let reply = self.run_batch(commands);
+        self.select_layers(screen, scene, drop::created_ids(reply));
+    }
+
+    /// Selects the layers just made (pasted or dropped): the top one, and
+    /// all of them picked when there are several.
+    fn select_layers(&mut self, screen: ScreenId, scene: SceneId, created: Vec<ItemId>) {
+        if let Some(last) = created.last() {
+            self.selected_item = Some(*last);
+            self.selected_source = None;
+            self.active_screen = Some(screen);
+        }
+        if created.len() > 1 {
+            self.picks.pick_layers((screen, scene), created);
+        }
     }
 
     /// Where ⌘V pastes: the canvas editor's scene, else the scene shown in
@@ -1521,7 +1809,7 @@ impl Workspace {
         let copied_from = self
             .copied
             .as_ref()
-            .and_then(|(item, _)| project.item(*item))
+            .and_then(|(items, _)| items.iter().find_map(|i| project.item(*i)))
             .map(|(screen, _, _)| screen);
         let screen = self
             .active_screen
@@ -1537,37 +1825,130 @@ impl Workspace {
         ui: &mut egui::Ui,
         project: &Project,
         screen: &Screen,
-        scene: SceneId,
+        (scene, theme, since): (SceneId, ThemeId, Option<u64>),
         item: &SceneItem,
         index: usize,
         items: &[SceneItem],
     ) {
         let count = items.len();
         let name = item_name(project, item);
+        // FB-25: the element doesn't show in the theme this scene is in.
+        let theme_hidden = project
+            .sources
+            .get(&item.source)
+            .is_some_and(|s| !s.shows_in(theme));
+        // FB-36: on air, it has faded out after its time.
+        let faded = match (since, item.hide_after) {
+            (Some(since), Some(hide)) => {
+                let gone = since + hide.gone_ms();
+                let now = probs_core::clock::now_ms();
+                if now < gone {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(gone - now));
+                }
+                now >= gone
+            }
+            _ => false,
+        };
+        let of = (screen.id, scene);
+        let picked = self.picks.layers_in(of).contains(&item.id);
         ui.horizontal(|ui| {
-            let mut visible = item.visible;
-            if ui
-                .checkbox(&mut visible, "")
-                .on_hover_text(t("visible"))
-                .changed()
-            {
-                self.run(item_update(item.id, |u| {
-                    if let Command::ItemUpdate { visible: v, .. } = u {
-                        *v = Some(visible);
-                    }
-                }));
-            }
-            if item.locked {
-                ui.label(RichText::new(t("locked")).small().color(palette::WARN));
-            }
+            // FB-23: the name on the left, then an eye and a lock on the
+            // right. The usual states (visible, unlocked) are dim; hidden
+            // and locked stand out. On a picked layer, every picked layer
+            // follows (FB-18).
+            let targets: Vec<ItemId> = if picked {
+                self.picks.layers_in(of).to_vec()
+            } else {
+                vec![item.id]
+            };
+            let name_width = (ui.available_width() - LAYER_ICONS).max(24.0);
             let mut text = RichText::new(&name);
-            if !item.visible {
+            if !item.visible || theme_hidden || faded {
                 text = text.color(palette::TEXT_DIM);
             }
+            if theme_hidden || faded {
+                text = text.italics();
+            }
+            let theme_name = project
+                .theme(theme)
+                .map_or_else(|| t("theme-default").to_owned(), |th| th.name.clone());
+            let mut hover = name.clone();
+            if theme_hidden {
+                hover.push('\n');
+                hover.push_str(&tf("layer-theme-hidden", &[("theme", &theme_name)]));
+            }
+            if let Some(hide) = item.hide_after {
+                let seconds = format!("{}", hide.after_ms as f64 / 1000.0);
+                let key = if faded {
+                    "layer-faded"
+                } else {
+                    "layer-hides-after"
+                };
+                hover.push('\n');
+                hover.push_str(&tf(key, &[("seconds", &seconds)]));
+            }
             let response = ui
-                .add(egui::Button::selectable(self.selected_item == Some(item.id), text).truncate())
+                .allocate_ui_with_layout(
+                    vec2(name_width, ui.spacing().interact_size.y),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Button::selectable(
+                                self.selected_item == Some(item.id) || picked,
+                                text,
+                            )
+                            .truncate(),
+                        )
+                    },
+                )
+                .inner
                 .interact(Sense::drag())
-                .on_hover_text(&name);
+                .on_hover_text(hover);
+            let mut toggled: Option<(Option<bool>, Option<bool>)> = None;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let lock_hint = if item.locked { t("unlock") } else { t("lock") };
+                if icons::toggle(ui, lock_hint, |p, rect, hovered| {
+                    icons::lock(p, rect, item.locked, hovered);
+                })
+                .clicked()
+                {
+                    toggled = Some((None, Some(!item.locked)));
+                }
+                let eye_hint = if item.visible {
+                    t("hide-layers")
+                } else {
+                    t("show-layers")
+                };
+                if icons::toggle(ui, eye_hint, |p, rect, hovered| {
+                    icons::eye(p, rect, item.visible, hovered);
+                })
+                .clicked()
+                {
+                    toggled = Some((Some(!item.visible), None));
+                }
+            });
+            if let Some((visible, locked)) = toggled {
+                let commands = targets
+                    .iter()
+                    .map(|id| {
+                        item_update(*id, |u| {
+                            if let Command::ItemUpdate {
+                                visible: v,
+                                locked: l,
+                                ..
+                            } = u
+                            {
+                                *v = visible;
+                                *l = locked;
+                            }
+                        })
+                    })
+                    .collect();
+                self.run_batch(commands);
+            }
+
             // Drag a layer to restack it on this screen; the list shows the
             // top of the stack first, so "above a row" means "in front of it".
             response.dnd_set_drag_payload(LayerDrag(item.id));
@@ -1584,22 +1965,46 @@ impl Workspace {
                 }
             }
             if response.clicked() {
-                self.selected_item = Some(item.id);
+                // Shift and ⌘ pick layers (FB-18); the clicked one shows
+                // in the Inspector.
+                let order: Vec<ItemId> = items.iter().map(|i| i.id).collect();
+                let modifiers = ui.input(|i| i.modifiers);
+                self.picks.click_layer(of, item.id, &order, modifiers);
+                self.selected_item = if self.picks.layers.contains(item.id) {
+                    Some(item.id)
+                } else {
+                    self.picks.layers.ids.last().copied()
+                };
                 self.selected_source = None;
                 self.active_screen = Some(screen.id);
             }
+            if picked {
+                response.context_menu(|ui| self.layers_menu(ui, items));
+                return;
+            }
             response.context_menu(|ui| {
+                if let Some(source) = project.sources.get(&item.source)
+                    && ui.button(t("rename")).clicked()
+                {
+                    self.rename = Some(Rename {
+                        target: RenameTarget::Source(source.id),
+                        text: source.name.clone(),
+                    });
+                    ui.close();
+                }
                 if ui
                     .add(egui::Button::new(t("copy-layer")).shortcut_text("⌘C"))
                     .clicked()
                 {
-                    self.copy_layer(ui.ctx(), project, item.id);
+                    self.copy_layers(ui.ctx(), project, vec![item.id]);
                     ui.close();
                 }
                 if self.copied.is_some() {
                     let snap = self.engine.snapshot();
                     self.paste_buttons(ui, &snap, screen.id, scene);
                 }
+                ui.separator();
+                self.layer_format_menu(ui, project, item.id);
                 ui.separator();
                 if ui
                     .add_enabled(index + 1 < count, egui::Button::new(t("bring-forward")))
@@ -1668,20 +2073,21 @@ impl Workspace {
             let project = &snap.project;
             if let Some((_, _, item)) = self.selected_item.and_then(|id| project.item(id)) {
                 self.item_inspector(ui, project, &snap.live, item);
+            } else if self.picks.elements.many() {
+                self.elements_inspector(ui, snap);
             } else if let Some(source) =
                 self.selected_source.and_then(|id| project.sources.get(&id))
             {
-                ui.label(RichText::new(&source.name).strong());
-                ui.label(
-                    RichText::new(source.kind.label())
-                        .small()
-                        .color(palette::TEXT_DIM),
-                );
+                self.element_title(ui, source, &source.name);
+                kind_label(ui, &source.kind, source.kind.label().to_owned());
                 ui.add_space(8.0);
                 self.media_file(ui, source);
+                self.theme_files(ui, project, source);
+                self.live_input(ui, source);
                 self.video_controls(ui, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
                 self.component_info(ui, project, source);
+                self.countdown_video(ui, project, source);
                 if text_style::is_text(&source.kind) {
                     let commands = text_style::editor(
                         ui,
@@ -1702,6 +2108,64 @@ impl Workspace {
         });
     }
 
+    /// The inspector's title: click it to rename the element (FB-15).
+    /// `shown` is the layer's name, which is the element's unless the
+    /// layer has its own.
+    fn element_title(&mut self, ui: &mut egui::Ui, source: &Source, shown: &str) {
+        // An edit of another element (the selection changed) is kept.
+        if self
+            .title_edit
+            .as_ref()
+            .is_some_and(|e| e.source != source.id)
+        {
+            self.finish_title_edit();
+        }
+        let Some(edit) = self.title_edit.as_mut() else {
+            let response = ui
+                .add(egui::Label::new(RichText::new(shown).strong()).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::Text)
+                .on_hover_text(t("rename-hint"));
+            if response.clicked() {
+                self.title_edit = Some(TitleEdit {
+                    source: source.id,
+                    name: source.name.clone(),
+                    text: source.name.clone(),
+                    focused: false,
+                });
+            }
+            return;
+        };
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut edit.text)
+                .font(egui::TextStyle::Body)
+                .desired_width(f32::INFINITY),
+        );
+        if !edit.focused {
+            response.request_focus();
+            edit.focused = true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.title_edit = None;
+        } else if response.lost_focus() {
+            self.finish_title_edit();
+        }
+    }
+
+    /// Renames the element to the edited title, if it changed.
+    fn finish_title_edit(&mut self) {
+        let Some(edit) = self.title_edit.take() else {
+            return;
+        };
+        let name = edit.text.trim();
+        if !name.is_empty() && name != edit.name {
+            self.run(Command::SourceUpdate {
+                source: Ref::from(edit.source),
+                name: Some(name.to_owned()),
+                kind: None,
+            });
+        }
+    }
+
     fn item_inspector(
         &mut self,
         ui: &mut egui::Ui,
@@ -1712,11 +2176,11 @@ impl Workspace {
         let Some(source) = project.sources.get(&item.source) else {
             return;
         };
-        ui.label(RichText::new(item_name(project, item)).strong());
-        ui.label(
-            RichText::new(format!("{} · {}", source.kind.label(), source.name))
-                .small()
-                .color(palette::TEXT_DIM),
+        self.element_title(ui, source, &item_name(project, item));
+        kind_label(
+            ui,
+            &source.kind,
+            format!("{} · {}", source.kind.label(), source.name),
         );
         ui.add_space(8.0);
 
@@ -1768,6 +2232,7 @@ impl Workspace {
                 }
             }));
         }
+        self.hide_after_row(ui, item);
         ui.add_space(10.0);
 
         let styled = text_style::is_text(&source.kind);
@@ -1834,128 +2299,100 @@ impl Workspace {
             });
         }
         ui.add_space(10.0);
-        section(ui, t("global-defaults"));
+        section(ui, t("global-defaults")).on_hover_text(t("global-defaults-hint"));
         self.media_file(ui, source);
+        self.theme_files(ui, project, source);
+        self.live_input(ui, source);
         self.video_controls(ui, live, source);
         self.slideshow(ui, live, source);
         self.component_info(ui, project, source);
+        self.countdown_video(ui, project, source);
         self.source_defaults(ui, source);
     }
 
-    /// For a timer element, which timer it shows; for a clock or stage
-    /// message, what it shows.
-    fn component_info(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
-        let hint = match &source.kind {
-            SourceKind::Timer { timer } => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(t("timer-shows")).color(palette::TEXT_DIM));
-                    let current = project
-                        .timers
-                        .get(timer)
-                        .map_or(t("timer-missing"), |t| t.name.as_str());
-                    egui::ComboBox::from_id_salt(("timer-of", source.id))
-                        .selected_text(current)
-                        .show_ui(ui, |ui| {
-                            for other in project.timers.values() {
-                                if ui
-                                    .selectable_label(other.id == *timer, &other.name)
-                                    .clicked()
-                                {
-                                    self.run(Command::SourceUpdate {
-                                        source: Ref::from(source.id),
-                                        name: None,
-                                        kind: Some(SourceKind::Timer { timer: other.id }),
-                                    });
-                                }
-                            }
-                        });
-                });
-                "timer-element-hint"
-            }
-            SourceKind::Clock => "clock-element-hint",
-            SourceKind::StageMessage => "message-element-hint",
-            SourceKind::LyricsCurrent => "lyrics-current-element-hint",
-            SourceKind::LyricsNext => "lyrics-next-element-hint",
-            SourceKind::BibleVerse => "bible-verse-element-hint",
-            SourceKind::BibleReference => "bible-reference-element-hint",
-            _ => return,
-        };
-        ui.label(RichText::new(t(hint)).small().color(palette::TEXT_DIM));
-        ui.add_space(6.0);
-    }
-
-    /// A video's position and length, Loop, and Play/Pause and Restart.
-    fn video_controls(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
-        let (path, looping, audio) = match &source.kind {
-            SourceKind::Video { path, looping } => (path, looping, false),
-            SourceKind::Audio { path, looping } => (path, looping, true),
-            _ => return,
-        };
-        let id = Ref::from(source.id);
-        let state = live.media(source.id);
-        let status = self.video_status.get(&source.id);
-        if let Some(PlayStatus::Failed(why)) = status {
-            ui.label(
-                RichText::new(tf("video-failed", &[("reason", why)]))
-                    .small()
-                    .color(palette::WARN),
-            );
-        }
-        let now = probs_core::clock::now_ms();
-        if let Some(PlayStatus::Ready { duration_ms }) = status {
-            let at = probs_media::video::file_time(
-                probs_media::Playhead {
-                    media_ms: state.media_ms(now),
-                    looping: *looping,
-                    playing: state.playing,
-                },
-                *duration_ms,
-            );
-            ui.label(format!("{} / {}", clock_time(at), clock_time(*duration_ms)));
-            if state.playing {
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
-            }
-        }
+    /// Hide after x seconds (FB-36): the layer fades out a while after its
+    /// scene went on air, for a banner on the livestream.
+    fn hide_after_row(&mut self, ui: &mut egui::Ui, item: &SceneItem) {
+        use probs_core::model::HideAfter;
+        let mut new = item.hide_after;
         ui.horizontal(|ui| {
-            let (label, command) = if state.playing {
-                (t("video-pause"), Command::MediaPause { source: id.clone() })
-            } else {
-                (t("video-play"), Command::MediaPlay { source: id.clone() })
-            };
-            if ui.button(label).clicked() {
-                self.run(command);
-            }
-            if ui.button(t("video-restart")).clicked() {
-                self.run(Command::MediaRestart { source: id.clone() });
-            }
-            let mut looped = *looping;
-            if ui.checkbox(&mut looped, t("video-loop")).changed() {
-                self.run(Command::SourceUpdate {
-                    source: id.clone(),
-                    name: None,
-                    kind: Some(if audio {
-                        SourceKind::Audio {
-                            path: path.clone(),
-                            looping: looped,
-                        }
-                    } else {
-                        SourceKind::Video {
-                            path: path.clone(),
-                            looping: looped,
-                        }
-                    }),
+            let mut on = new.is_some();
+            if ui
+                .checkbox(&mut on, t("hide-after"))
+                .on_hover_text(t("hide-after-hint"))
+                .changed()
+            {
+                new = on.then_some(HideAfter {
+                    after_ms: 30_000,
+                    fade_ms: 1000,
                 });
+            }
+            if let Some(hide) = &mut new {
+                let mut after = hide.after_ms as f64 / 1000.0;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut after)
+                            .range(0.5..=3600.0)
+                            .speed(0.5)
+                            .max_decimals(1)
+                            .suffix(" s"),
+                    )
+                    .changed()
+                {
+                    hide.after_ms = (after * 1000.0).round() as u64;
+                }
+                ui.label(RichText::new(t("hide-after-fade")).color(palette::TEXT_DIM));
+                let mut fade = hide.fade_ms as f64 / 1000.0;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut fade)
+                            .range(0.0..=10.0)
+                            .speed(0.05)
+                            .fixed_decimals(1)
+                            .suffix(" s"),
+                    )
+                    .changed()
+                {
+                    hide.fade_ms = (fade * 1000.0).round() as u64;
+                }
             }
         });
-        ui.label(
-            RichText::new(t(if audio {
-                "audio-element-hint"
-            } else {
-                "video-hint"
-            }))
-            .small()
-            .color(palette::TEXT_DIM),
-        );
+        if new != item.hide_after {
+            self.run(Command::ItemSetHideAfter {
+                item: item.id,
+                hide_after: new,
+            });
+        }
+    }
+
+    /// For a timer element, which timer it shows.
+    fn component_info(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
+        let SourceKind::Timer { timer } = &source.kind else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(t("timer-shows")).color(palette::TEXT_DIM));
+            let current = project
+                .timers
+                .get(timer)
+                .map_or(t("timer-missing"), |t| t.name.as_str());
+            egui::ComboBox::from_id_salt(("timer-of", source.id))
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for other in project.timers.values() {
+                        if ui
+                            .selectable_label(other.id == *timer, &other.name)
+                            .clicked()
+                        {
+                            self.run(Command::SourceUpdate {
+                                source: Ref::from(source.id),
+                                name: None,
+                                kind: Some(SourceKind::Timer { timer: other.id }),
+                            });
+                        }
+                    }
+                });
+        });
         ui.add_space(6.0);
     }
 
@@ -2206,18 +2643,29 @@ impl Workspace {
             .filter(|(s, sc, _)| *s == screen_id && *sc == scene_id)
             .map(|(_, _, texture)| texture);
         let canvas = [screen.canvas.width, screen.canvas.height];
+        // The other picked layers move with the selected one (FB-18).
+        let others: Vec<ItemId> = self
+            .picks
+            .layers_in((screen_id, scene_id))
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != selected)
+            .collect();
+        self.file_drop_zone(ui, area, drop::DropTarget::Scene(screen_id, scene_id));
         let actions = match &mut self.canvas_editor {
-            Some(editor) => editor.show(ui, area, canvas, items, texture, selected),
+            Some(editor) => editor.show(ui, area, canvas, items, texture, selected, &others),
             None => Vec::new(),
         };
+        let mut updates = Vec::new();
         for action in actions {
             match action {
                 EditorAction::Select(item) => {
                     self.selected_item = item;
                     self.selected_source = None;
+                    self.picks.layers.clear();
                 }
                 EditorAction::Update(item, transform) => {
-                    self.run(Command::ItemUpdate {
+                    updates.push(Command::ItemUpdate {
                         item,
                         name: None,
                         transform: Some(transform),
@@ -2229,17 +2677,13 @@ impl Workspace {
                 }
             }
         }
+        self.run_batch(updates);
         let hint = match selected.and_then(|id| items.iter().find(|i| i.id == id)) {
             Some(item) => {
                 let t = item.transform;
                 format!(
-                    "X {:.0} · Y {:.0} · {:.0} × {:.0} · {:.1}°   —   {}",
-                    t.x,
-                    t.y,
-                    t.width,
-                    t.height,
-                    t.rotation,
-                    crate::i18n::t("edit-canvas-help")
+                    "X {:.0} · Y {:.0} · {:.0} × {:.0} · {:.1}°",
+                    t.x, t.y, t.width, t.height, t.rotation,
                 )
             }
             None => t("edit-canvas-help").to_owned(),
@@ -2271,95 +2715,14 @@ impl Workspace {
         }
     }
 
-    /// On air / Off for a screen with outputs; a click toggles them all.
-    fn engage_chip(&mut self, ui: &mut egui::Ui, snap: &Snapshot, screen: ScreenId) {
-        let ids: Vec<OutputId> = snap.outputs.of(screen).map(|b| b.id).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let live = ids.iter().any(|id| snap.live.engaged.contains(id));
-        let missing = snap
-            .outputs
-            .of(screen)
-            .any(|b| snap.live.engaged.contains(&b.id) && !self.display_connected(&b.target));
-        let (text, fg, bg) = if missing {
-            (t("output-not-connected"), Color32::BLACK, palette::WARN)
-        } else if live {
-            (t("output-on-air"), Color32::WHITE, palette::LIVE)
-        } else {
-            (t("output-off"), palette::TEXT_DIM, palette::BG_RAISED)
-        };
-        let chip = egui::Button::new(RichText::new(text).small().color(fg))
-            .small()
-            .fill(bg);
-        let hint = if missing {
-            t("output-missing-hint")
-        } else if live {
-            t("output-disengage-hint")
-        } else {
-            t("output-engage-hint")
-        };
-        if ui.add(chip).on_hover_text(hint).clicked() {
-            let screen = Some(Ref::from(screen));
-            self.run(if live {
-                Command::OutputDisengage {
-                    screen,
-                    output: None,
-                }
-            } else {
-                Command::OutputEngage {
-                    screen,
-                    output: None,
-                }
-            });
-        }
-    }
-
-    /// Engage all / disengage all outputs (shown when any exist).
-    fn outputs_button(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let any = snap
-            .outputs
-            .bindings
-            .iter()
-            .any(|b| snap.project.screen(b.screen).is_some());
-        if !any {
-            return;
-        }
-        if snap.outputs.any_engaged(&snap.project, &snap.live) {
-            let button = egui::Button::new(
-                RichText::new(t("outputs-live"))
-                    .color(Color32::WHITE)
-                    .strong(),
-            )
-            .fill(palette::LIVE);
-            if ui
-                .add(button)
-                .on_hover_text(t("outputs-live-hint"))
-                .clicked()
-            {
-                self.run(Command::OutputDisengage {
-                    screen: None,
-                    output: None,
-                });
-            }
-        } else if ui
-            .button(t("outputs-engage"))
-            .on_hover_text(t("outputs-engage-hint"))
-            .clicked()
-        {
-            self.run(Command::OutputEngage {
-                screen: None,
-                output: None,
-            });
-        }
-    }
-
     fn display_connected(&self, target: &OutputTarget) -> bool {
         match target {
             OutputTarget::Display { uuid, .. } => self.displays.iter().any(|d| d.uuid == *uuid),
             OutputTarget::AudioDevice { uid, .. } => {
                 self.audio_devices.iter().any(|d| d.uid == *uid)
             }
+            OutputTarget::Ndi { .. } => self.ndi_installed,
+            OutputTarget::DeckLink { device, .. } => self.devices.decklink.device(device).is_some(),
         }
     }
 
@@ -2384,10 +2747,20 @@ impl Workspace {
                     SourceKind::Video { looping: true, .. }
                         | SourceKind::Audio { looping: true, .. }
                 );
+                let mut new_kind = kind.source(new, looping);
+                // FB-29: a new file keeps how it ends, not the old trim.
+                if let (
+                    SourceKind::Video { playback: old, .. },
+                    SourceKind::Video { playback, .. },
+                ) = (&source.kind, &mut new_kind)
+                {
+                    playback.end = old.end;
+                    playback.end_fade_ms = old.end_fade_ms;
+                }
                 self.run(Command::SourceUpdate {
                     source: Ref::from(source.id),
                     name: None,
-                    kind: Some(kind.source(new, looping)),
+                    kind: Some(new_kind),
                 });
             }
         });
@@ -2409,11 +2782,6 @@ impl Workspace {
             return;
         }
         let source = source.id;
-        ui.label(
-            RichText::new(t("global-defaults-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
         for (key, value) in props {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(key).color(palette::TEXT_DIM));
@@ -2453,12 +2821,8 @@ impl Workspace {
             egui::Id::unique("elements-empty"),
             Sense::click(),
         );
+        self.file_drop_zone(ui, ui.max_rect(), drop::DropTarget::Library);
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(t("elements-hint"))
-                    .small()
-                    .color(palette::TEXT_DIM),
-            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button(t("new-element"), |ui| {
                     for (label, kind) in simple_kinds() {
@@ -2484,24 +2848,30 @@ impl Workspace {
                                 ui.close();
                             }
                         }
+                        if let Some((video, name)) = video_countdown_menu(ui, &snap.project) {
+                            self.create_source(&name, SourceKind::VideoCountdown { video });
+                        }
                     });
                     ui.separator();
-                    if ui.button(t("kind-slideshow-folder")).clicked() {
-                        ui.close();
-                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                            let name = folder.file_name().map_or_else(
-                                || t("kind-slideshow").to_owned(),
-                                |n| n.to_string_lossy().into_owned(),
-                            );
-                            self.create_source(&name, new_slideshow(Some(folder), Vec::new()));
+                    // FB-28: the ways to make a slideshow in a submenu.
+                    ui.menu_button(t("kind-slideshow"), |ui| {
+                        if ui.button(t("menu-slideshow-folder")).clicked() {
+                            ui.close();
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                let name = folder.file_name().map_or_else(
+                                    || t("kind-slideshow").to_owned(),
+                                    |n| n.to_string_lossy().into_owned(),
+                                );
+                                self.create_source(&name, new_slideshow(Some(folder), Vec::new()));
+                            }
                         }
-                    }
-                    if ui.button(t("kind-slideshow-images")).clicked() {
-                        ui.close();
-                        if let Some(files) = pick_images() {
-                            self.create_source(t("kind-slideshow"), new_slideshow(None, files));
+                        if ui.button(t("menu-slideshow-images")).clicked() {
+                            ui.close();
+                            if let Some(files) = pick_images() {
+                                self.create_source(t("kind-slideshow"), new_slideshow(None, files));
+                            }
                         }
-                    }
+                    });
                     for kind in [FileKind::Image, FileKind::Video, FileKind::Audio] {
                         let label = kind.label();
                         if ui.button(format!("{label}…")).clicked() {
@@ -2514,6 +2884,10 @@ impl Workspace {
                                 self.create_source(&name, kind.source(path, true));
                             }
                         }
+                    }
+                    ui.separator();
+                    if let Some((name, kind)) = self.input_menus(ui) {
+                        self.create_source(&name, kind);
                     }
                 });
             });
@@ -2542,10 +2916,11 @@ impl Workspace {
             .project
             .sources
             .values()
-            .filter(|s| !s.kind.is_builtin() && self.element_filter.matches(&s.kind))
+            .filter(|s| self.element_filter.matches(&s.kind))
             .filter(|s| search.is_empty() || s.name.to_lowercase().contains(&search))
             .collect();
-        let none_yet = !snap.project.sources.values().any(|s| !s.kind.is_builtin());
+        // The built-in elements are always there (FB-35).
+        let none_yet = snap.project.sources.is_empty();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for source in shown.iter().copied() {
@@ -2556,51 +2931,56 @@ impl Workspace {
                         ui.end_row();
                     }
                     let id = egui::Id::unique(("element", source.id));
-                    let selected = self.selected_source == Some(source.id);
-                    let response = ui
-                        .dnd_drag_source(id, source.id, |ui| {
-                            egui::Frame::NONE
-                                .fill(if selected {
-                                    palette::ACCENT_BG
-                                } else {
-                                    palette::BG_RAISED
-                                })
-                                .stroke(Stroke::new(1.0, palette::BORDER))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(10, 6))
-                                .show(ui, |ui| {
-                                    // A fixed size: in a wrapping row a tile
-                                    // would get only what is left of the row
-                                    // and wrap its name one letter per line.
-                                    ui.set_width(ELEMENT_TILE_WIDTH);
-                                    ui.vertical(|ui| {
-                                        ui.add(egui::Label::new(&source.name).truncate());
-                                        let warning = match &source.kind {
-                                            SourceKind::Image { path } => self
-                                                .media_status
-                                                .get(path)
-                                                .filter(|s| **s != MediaStatus::Loading)
-                                                .and_then(status_warning),
-                                            SourceKind::Video { .. } | SourceKind::Audio { .. } => {
-                                                match self.video_status.get(&source.id) {
-                                                    Some(PlayStatus::Failed(why)) => {
-                                                        Some(tf("video-failed", &[("reason", why)]))
-                                                    }
-                                                    _ => None,
+                    let selected = self.selected_source == Some(source.id)
+                        || (self.picks.elements.many() && self.picks.elements.contains(source.id));
+                    let body = ui.scope(|ui| {
+                        egui::Frame::NONE
+                            .fill(if selected {
+                                palette::ACCENT_BG
+                            } else {
+                                palette::BG_RAISED
+                            })
+                            .stroke(Stroke::new(1.0, palette::BORDER))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                // A fixed size: in a wrapping row a tile
+                                // would get only what is left of the row
+                                // and wrap its name one letter per line.
+                                ui.set_width(ELEMENT_TILE_WIDTH);
+                                ui.vertical(|ui| {
+                                    ui.add(
+                                        egui::Label::new(&source.name).truncate().selectable(false),
+                                    );
+                                    let warning = match &source.kind {
+                                        SourceKind::Image { path } => self
+                                            .media_status
+                                            .get(path)
+                                            .filter(|s| **s != MediaStatus::Loading)
+                                            .and_then(status_warning),
+                                        SourceKind::Video { .. } | SourceKind::Audio { .. } => {
+                                            match self.video_status.get(&source.id) {
+                                                Some(PlayStatus::Failed(why)) => {
+                                                    Some(tf("video-failed", &[("reason", why)]))
                                                 }
+                                                _ => None,
                                             }
-                                            SourceKind::Slideshow { folder, files, .. } => {
-                                                slideshow_warning(
+                                        }
+                                        SourceKind::Slideshow { folder, files, .. } => {
+                                            slideshow_warning(
+                                                folder.as_deref(),
+                                                probs_render::slide_files(
                                                     folder.as_deref(),
-                                                    probs_render::slide_files(
-                                                        folder.as_deref(),
-                                                        files,
-                                                        &self.slide_folders,
-                                                    ),
-                                                )
-                                            }
-                                            _ => None,
-                                        };
+                                                    files,
+                                                    &self.slide_folders,
+                                                ),
+                                            )
+                                        }
+                                        _ => None,
+                                    };
+                                    if crate::inputs::is_input(&source.kind) {
+                                        self.live_tile_detail(ui, source);
+                                    } else {
                                         let detail = match warning {
                                             Some(warning) => {
                                                 RichText::new(warning).small().color(palette::WARN)
@@ -2609,33 +2989,40 @@ impl Workspace {
                                                 .small()
                                                 .color(palette::TEXT_DIM),
                                         };
-                                        ui.add(egui::Label::new(detail).truncate());
-                                    });
+                                        ui.add(
+                                            egui::Label::new(detail).truncate().selectable(false),
+                                        );
+                                    }
                                 });
-                        })
-                        .response
+                            });
+                    });
+                    // Click selects (the Inspector), drag adds it to a scene,
+                    // right-click opens its menu (FB-15).
+                    let response = ui
+                        .interact(body.response.rect, id, Sense::click_and_drag())
                         .on_hover_text(&source.name);
+                    response.dnd_set_drag_payload(source.id);
+                    if response.dragged() {
+                        drag_ghost(ui.ctx(), &source.name);
+                    }
                     if response.clicked() {
-                        self.selected_source = Some(source.id);
+                        // Shift and ⌘ pick elements (FB-18).
+                        let order: Vec<SourceId> = shown.iter().map(|s| s.id).collect();
+                        let modifiers = ui.input(|i| i.modifiers);
+                        self.picks.only(multi::List::Elements);
+                        self.picks.elements.click(source.id, &order, modifiers);
+                        self.selected_source = if self.picks.elements.contains(source.id) {
+                            Some(source.id)
+                        } else {
+                            self.picks.elements.ids.last().copied()
+                        };
                         self.selected_item = None;
                     }
-                    response.context_menu(|ui| {
-                        if ui.button(t("rename")).clicked() {
-                            self.rename = Some(Rename {
-                                target: RenameTarget::Source(source.id),
-                                text: source.name.clone(),
-                            });
-                        }
-                        if ui
-                            .button(t("delete-element"))
-                            .on_hover_text(t("delete-element-hint"))
-                            .clicked()
-                        {
-                            self.run(Command::SourceDelete {
-                                source: Ref::from(source.id),
-                            });
-                        }
-                    });
+                    if self.picks.elements.many() && self.picks.elements.contains(source.id) {
+                        response.context_menu(|ui| self.elements_menu(ui, snap));
+                    } else {
+                        response.context_menu(|ui| self.element_menu(ui, &snap.project, source));
+                    }
                 }
             });
             if none_yet {
@@ -2646,6 +3033,79 @@ impl Workspace {
         });
         if empty.clicked() {
             self.close_inspector();
+        }
+    }
+
+    /// Right-click on an element in the Elements library: Rename…,
+    /// Duplicate, the scenes using it, Delete (FB-15).
+    fn element_menu(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
+        if ui.button(t("rename")).clicked() {
+            self.rename = Some(Rename {
+                target: RenameTarget::Source(source.id),
+                text: source.name.clone(),
+            });
+        }
+        // A built-in element exists once: no copies, no deleting (FB-35).
+        let builtin = source.kind.is_builtin();
+        if !builtin && ui.button(t("duplicate-element")).clicked() {
+            ui.close();
+            if let Some(reply) = self.run(Command::SourceDuplicate {
+                source: Ref::from(source.id),
+                name: None,
+            }) {
+                self.selected_source = reply.created.and_then(|id| id.parse().ok());
+                self.selected_item = None;
+            }
+        }
+        ui.separator();
+        self.element_format_menu(ui, source);
+        // The scenes using it; clicking one shows its layers on the
+        // screens that show the element.
+        let used: Vec<(&SceneDef, Vec<ScreenId>)> = project
+            .scenes
+            .iter()
+            .filter_map(|scene| {
+                let screens: Vec<ScreenId> = project
+                    .screens
+                    .iter()
+                    .filter(|screen| {
+                        screen
+                            .instances
+                            .get(&scene.id)
+                            .is_some_and(|i| i.items.iter().any(|item| item.source == source.id))
+                    })
+                    .map(|screen| screen.id)
+                    .collect();
+                (!screens.is_empty()).then_some((scene, screens))
+            })
+            .collect();
+        ui.menu_button(t("element-used-in"), |ui| {
+            if used.is_empty() {
+                ui.label(RichText::new(t("element-used-nowhere")).color(palette::TEXT_DIM));
+            }
+            for (scene, screens) in &used {
+                if ui.button(&scene.name).clicked() {
+                    ui.close();
+                    for screen in screens {
+                        self.editing.insert(*screen, scene.id);
+                    }
+                    self.active_screen = screens.first().copied();
+                }
+            }
+        });
+        if builtin {
+            return;
+        }
+        ui.separator();
+        if ui
+            .button(t("delete-element"))
+            .on_hover_text(t("delete-element-hint"))
+            .clicked()
+        {
+            ui.close();
+            self.run(Command::SourceDelete {
+                source: Ref::from(source.id),
+            });
         }
     }
 
@@ -2662,9 +3122,138 @@ impl Workspace {
 
     // ── Dialogs ────────────────────────────────────────────────────────
 
+    /// Duplicate…: a new name, and Shared or Copy for each of the scene's
+    /// elements (FB-14).
+    fn duplicate_dialog(&mut self, ctx: &egui::Context, project: &Project, mut d: DuplicateScene) {
+        let Some(scene) = project.scene(d.scene) else {
+            return;
+        };
+        // The scene's elements, top layer first, with the screens showing them.
+        let mut elements: Vec<(&Source, Vec<&str>)> = Vec::new();
+        for screen in &project.screens {
+            let Some(instance) = screen.instances.get(&d.scene) else {
+                continue;
+            };
+            for item in instance.items.iter().rev() {
+                let Some(source) = project.sources.get(&item.source) else {
+                    continue;
+                };
+                match elements.iter_mut().find(|(s, _)| s.id == source.id) {
+                    Some((_, screens)) if !screens.contains(&screen.name.as_str()) => {
+                        screens.push(&screen.name);
+                    }
+                    Some(_) => {}
+                    None => elements.push((source, vec![screen.name.as_str()])),
+                }
+            }
+        }
+        let mut done = None;
+        let modal = egui::Modal::new(egui::Id::unique("duplicate-scene")).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.heading(tf("duplicate-scene-title", &[("scene", &scene.name)]));
+            ui.add_space(4.0);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut d.name)
+                    .hint_text(format!("{} {}", scene.name, t("copy-suffix")))
+                    .desired_width(f32::INFINITY),
+            );
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            if elements.is_empty() {
+                ui.label(RichText::new(t("duplicate-no-elements")).color(palette::TEXT_DIM));
+            }
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("duplicate-elements")
+                        .num_columns(3)
+                        .spacing([12.0, 6.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for (source, screens) in &elements {
+                                ui.vertical(|ui| {
+                                    ui.set_width(170.0);
+                                    ui.add(egui::Label::new(&source.name).truncate())
+                                        .on_hover_text(&source.name);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(source.kind.label())
+                                                .small()
+                                                .color(palette::TEXT_DIM),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                                ui.label(
+                                    RichText::new(screens.join(" · ")).color(palette::TEXT_DIM),
+                                );
+                                let copy = d.copies.contains(&source.id);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(!copy, t("duplicate-shared"))
+                                        .on_hover_text(t("duplicate-shared-hint"))
+                                        .clicked()
+                                    {
+                                        d.copies.retain(|id| *id != source.id);
+                                    }
+                                    let builtin = source.kind.is_builtin();
+                                    let button = ui
+                                        .add_enabled(
+                                            !builtin,
+                                            egui::Button::selectable(copy, t("duplicate-copy")),
+                                        )
+                                        .on_hover_text(t("duplicate-copy-hint"))
+                                        .on_disabled_hover_text(t("duplicate-builtin-hint"));
+                                    if button.clicked() && !copy {
+                                        d.copies.push(source.id);
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(t("cancel")).clicked() {
+                    done = Some(false);
+                }
+                if ui.button(t("duplicate-scene-run")).clicked() || enter {
+                    done = Some(true);
+                }
+            });
+        });
+        match done {
+            Some(true) => {
+                let name = d.name.trim();
+                // In the scene's order, so the copies line up in the library.
+                let copies = elements
+                    .iter()
+                    .filter(|(s, _)| d.copies.contains(&s.id))
+                    .map(|(s, _)| Ref::from(s.id))
+                    .collect();
+                if let Some(reply) = self.run(Command::SceneDuplicate {
+                    scene: Ref::from(d.scene),
+                    name: (!name.is_empty()).then(|| name.to_owned()),
+                    copies,
+                }) && let Some(id) = reply.created.and_then(|id| id.parse().ok())
+                {
+                    self.editing.insert(d.screen, id);
+                }
+            }
+            Some(false) => {}
+            None if !modal.should_close() => self.duplicate = Some(d),
+            None => {}
+        }
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
-        self.song_dialogs(ctx);
-        self.bible_dialogs(ctx);
+        self.themes_window(ctx, snap);
+        self.song_dialogs(ctx, snap);
+        self.bible_dialogs(ctx, snap);
+        if let Some(duplicate) = self.duplicate.take() {
+            self.duplicate_dialog(ctx, &snap.project, duplicate);
+        }
         if let Some(mut rename) = self.rename.take() {
             let mut done = None;
             let modal = egui::Modal::new(egui::Id::unique("rename")).show(ctx, |ui| {
@@ -2717,20 +3306,7 @@ impl Workspace {
             }
         }
 
-        if let Some(id) = self.screen_settings
-            && let Some(screen) = snap.project.screen(id)
-        {
-            let mut open = true;
-            egui::Window::new(tf("screen-settings-title", &[("name", &screen.name)]))
-                .id(egui::Id::unique("screen-settings"))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| self.screen_settings_ui(ui, screen));
-            if !open {
-                self.screen_settings = None;
-            }
-        }
+        self.screens_window(ctx, snap);
 
         if let Some(message) = self.dialog.clone() {
             let modal = egui::Modal::new(egui::Id::unique("notice")).show(ctx, |ui| {
@@ -2743,237 +3319,6 @@ impl Workspace {
                 self.dialog = None;
             }
         }
-    }
-
-    fn screen_settings_ui(&mut self, ui: &mut egui::Ui, screen: &Screen) {
-        let mut update = screen_update(screen.id, |_| {});
-        let mut changed = false;
-        let mut reset_transition = false;
-        let mut logo: Option<Option<SourceId>> = None;
-        let mut output_commands = Vec::new();
-        let snap = self.engine.snapshot();
-        let project_transition = snap.project.settings.default_transition;
-        let images: Vec<(SourceId, String)> = snap
-            .project
-            .sources
-            .values()
-            .filter(|s| matches!(s.kind, SourceKind::Image { .. }))
-            .map(|s| (s.id, s.name.clone()))
-            .collect();
-        egui::Grid::new("screen-settings-grid")
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label(t("name"));
-                let key = egui::Id::unique(("screen-name", screen.id));
-                if let Some(name) = text_field(ui, key, &screen.name) {
-                    if let Command::ScreenUpdate { name: n, .. } = &mut update {
-                        *n = Some(name);
-                    }
-                    changed = true;
-                }
-                ui.end_row();
-
-                ui.label(t("canvas"));
-                let (mut w, mut h) = (screen.canvas.width, screen.canvas.height);
-                ui.horizontal(|ui| {
-                    let a = ui
-                        .add(egui::DragValue::new(&mut w).range(16..=16_384))
-                        .changed();
-                    ui.label("×");
-                    let b = ui
-                        .add(egui::DragValue::new(&mut h).range(16..=16_384))
-                        .changed();
-                    if (a || b)
-                        && let Command::ScreenUpdate { width, height, .. } = &mut update
-                    {
-                        *width = Some(w);
-                        *height = Some(h);
-                        changed = true;
-                    }
-                });
-                ui.end_row();
-
-                ui.label(t("frame-rate"));
-                let mut fps = screen.fps;
-                egui::ComboBox::from_id_salt("fps")
-                    .selected_text(fps.label())
-                    .show_ui(ui, |ui| {
-                        for rate in FrameRate::ALL {
-                            ui.selectable_value(&mut fps, rate, rate.label());
-                        }
-                    });
-                if fps != screen.fps
-                    && let Command::ScreenUpdate { fps: f, .. } = &mut update
-                {
-                    *f = Some(fps);
-                    changed = true;
-                }
-                ui.end_row();
-
-                ui.label(t("mode"));
-                let mut mode = screen.mode;
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut mode, ModeOverride::Inherit, t("mode-inherit"));
-                    ui.selectable_value(&mut mode, ModeOverride::Studio, t("mode-studio"));
-                    ui.selectable_value(&mut mode, ModeOverride::Direct, t("mode-direct"));
-                });
-                if mode != screen.mode
-                    && let Command::ScreenUpdate { mode: m, .. } = &mut update
-                {
-                    *m = Some(mode);
-                    changed = true;
-                }
-                ui.end_row();
-
-                ui.label(t("transition"));
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        let own = screen.transition.is_some();
-                        if ui.selectable_label(!own, t("transition-inherit")).clicked() && own {
-                            reset_transition = true;
-                        }
-                        if ui.selectable_label(own, t("transition-custom")).clicked()
-                            && !own
-                            && let Command::ScreenUpdate { transition, .. } = &mut update
-                        {
-                            *transition = Some(project_transition);
-                            changed = true;
-                        }
-                    });
-                    if let Some(mut spec) = screen.transition
-                        && transition_editor(ui, &mut spec)
-                        && let Command::ScreenUpdate { transition, .. } = &mut update
-                    {
-                        *transition = Some(spec);
-                        changed = true;
-                    }
-                });
-                ui.end_row();
-
-                ui.label(t("logo"));
-                let name_of = |id: Option<SourceId>| {
-                    id.and_then(|id| images.iter().find(|(i, _)| *i == id))
-                        .map_or_else(|| t("logo-none").to_owned(), |(_, n)| n.clone())
-                };
-                let mut picked = screen.logo;
-                egui::ComboBox::from_id_salt("logo")
-                    .selected_text(name_of(picked))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut picked, None, t("logo-none"));
-                        for (id, name) in &images {
-                            ui.selectable_value(&mut picked, Some(*id), name);
-                        }
-                    })
-                    .response
-                    .on_hover_text(t("logo-hint"));
-                if picked != screen.logo {
-                    logo = Some(picked);
-                }
-                ui.end_row();
-
-                ui.label(t("audio"));
-                ui.horizontal(|ui| {
-                    let mut gain = screen.audio.gain_db;
-                    let slider = ui.add_enabled(
-                        !screen.audio.muted,
-                        egui::Slider::new(&mut gain, -60.0..=12.0)
-                            .suffix(" dB")
-                            .fixed_decimals(1),
-                    );
-                    if slider.changed() {
-                        output_commands.push(Command::ScreenSetAudio {
-                            screen: Ref::from(screen.id),
-                            gain_db: Some(gain),
-                            muted: None,
-                        });
-                    }
-                    if slider.double_clicked() {
-                        output_commands.push(Command::ScreenSetAudio {
-                            screen: Ref::from(screen.id),
-                            gain_db: Some(0.0),
-                            muted: None,
-                        });
-                    }
-                    let mut muted = screen.audio.muted;
-                    if ui.checkbox(&mut muted, t("audio-mute")).changed() {
-                        output_commands.push(Command::ScreenSetAudio {
-                            screen: Ref::from(screen.id),
-                            gain_db: None,
-                            muted: Some(muted),
-                        });
-                    }
-                })
-                .response
-                .on_hover_text(t("audio-hint"));
-                ui.end_row();
-
-                ui.label(t("output"));
-                ui.vertical(|ui| {
-                    outputs_editor(
-                        ui,
-                        &snap,
-                        screen.id,
-                        &self.displays,
-                        &self.audio_devices,
-                        &mut output_commands,
-                    )
-                });
-                ui.end_row();
-            });
-        if changed {
-            self.run(update);
-        }
-        if reset_transition {
-            self.run(Command::ScreenResetTransition {
-                screen: Ref::from(screen.id),
-            });
-        }
-        for command in output_commands {
-            self.run(command);
-        }
-        if let Some(logo) = logo {
-            self.run(Command::ScreenSetLogo {
-                screen: Ref::from(screen.id),
-                source: logo.map(Ref::from),
-            });
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let index = self
-                .engine
-                .snapshot()
-                .project
-                .screens
-                .iter()
-                .position(|s| s.id == screen.id);
-            if let Some(index) = index {
-                if ui
-                    .add_enabled(index > 0, egui::Button::new(t("move-left")))
-                    .clicked()
-                {
-                    self.run(Command::ScreenMove {
-                        screen: Ref::from(screen.id),
-                        index: index - 1,
-                    });
-                }
-                if ui.button(t("move-right")).clicked() {
-                    self.run(Command::ScreenMove {
-                        screen: Ref::from(screen.id),
-                        index: index + 1,
-                    });
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let delete =
-                    egui::Button::new(RichText::new(t("delete-screen")).color(palette::LIVE_TEXT));
-                if ui.add(delete).clicked() {
-                    self.run(Command::ScreenDelete {
-                        screen: Ref::from(screen.id),
-                    });
-                    self.screen_settings = None;
-                }
-            });
-        });
     }
 
     /// The status-bar notice, cleared after a few seconds.
@@ -3018,7 +3363,8 @@ impl TabViewer for DockViewer<'_> {
             Tab::Bible => self.workspace.bible_tab(ui, self.snap),
             Tab::Media => later(ui, "tab-media-later"),
             Tab::Timers => self.workspace.timers_tab(ui, self.snap),
-            Tab::Audio => later(ui, "tab-audio-later"),
+            Tab::Themes => self.workspace.themes_tab(ui, self.snap),
+            Tab::Audio => self.workspace.audio_tab(ui, self.snap),
         }
     }
 
@@ -3101,10 +3447,11 @@ enum ElementFilter {
     Slideshow,
     Colour,
     Timer,
+    Inputs,
 }
 
 impl ElementFilter {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::All,
         Self::Text,
         Self::Image,
@@ -3113,6 +3460,7 @@ impl ElementFilter {
         Self::Slideshow,
         Self::Colour,
         Self::Timer,
+        Self::Inputs,
     ];
 
     fn label(self) -> &'static str {
@@ -3125,21 +3473,55 @@ impl ElementFilter {
             Self::Slideshow => t("kind-slideshow"),
             Self::Colour => t("kind-colour"),
             Self::Timer => t("kind-timer"),
+            Self::Inputs => t("filter-inputs"),
         }
     }
 
     fn matches(self, kind: &SourceKind) -> bool {
         match self {
             Self::All => true,
-            Self::Text => matches!(kind, SourceKind::Text),
+            // The built-in text elements are text too (FB-35).
+            Self::Text => matches!(
+                kind,
+                SourceKind::Text
+                    | SourceKind::StageMessage
+                    | SourceKind::LyricsCurrent
+                    | SourceKind::LyricsNext
+                    | SourceKind::BibleVerse
+                    | SourceKind::BibleReference
+            ),
             Self::Image => matches!(kind, SourceKind::Image { .. }),
             Self::Video => matches!(kind, SourceKind::Video { .. }),
             Self::Audio => matches!(kind, SourceKind::Audio { .. }),
             Self::Slideshow => matches!(kind, SourceKind::Slideshow { .. }),
             Self::Colour => matches!(kind, SourceKind::Color),
-            Self::Timer => matches!(kind, SourceKind::Timer { .. }),
+            Self::Timer => matches!(
+                kind,
+                SourceKind::Timer { .. } | SourceKind::Clock | SourceKind::VideoCountdown { .. }
+            ),
+            Self::Inputs => crate::inputs::is_input(kind),
         }
     }
+}
+
+/// The name of what is being dragged, following the pointer.
+fn drag_ghost(ctx: &egui::Context, name: &str) {
+    let Some(pointer) = ctx.pointer_interact_pos() else {
+        return;
+    };
+    egui::Area::new(egui::Id::unique("drag-ghost"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pointer + vec2(12.0, 8.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(palette::BG_RAISED)
+                .stroke(Stroke::new(1.0, palette::ACCENT))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| ui.label(name));
+        });
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
 /// While a `P` is dragged over `row`, draws where it would land and returns
@@ -3178,6 +3560,9 @@ const SCENE_COLOURS: [Rgba; 6] = [
     Rgba::rgb(0xbb, 0x86, 0xfc),
 ];
 
+/// Room for a layer row's eye and lock (FB-23).
+const LAYER_ICONS: f32 = 44.0;
+
 fn simple_kinds() -> [(&'static str, SourceKind); 2] {
     [
         (t("kind-text"), SourceKind::Text),
@@ -3186,14 +3571,33 @@ fn simple_kinds() -> [(&'static str, SourceKind); 2] {
 }
 
 /// The built-in elements (FB-09): one each, placed with + in a scene.
-fn builtin_kinds() -> [(&'static str, SourceKind); 6] {
+/// Lyrics and Bible have their own submenus (FB-28).
+fn builtin_kinds() -> [(&'static str, SourceKind); 2] {
     [
-        (t("kind-lyrics-current"), SourceKind::LyricsCurrent),
-        (t("kind-lyrics-next"), SourceKind::LyricsNext),
-        (t("kind-bible-verse"), SourceKind::BibleVerse),
-        (t("kind-bible-reference"), SourceKind::BibleReference),
         (t("kind-clock"), SourceKind::Clock),
         (t("kind-stage-message"), SourceKind::StageMessage),
+    ]
+}
+
+/// Lyrics ▸ (Current, Next) and Bible ▸ (Verse, Reference) in a scene's +
+/// menu (FB-28).
+type KindMenu = (&'static str, [(&'static str, SourceKind); 2]);
+fn builtin_menus() -> [KindMenu; 2] {
+    [
+        (
+            t("menu-lyrics"),
+            [
+                (t("menu-lyrics-current"), SourceKind::LyricsCurrent),
+                (t("menu-lyrics-next"), SourceKind::LyricsNext),
+            ],
+        ),
+        (
+            t("menu-bible"),
+            [
+                (t("menu-bible-verse"), SourceKind::BibleVerse),
+                (t("menu-bible-reference"), SourceKind::BibleReference),
+            ],
+        ),
     ]
 }
 
@@ -3223,25 +3627,41 @@ impl FileKind {
         }
     }
 
+    /// The extensions of its files (lower case).
+    fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Video => &["mp4", "mov", "m4v"],
+            Self::Audio => &["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf"],
+            Self::Image => &probs_media::slides::IMAGE_EXTENSIONS,
+        }
+    }
+
+    /// The kind of a file, by its extension.
+    fn of_path(path: &std::path::Path) -> Option<Self> {
+        let ext = path.extension()?.to_string_lossy().to_lowercase();
+        [Self::Image, Self::Video, Self::Audio]
+            .into_iter()
+            .find(|k| k.extensions().contains(&ext.as_str()))
+    }
+
     /// The element for `path`, keeping `looping` from the one it replaces.
     fn source(self, path: PathBuf, looping: bool) -> SourceKind {
         match self {
             Self::Image => SourceKind::Image { path },
-            Self::Video => SourceKind::Video { path, looping },
+            Self::Video => SourceKind::Video {
+                path,
+                looping,
+                playback: probs_core::model::Playback::default(),
+            },
             Self::Audio => SourceKind::Audio { path, looping },
         }
     }
 }
 
 fn pick_media(kind: FileKind) -> Option<PathBuf> {
-    let extensions: &[&str] = match kind {
-        FileKind::Video => &["mp4", "mov", "m4v"],
-        FileKind::Audio => &["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf"],
-        FileKind::Image => &["png", "jpg", "jpeg", "heic", "tif", "tiff", "gif", "webp"],
-    };
     let name = kind.label();
     rfd::FileDialog::new()
-        .add_filter(name, extensions)
+        .add_filter(name, kind.extensions())
         .pick_file()
 }
 
@@ -3283,13 +3703,38 @@ fn item_name(project: &Project, item: &SceneItem) -> String {
     })
 }
 
-pub(super) fn section(ui: &mut egui::Ui, title: &str) {
-    ui.label(
+/// A small heading in the inspector. Its response takes a tooltip.
+pub(super) fn section(ui: &mut egui::Ui, title: &str) -> egui::Response {
+    let heading = ui.label(
         RichText::new(title.to_uppercase())
             .small()
             .color(palette::TEXT_DIM),
     );
     ui.add_space(2.0);
+    heading
+}
+
+/// The kind of element under its name in the inspector; hover tells what it
+/// does (FB-12: explanations are tooltips, not lines of text).
+fn kind_label(ui: &mut egui::Ui, kind: &SourceKind, text: String) {
+    let label = ui.label(RichText::new(text).small().color(palette::TEXT_DIM));
+    let hint = match kind {
+        SourceKind::Timer { .. } => "timer-element-hint",
+        SourceKind::Clock => "clock-element-hint",
+        SourceKind::StageMessage => "message-element-hint",
+        SourceKind::LyricsCurrent => "lyrics-current-element-hint",
+        SourceKind::LyricsNext => "lyrics-next-element-hint",
+        SourceKind::BibleVerse => "bible-verse-element-hint",
+        SourceKind::BibleReference => "bible-reference-element-hint",
+        SourceKind::Audio { .. } => "audio-element-hint",
+        SourceKind::Video { .. } => "video-hint",
+        SourceKind::Camera { .. } => "camera-element-hint",
+        SourceKind::ScreenCapture { .. } => "capture-element-hint",
+        SourceKind::NdiIn { .. } => "ndi-element-hint",
+        SourceKind::NoInput { .. } => "live-video-element-hint",
+        _ => return,
+    };
+    label.on_hover_text(t(hint));
 }
 
 /// Filled: overridden on this item. Hollow: inherited from the element.
@@ -3309,122 +3754,6 @@ pub(super) fn override_dot(ui: &mut egui::Ui, overridden: bool) {
     });
 }
 
-/// A screen's outputs in Screen settings: each with its state, engage and
-/// remove, plus a picker to add a connected display.
-fn outputs_editor(
-    ui: &mut egui::Ui,
-    snap: &Snapshot,
-    screen: ScreenId,
-    displays: &[DisplayChoice],
-    audio_devices: &[AudioDevice],
-    commands: &mut Vec<Command>,
-) {
-    let bindings: Vec<&OutputBinding> = snap.outputs.of(screen).collect();
-    if bindings.is_empty() {
-        ui.label(
-            RichText::new(t("output-none-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
-    }
-    for binding in &bindings {
-        let (name, connected) = match &binding.target {
-            OutputTarget::Display { uuid, name } => {
-                (name, displays.iter().any(|d| d.uuid == *uuid))
-            }
-            OutputTarget::AudioDevice { uid, name } => {
-                (name, audio_devices.iter().any(|d| d.uid == *uid))
-            }
-        };
-        let engaged = snap.live.engaged.contains(&binding.id);
-        ui.horizontal(|ui| {
-            ui.label(name);
-            let (state, colour) = match (connected, engaged) {
-                (false, _) => (t("output-not-connected"), palette::WARN),
-                (true, true) => (t("output-on-air"), palette::LIVE_TEXT),
-                (true, false) => (t("output-off"), palette::TEXT_DIM),
-            };
-            ui.label(RichText::new(state).small().color(colour));
-            let toggle = if engaged {
-                t("output-disengage")
-            } else {
-                t("output-engage")
-            };
-            if ui.small_button(toggle).clicked() {
-                let output = Some(binding.id);
-                commands.push(if engaged {
-                    Command::OutputDisengage {
-                        screen: None,
-                        output,
-                    }
-                } else {
-                    Command::OutputEngage {
-                        screen: None,
-                        output,
-                    }
-                });
-            }
-            if ui.small_button(t("remove")).clicked() {
-                commands.push(Command::OutputRemove { output: binding.id });
-            }
-        });
-    }
-    let unused: Vec<&DisplayChoice> = displays
-        .iter()
-        .filter(|d| {
-            !bindings
-                .iter()
-                .any(|b| matches!(&b.target, OutputTarget::Display { uuid, .. } if *uuid == d.uuid))
-        })
-        .collect();
-    ui.menu_button(t("output-add-display"), |ui| {
-        if unused.is_empty() {
-            ui.label(RichText::new(t("output-no-displays")).color(palette::TEXT_DIM));
-        }
-        for display in unused {
-            let mut label = format!("{} · {}×{}", display.name, display.size[0], display.size[1]);
-            if display.hosts_control {
-                label = tf("output-display-control", &[("display", &label)]);
-            }
-            if ui.button(label).clicked() {
-                commands.push(Command::OutputAdd {
-                    screen: Ref::from(screen),
-                    target: OutputTarget::Display {
-                        uuid: display.uuid.clone(),
-                        name: display.name.clone(),
-                    },
-                });
-                ui.close();
-            }
-        }
-    });
-    let unused: Vec<&AudioDevice> = audio_devices
-        .iter()
-        .filter(|d| {
-            !bindings.iter().any(
-                |b| matches!(&b.target, OutputTarget::AudioDevice { uid, .. } if *uid == d.uid),
-            )
-        })
-        .collect();
-    ui.menu_button(t("output-add-sound"), |ui| {
-        if unused.is_empty() {
-            ui.label(RichText::new(t("output-no-sound")).color(palette::TEXT_DIM));
-        }
-        for device in unused {
-            if ui.button(&device.name).clicked() {
-                commands.push(Command::OutputAdd {
-                    screen: Ref::from(screen),
-                    target: OutputTarget::AudioDevice {
-                        uid: device.uid.clone(),
-                        name: device.name.clone(),
-                    },
-                });
-                ui.close();
-            }
-        }
-    });
-}
-
 /// "1:05" or "1:02:03".
 fn clock_time(ms: u64) -> String {
     let s = ms / 1000;
@@ -3436,6 +3765,36 @@ fn clock_time(ms: u64) -> String {
 }
 
 /// A slideshow that changes slides every 5 s with a 1 s dissolve.
+/// Timer ▸ Video countdown ▸ (FB-29): the project's videos; the one
+/// clicked, with its name.
+/// Timer ▸ Video countdown ▸ "Any video on air" or a video (FB-29): what
+/// it counts down, and the new element's name.
+fn video_countdown_menu(
+    ui: &mut egui::Ui,
+    project: &Project,
+) -> Option<(Option<SourceId>, String)> {
+    let mut picked = None;
+    ui.separator();
+    ui.menu_button(t("kind-video-countdown"), |ui| {
+        if ui.button(t("countdown-any")).clicked() {
+            picked = Some((None, t("kind-video-countdown").to_owned()));
+            ui.close();
+        }
+        let videos = video::videos(project);
+        if !videos.is_empty() {
+            ui.separator();
+        }
+        for v in videos {
+            if ui.button(&v.name).clicked() {
+                let name = tf("countdown-name", &[("video", &v.name)]);
+                picked = Some((Some(v.id), name));
+                ui.close();
+            }
+        }
+    });
+    picked
+}
+
 fn new_slideshow(folder: Option<PathBuf>, files: Vec<PathBuf>) -> SourceKind {
     SourceKind::Slideshow {
         folder,
@@ -3804,13 +4163,14 @@ mod tests {
         workspace.selected_item = Some(item);
         frame(&ctx, &mut workspace, 0, Vec::new());
         frame(&ctx, &mut workspace, 1, vec![egui::Event::Copy]);
-        assert_eq!(workspace.copied, Some((item, "Title".to_owned())));
+        assert_eq!(workspace.copied, Some((vec![item], "Title".to_owned())));
         let layers = |w: &Workspace| {
             let snap = w.engine().snapshot();
             let items = snap.project.screen(screen).unwrap().instances[&scene]
                 .items
                 .clone();
-            (items, snap.project.sources.len())
+            let made = snap.project.sources.values();
+            (items, made.filter(|s| !s.kind.is_builtin()).count())
         };
         frame(
             &ctx,
@@ -3839,6 +4199,196 @@ mod tests {
         frame(&ctx, &mut workspace, 4, vec![shift_v]);
         let (items, sources) = layers(&workspace);
         assert_eq!((items.len(), sources), (3, 2), "an independent copy");
+    }
+
+    /// FB-18 follow-up: ⌘C with several layers picked copies them all;
+    /// ⌘V pastes them in their order as one undo step, and picks them.
+    #[test]
+    fn a_scene_click_selects_it_on_every_linked_screen() {
+        let (_engine, mut workspace, _) = workspace();
+        let h = workspace.engine().clone();
+        for json in [
+            r#"{"type":"screen.create","name":"Side"}"#,
+            r#"{"type":"screen.create","name":"Stage"}"#,
+            r#"{"type":"screen.update","screen":"Stage","linked":false}"#,
+            r#"{"type":"scene.create","name":"Sermon"}"#,
+        ] {
+            h.execute(serde_json::from_str(json).unwrap(), Origin::Ui)
+                .unwrap();
+        }
+        let snap = h.snapshot();
+        let project = &snap.project;
+        let screen = |name: &str| project.screens.iter().find(|s| s.name == name).unwrap();
+        let scene = |name: &str| project.scenes.iter().find(|s| s.name == name).unwrap().id;
+        let (welcome, sermon) = (scene("Welcome"), scene("Sermon"));
+        for name in ["Wall", "Side", "Stage"] {
+            workspace.select_scene(project, screen(name), welcome);
+        }
+        workspace.select_scene(project, screen("Wall"), sermon);
+        let shown = |w: &Workspace, name: &str| w.shown_scene(&snap, screen(name).id);
+        assert_eq!(shown(&workspace, "Wall"), Some(sermon));
+        assert_eq!(shown(&workspace, "Side"), Some(sermon), "linked: follows");
+        assert_eq!(
+            shown(&workspace, "Stage"),
+            Some(welcome),
+            "not linked: stays"
+        );
+        // An unlinked screen's click stays its own.
+        workspace.select_scene(project, screen("Stage"), sermon);
+        workspace.select_scene(project, screen("Side"), welcome);
+        assert_eq!(shown(&workspace, "Wall"), Some(welcome));
+        assert_eq!(shown(&workspace, "Stage"), Some(sermon));
+    }
+
+    #[test]
+    fn picked_layers_copy_and_paste_together() {
+        let (_engine, mut workspace, title) = workspace();
+        let h = workspace.engine().clone();
+        let command: Command = serde_json::from_str(
+            r#"{"type":"item.create","screen":"Wall","scene":"Welcome","kind":{"type":"color"},"name":"Box"}"#,
+        )
+        .unwrap();
+        let boxed: ItemId = h
+            .execute(command, Origin::Ui)
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        let snap = h.snapshot();
+        let (screen, scene, _) = snap.project.item(title).unwrap();
+        let layers = || {
+            let snap = h.snapshot();
+            snap.project.screen(screen).unwrap().instances[&scene]
+                .items
+                .iter()
+                .map(|i| (i.id, i.source))
+                .collect::<Vec<_>>()
+        };
+        let before = layers();
+        workspace
+            .picks
+            .pick_layers((screen, scene), vec![boxed, title]);
+        workspace.selected_item = Some(boxed);
+        let ctx = context();
+        frame(&ctx, &mut workspace, 0, Vec::new());
+        frame(&ctx, &mut workspace, 1, vec![egui::Event::Copy]);
+        let text = workspace.copied.as_ref().map(|(_, t)| t.clone());
+        assert_eq!(
+            workspace.copied.as_ref().map(|(items, _)| items.clone()),
+            Some(vec![title, boxed]),
+            "both, the bottom of the stack first"
+        );
+        frame(
+            &ctx,
+            &mut workspace,
+            2,
+            vec![egui::Event::Paste(text.unwrap_or_default())],
+        );
+        let after = layers();
+        assert_eq!(after.len(), 4);
+        assert_eq!(
+            [after[2].1, after[3].1],
+            [before[0].1, before[1].1],
+            "the same elements, in the same order, on top"
+        );
+        assert_eq!(
+            workspace.picks.layers_in((screen, scene)),
+            &[after[2].0, after[3].0],
+            "the pasted layers are picked"
+        );
+        h.execute(Command::Undo, Origin::Ui).unwrap();
+        assert_eq!(layers(), before, "one undo takes both away");
+    }
+
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("not read".into())
+        }
+    }
+
+    /// FB-27: three images, a folder and a text file dropped on the canvas
+    /// editor give four layers on top (and four elements), one skipped
+    /// file, and one undo step.
+    #[test]
+    fn files_dropped_on_a_scene_become_layers_in_one_undo_step() {
+        let (_engine, mut workspace, title) = workspace();
+        let h = workspace.engine().clone();
+        let snap = h.snapshot();
+        let (screen, scene, _) = snap.project.item(title).unwrap();
+        workspace.open_editor(screen, scene);
+        let dir = std::env::temp_dir().join(format!("probs-dropped-{}", std::process::id()));
+        let folder = dir.join("Announcements");
+        std::fs::create_dir_all(&folder).unwrap();
+        let paths: Vec<std::path::PathBuf> = ["a.png", "b.jpg", "c.heic", "notes.txt"]
+            .iter()
+            .map(|n| dir.join(n))
+            .chain([folder.clone()])
+            .collect();
+        let ctx = context();
+        let over = egui::pos2(800.0, 400.0);
+        frame(
+            &ctx,
+            &mut workspace,
+            0,
+            vec![egui::Event::PointerMoved(over)],
+        );
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            time: Some(0.1),
+            events: vec![egui::Event::PointerMoved(over)],
+            dropped_files: paths
+                .iter()
+                .map(|p| -> egui::DroppedFileHandle { std::sync::Arc::new(Dropped(p.clone())) })
+                .collect(),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| workspace.show(ui));
+        output.textures_delta.clear();
+        let layers = || {
+            let snap = h.snapshot();
+            let items = snap.project.screen(screen).unwrap().instances[&scene]
+                .items
+                .clone();
+            let names: Vec<String> = items
+                .iter()
+                .map(|i| snap.project.sources[&i.source].name.clone())
+                .collect();
+            let made = snap.project.sources.values();
+            (names, made.filter(|s| !s.kind.is_builtin()).count())
+        };
+        let (names, sources) = layers();
+        assert_eq!(names, ["Title", "a", "b", "c", "Announcements"]);
+        assert_eq!(sources, 5, "four new elements");
+        assert!(matches!(
+            h.snapshot().project.sources.values().find(|s| s.name == "Announcements").map(|s| &s.kind),
+            Some(probs_core::model::SourceKind::Slideshow { folder: Some(f), .. }) if *f == folder
+        ));
+        assert_eq!(
+            workspace.picks.layers_in((screen, scene)).len(),
+            4,
+            "picked"
+        );
+        assert!(
+            workspace
+                .notice
+                .as_ref()
+                .is_some_and(|(n, _)| n.starts_with("Skipped 1:")),
+            "{:?}",
+            workspace.notice
+        );
+        h.execute(Command::Undo, Origin::Ui).unwrap();
+        assert_eq!(layers(), (vec!["Title".to_owned()], 1), "one undo");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

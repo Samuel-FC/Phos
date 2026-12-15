@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::bible::BibleLive;
 use crate::clock;
 use crate::command::Presenting;
-use crate::ids::{OutputId, SceneId, ScreenId, SourceId, TimerId};
+use crate::ids::{OutputId, SceneId, ScreenId, SourceId, ThemeId, TimerId};
 use crate::model::{Project, TransitionKind, TransitionSpec};
 use crate::songs::LyricsLive;
 use crate::timers::{MessageContent, MessageLive, TimerLive};
@@ -46,6 +46,9 @@ pub struct LiveState {
     /// picked or shown last.
     #[serde(default)]
     pub presenting: Presenting,
+    /// The theme on air (FB-20); the default one at launch.
+    #[serde(default)]
+    pub theme: ThemeId,
 }
 
 /// A video's position, anchored in time like a slideshow's: at `since_ms`
@@ -95,33 +98,79 @@ pub fn media_on_air(project: &Project, live: &LiveState) -> BTreeSet<SourceId> {
         .collect()
 }
 
-/// [`media_on_air`], screen by screen (their sound plays on that screen's
-/// audio outputs).
+/// The videos a video countdown counts down (FB-29): its own video while
+/// that is on air, or for "any video" every video on air. The countdown
+/// shows the one with the most time left.
+pub fn countdown_videos(
+    project: &Project,
+    live: &LiveState,
+    video: Option<SourceId>,
+) -> Vec<SourceId> {
+    media_on_air(project, live)
+        .into_iter()
+        .filter(|id| video.is_none_or(|v| v == *id))
+        .filter(|id| {
+            matches!(
+                project.sources.get(id).map(|s| &s.kind),
+                Some(crate::model::SourceKind::Video { .. })
+            )
+        })
+        .collect()
+}
+
+/// [`media_on_air`], screen by screen.
 pub fn media_on_air_by_screen(
     project: &Project,
     live: &LiveState,
+) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
+    on_air_by_screen(project, live, |kind| {
+        matches!(
+            kind,
+            crate::model::SourceKind::Video { .. } | crate::model::SourceKind::Audio { .. }
+        )
+    })
+}
+
+/// The elements whose sound plays, screen by screen (on that screen's sound
+/// outputs and NDI): videos, audio, and live inputs with their sound on.
+pub fn sound_on_air_by_screen(
+    project: &Project,
+    live: &LiveState,
+) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
+    on_air_by_screen(project, live, crate::model::SourceKind::plays_sound)
+}
+
+/// The visible elements of the kinds `wanted` picks, in a scene that is a
+/// screen's program or still fading out, screen by screen.
+fn on_air_by_screen(
+    project: &Project,
+    live: &LiveState,
+    wanted: impl Fn(&crate::model::SourceKind) -> bool,
 ) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
     let now = clock::now_ms();
     let mut on_air = BTreeMap::new();
     for screen in &project.screens {
         let slot = live.screen(screen.id);
-        let from = slot
-            .transition
-            .filter(|t| t.progress(now) < 1.0)
-            .and_then(|t| t.from);
+        let fading = slot.transition.filter(|t| t.progress(now) < 1.0);
+        let from = fading.and_then(|t| t.from.map(|s| (s, t.from_theme.unwrap_or(live.theme))));
         let mut sources = BTreeSet::new();
-        for scene in slot.program.into_iter().chain(from) {
+        // Each scene in the theme it shows in (FB-25: an element hidden in
+        // that theme is not on air).
+        for (scene, theme) in slot
+            .program
+            .map(|s| (s, live.theme))
+            .into_iter()
+            .chain(from)
+        {
             let Some(instance) = screen.instances.get(&scene) else {
                 continue;
             };
             for item in instance.items.iter().filter(|i| i.visible) {
-                if matches!(
-                    project.sources.get(&item.source).map(|s| &s.kind),
-                    Some(
-                        crate::model::SourceKind::Video { .. }
-                            | crate::model::SourceKind::Audio { .. }
-                    )
-                ) {
+                if project
+                    .sources
+                    .get(&item.source)
+                    .is_some_and(|s| s.shows_in(theme) && wanted(&s.kind))
+                {
                     sources.insert(item.source);
                 }
             }
@@ -246,6 +295,10 @@ pub struct ScreenLive {
     /// `program` until a scene is taken or the screen is restored.
     #[serde(default)]
     pub panic: Option<Panic>,
+    /// [`clock::now_ms`] when `program` went on air (FB-36: layers that
+    /// hide after a while count from here).
+    #[serde(default)]
+    pub since_ms: u64,
 }
 
 /// A transition from one scene to the current program.
@@ -256,6 +309,13 @@ pub struct Transition {
     pub spec: TransitionSpec,
     /// [`clock::now_ms`] when it started.
     pub started_ms: u64,
+    /// The theme `from` shows in when the theme changed with it (FB-20);
+    /// `None`: the theme on air.
+    #[serde(default)]
+    pub from_theme: Option<ThemeId>,
+    /// When `from` went on air (FB-36).
+    #[serde(default)]
+    pub from_since_ms: u64,
 }
 
 impl Transition {
@@ -277,23 +337,42 @@ pub enum Panic {
 }
 
 impl ScreenLive {
-    /// Puts `scene` on air with a transition, and ends any panic.
-    pub fn go_live(&mut self, scene: Option<SceneId>, spec: TransitionSpec) {
+    /// Puts `scene` on air with a transition, and ends any panic. Returns
+    /// whether anything changed.
+    pub fn go_live(&mut self, scene: Option<SceneId>, spec: TransitionSpec) -> bool {
         if self.program == scene && self.panic.is_none() {
-            return;
+            return false;
         }
         let from = if self.panic.is_some() {
             None
         } else {
             self.program
         };
+        let now = clock::now_ms();
         self.transition = Some(Transition {
             from,
             spec,
-            started_ms: clock::now_ms(),
+            started_ms: now,
+            from_theme: None,
+            from_since_ms: self.since_ms,
         });
         self.program = scene;
+        self.since_ms = now;
         self.panic = None;
+        true
+    }
+
+    /// Takes the preview ("Transition"): it goes on air, and the scene that
+    /// was on air goes into Preview, so a second take goes back (FB-16).
+    /// Nothing happens without a preview.
+    pub fn take_preview(&mut self, spec: TransitionSpec) -> bool {
+        let Some(next) = self.preview else {
+            return false;
+        };
+        let was = self.program;
+        let changed = self.go_live(Some(next), spec);
+        self.preview = was;
+        changed
     }
 }
 

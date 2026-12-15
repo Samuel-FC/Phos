@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apply::{CommandError, Reply};
 use crate::command::Command;
+use crate::ids::EntryId;
 
 /// A translation in the library.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -200,6 +201,13 @@ pub struct BibleLive {
     pub shown: Option<ShownVerses>,
     #[serde(default)]
     pub on_air: bool,
+    /// The playlist entry `selected` came from (FB-13).
+    #[serde(default)]
+    pub entry: Option<EntryId>,
+    /// `selected` is in its entry's own translation, which
+    /// `bible.set_translation` leaves alone.
+    #[serde(default)]
+    pub own: bool,
     /// What was on screen before the last change, for the crossfade.
     #[serde(default)]
     pub previous: Option<OnScreen>,
@@ -213,6 +221,9 @@ pub struct ShownVerses {
     pub passage: Arc<Passage>,
     pub split: Split,
     pub position: usize,
+    /// In its playlist entry's own translation (see [`BibleLive::own`]).
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// Verses on screen.
@@ -260,12 +271,14 @@ impl BibleLive {
                 passage,
                 split: self.split,
                 position: at + 1,
+                own: false,
             }
             .at(at + 1),
             Some((passage, None)) => ShownVerses {
                 passage,
                 split: self.split,
                 position: 0,
+                own: false,
             }
             .at(0),
             None => None,
@@ -283,13 +296,56 @@ impl BibleLive {
 
     fn show(&mut self, passage: &Arc<Passage>, position: usize, now_ms: u64) {
         let split = self.split;
+        // Verses keep the "own translation" mark of where they came from.
+        let own = if self.selected.as_ref() == Some(passage) {
+            self.own
+        } else {
+            self.shown
+                .as_ref()
+                .is_some_and(|s| s.passage == *passage && s.own)
+        };
         self.change(now_ms, |b| {
             b.shown = Some(ShownVerses {
                 passage: Arc::clone(passage),
                 split,
                 position,
+                own,
             });
             b.on_air = true;
+        });
+    }
+
+    /// Selects a passage in its playlist entry's own translation: the
+    /// translation in Bible Settings stays as it is (FB-13).
+    pub(crate) fn select_own(
+        &mut self,
+        library: &dyn BibleLibrary,
+        reference: &str,
+        translation: &str,
+    ) -> Result<(), CommandError> {
+        let found = library.passage(translation, reference).map_err(invalid)?;
+        self.selected = Some(Arc::new(found));
+        self.own = true;
+        Ok(())
+    }
+
+    /// Puts `passage` in place of the selected passage (the same verses
+    /// in another translation), and of the verses on screen when they are
+    /// the selected passage's.
+    pub(crate) fn replace_selected(&mut self, passage: Passage, own: bool, now_ms: u64) {
+        let passage = Arc::new(passage);
+        let old = self.selected.replace(Arc::clone(&passage));
+        self.own = own;
+        let Some(old) = old else {
+            return;
+        };
+        self.change(now_ms, |b| {
+            if let Some(s) = &mut b.shown
+                && s.passage == old
+            {
+                s.passage = passage;
+                s.own = own;
+            }
         });
     }
 
@@ -357,7 +413,7 @@ fn invalid(message: impl Into<String>) -> CommandError {
 
 /// The translation a command means: the one named, else the one used last,
 /// else the library's first.
-fn pick_translation(
+pub(crate) fn pick_translation(
     library: &dyn BibleLibrary,
     live: &BibleLive,
     named: Option<&str>,
@@ -403,25 +459,30 @@ pub fn apply_bible(
             let found = passage(&abbrev, reference)?;
             live.translation = Some(found.translation.abbrev.clone());
             live.selected = Some(Arc::clone(&found));
+            live.entry = None;
+            live.own = false;
             if matches!(command, Command::BibleShow { .. }) {
                 live.show(&found, 0, now_ms);
             }
         }
         Command::BibleSetTranslation { translation } => {
+            // A passage in its entry's own translation keeps it (FB-13).
             let swap = |p: &Arc<Passage>| passage(translation, &p.spec);
-            let selected = live.selected.as_ref().map(swap).transpose()?;
+            let selected = match &live.selected {
+                Some(p) if !live.own => Some(swap(p)?),
+                other => other.clone(),
+            };
             let shown = live
                 .shown
                 .as_ref()
+                .filter(|s| !s.own)
                 .map(|s| swap(&s.passage).map(|p| (p, s.position)))
                 .transpose()?;
-            if selected.is_none()
-                && shown.is_none()
-                && !library
-                    .translations()
-                    .map_err(invalid)?
-                    .iter()
-                    .any(|t| t.abbrev == *translation)
+            if !library
+                .translations()
+                .map_err(invalid)?
+                .iter()
+                .any(|t| t.abbrev == *translation)
             {
                 return Err(invalid(format!("no translation “{translation}”")));
             }

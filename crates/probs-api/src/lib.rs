@@ -284,6 +284,10 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/lyrics/{action}", post(rest::lyrics_action))
         .route("/api/v1/lyrics/slides/{position}", post(rest::lyrics_slide))
         .route("/api/v1/songs/{song}/select", post(rest::select_song))
+        .route(
+            "/api/v1/playlist/{list}/{action}",
+            post(rest::playlist_step),
+        )
         .route("/api/v1/bible/show", post(rest::bible_show))
         .route("/api/v1/bible/{action}", post(rest::bible_action))
         .route("/api/v1/bible/slides/{position}", post(rest::bible_slide))

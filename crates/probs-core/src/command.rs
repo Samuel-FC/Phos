@@ -6,14 +6,17 @@
 //! an id or a unique name (case-insensitive), so Stream Deck buttons stay
 //! readable.
 
+use std::path::PathBuf;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::bible::{BibleText, Split};
-use crate::ids::{ItemId, OutputId};
+use crate::ids::{EntryId, ItemId, OutputId};
 use crate::live::Panic;
 use crate::model::{
-    BlendMode, FrameRate, Mode, ModeOverride, SourceKind, TimerKind, Transform, TransitionSpec,
+    BlendMode, FrameRate, HideAfter, Mode, ModeOverride, PlaylistKind, SceneAction, SourceKind,
+    TimerKind, Transform, TransitionSpec,
 };
 use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
@@ -114,12 +117,19 @@ pub enum Command {
     /// Copies a scene to "<name> copy" right below it. On every screen the
     /// copy gets that screen's layers (same elements, new placements) and
     /// whether the screen excludes the scene; the hotkey is not copied.
+    /// The copy's layers share their elements with the original, except the
+    /// elements in `copies` (FB-14): each of those gets one new element
+    /// ("<name> copy") that all the copy's layers showing it use, on every
+    /// screen. Built-in elements can only be shared.
     #[serde(rename = "scene.duplicate")]
     SceneDuplicate {
         scene: Ref,
         /// The copy's name; defaults to "<name> copy".
         #[serde(default)]
         name: Option<String>,
+        /// Elements of the scene that the copy gets new copies of.
+        #[serde(default)]
+        copies: Vec<Ref>,
     },
     #[serde(rename = "scene.delete")]
     SceneDelete { scene: Ref },
@@ -162,8 +172,18 @@ pub enum Command {
     #[serde(rename = "section.delete")]
     SectionDelete { section: Ref },
     /// Moves a section, with its scenes, to `index` among the sections.
+    /// With `scene`, the header goes right above that scene instead (FB-08):
+    /// its own scenes come along, and that scene and the ones below it in
+    /// its section join it, as with a new header there. `index` is ignored
+    /// then.
     #[serde(rename = "section.move")]
-    SectionMove { section: Ref, index: usize },
+    SectionMove {
+        section: Ref,
+        #[serde(default)]
+        index: usize,
+        #[serde(default)]
+        scene: Option<Ref>,
+    },
     /// Folds a section's scenes away (or opens them) in every column.
     #[serde(rename = "section.set_collapsed")]
     SectionSetCollapsed { section: Ref, collapsed: bool },
@@ -176,6 +196,62 @@ pub enum Command {
         excluded: bool,
     },
 
+    // ── Themes and scene actions (FB-20) ──────────────────────────────
+    /// Adds a theme; replies with its id.
+    #[serde(rename = "theme.create")]
+    ThemeCreate { name: String },
+    #[serde(rename = "theme.rename")]
+    ThemeRename { theme: Ref, name: String },
+    /// Removes a theme, the elements' files for it and the scene actions
+    /// that set it. While it is on air, the default theme comes on.
+    #[serde(rename = "theme.delete")]
+    ThemeDelete { theme: Ref },
+    /// Moves a theme to `index` in the menu.
+    #[serde(rename = "theme.move")]
+    ThemeMove { theme: Ref, index: usize },
+    /// Puts a theme on air: "Default", a name or an id. Elements with a file
+    /// for it show that file, crossfading with each screen's transition.
+    #[serde(rename = "theme.set")]
+    ThemeSet { theme: Ref },
+    /// Sets an image, video or slideshow element's file (a slideshow's
+    /// folder) for a theme; without `path`, removes it.
+    #[serde(rename = "source.set_theme_file")]
+    SourceSetThemeFile {
+        source: Ref,
+        theme: Ref,
+        #[serde(default)]
+        path: Option<PathBuf>,
+    },
+    /// Shows an element only while one of `themes` is on air ("Default",
+    /// names or ids), in every scene that uses it (FB-25). Without
+    /// `themes` it shows on all themes (the default); an empty list hides
+    /// it on every theme.
+    #[serde(rename = "source.set_themes")]
+    SourceSetThemes {
+        source: Ref,
+        #[serde(default)]
+        themes: Option<Vec<Ref>>,
+    },
+    /// Adds an action to a scene, run when the scene goes on air (a take,
+    /// or a click in Direct mode): once per take, also across linked
+    /// screens. Without `index`, at the end.
+    #[serde(rename = "scene.add_action")]
+    SceneAddAction {
+        scene: Ref,
+        action: SceneAction,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Replaces a scene's action at `index`.
+    #[serde(rename = "scene.update_action")]
+    SceneUpdateAction {
+        scene: Ref,
+        index: usize,
+        action: SceneAction,
+    },
+    #[serde(rename = "scene.remove_action")]
+    SceneRemoveAction { scene: Ref, index: usize },
+
     // ── Live ───────────────────────────────────────────────────────────
     /// Cues a scene: preview on Studio screens, program at once on Direct
     /// screens. Without `screen`, on every linked screen; on a linked screen,
@@ -187,7 +263,9 @@ pub enum Command {
         screen: Option<Ref>,
     },
     /// Puts a scene on program, or with no `scene` the cued preview
-    /// ("Take"). Targets screens like `scene.cue`.
+    /// ("Take"). Taking the preview puts the scene that was on program into
+    /// Preview, so a second take goes back; a named scene leaves Preview
+    /// alone. Targets screens like `scene.cue`.
     #[serde(rename = "scene.take")]
     SceneTake {
         #[serde(default)]
@@ -195,7 +273,8 @@ pub enum Command {
         #[serde(default)]
         screen: Option<Ref>,
     },
-    /// Takes the preview of every screen that has one ("Transition All").
+    /// Takes the preview of every screen that has one ("Transition All"),
+    /// swapping it with program like `scene.take` without a scene.
     #[serde(rename = "transition.all")]
     TransitionAll,
     /// Clears program and preview of a screen (or all screens).
@@ -242,6 +321,10 @@ pub enum Command {
     /// Plays a video from the beginning.
     #[serde(rename = "media.restart")]
     MediaRestart { source: Ref },
+    /// Moves a video or audio element to `position_ms` from its cut-in
+    /// point, playing or paused as it was (FB-29: scrubbing the timeline).
+    #[serde(rename = "media.seek")]
+    MediaSeek { source: Ref, position_ms: u64 },
 
     // ── Timers (M3-01) ─────────────────────────────────────────────────
     /// Adds a timer. Show it by placing a Timer element, or by writing its
@@ -305,10 +388,18 @@ pub enum Command {
     MessageShowText { text: String },
     #[serde(rename = "message.hide")]
     MessageHide,
-    /// Sends a screen to a display (or later a DeckLink port or NDI) on this
-    /// Mac. Replies with the new output's id. Outputs start disengaged.
+    /// Sends a screen to a display, a sound device, NDI or a DeckLink
+    /// connector on this Mac. Replies with the new output's id. Outputs
+    /// start disengaged.
     #[serde(rename = "output.add")]
     OutputAdd { screen: Ref, target: OutputTarget },
+    /// Changes an output's settings (a DeckLink output's mode, an NDI
+    /// output's name); its kind stays.
+    #[serde(rename = "output.update")]
+    OutputUpdate {
+        output: OutputId,
+        target: OutputTarget,
+    },
     #[serde(rename = "output.remove")]
     OutputRemove { output: OutputId },
     /// Puts outputs on air: one `output`, every output of a `screen`, or
@@ -374,6 +465,15 @@ pub enum Command {
     /// Deletes a source and every item that shows it.
     #[serde(rename = "source.delete")]
     SourceDelete { source: Ref },
+    /// Makes a separate copy of an element ("Logo copy"), with the same
+    /// file and settings, used by no scene yet. Built-in elements exist
+    /// once and cannot be copied.
+    #[serde(rename = "source.duplicate")]
+    SourceDuplicate {
+        source: Ref,
+        #[serde(default)]
+        name: Option<String>,
+    },
 
     // ── Items (layers) ─────────────────────────────────────────────────
     /// Adds a source to a scene on a screen, on top. Without `transform` it
@@ -448,6 +548,14 @@ pub enum Command {
     /// Back to the source's default.
     #[serde(rename = "item.reset_override")]
     ItemResetOverride { item: ItemId, key: String },
+    /// The layer fades out a while after its scene went on air (FB-36);
+    /// `null`: it stays.
+    #[serde(rename = "item.set_hide_after")]
+    ItemSetHideAfter {
+        item: ItemId,
+        #[serde(default)]
+        hide_after: Option<HideAfter>,
+    },
     /// Copies the layers of a scene from one screen to another, scaling the
     /// transforms to the target canvas. They are added on top.
     #[serde(rename = "items.copy_to_screen")]
@@ -496,6 +604,64 @@ pub enum Command {
     #[serde(rename = "lyrics.clear")]
     LyricsClear,
 
+    // ── Playlists (FB-13) ──────────────────────────────────────────────
+    /// Adds a song of this Mac's library (id or title) to the project's
+    /// song playlist, at `index` or at the end. Replies with the entry's id.
+    #[serde(rename = "playlist.add_song")]
+    PlaylistAddSong {
+        song: Ref,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Adds a Bible passage ("Joh 3:16-20", "Psalm 23") to the Bible
+    /// playlist, at `index` or at the end. It is read in the translation in
+    /// use. Replies with the entry's id.
+    #[serde(rename = "playlist.add_passage")]
+    PlaylistAddPassage {
+        reference: String,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Takes an entry out of its playlist; the song stays in the library.
+    #[serde(rename = "playlist.remove")]
+    PlaylistRemove { entry: EntryId },
+    /// Moves an entry within its playlist (0 = first).
+    #[serde(rename = "playlist.move")]
+    PlaylistMove { entry: EntryId, index: usize },
+    /// The arrangement a song entry is sung in; none: the song's own.
+    #[serde(rename = "playlist.set_arrangement")]
+    PlaylistSetArrangement {
+        entry: EntryId,
+        #[serde(default)]
+        arrangement: Option<String>,
+    },
+    /// The translation a passage entry is read in, by abbreviation; none:
+    /// the one in Bible Settings, like every other passage. Changing the
+    /// translation in Bible Settings leaves an entry with its own.
+    #[serde(rename = "playlist.set_translation")]
+    PlaylistSetTranslation {
+        entry: EntryId,
+        #[serde(default)]
+        translation: Option<String>,
+    },
+    /// Selects an entry: its song or passage, whose slides appear. Nothing
+    /// changes on screen until a slide is shown.
+    #[serde(rename = "playlist.select")]
+    PlaylistSelect { entry: EntryId },
+    /// Selects the next song or passage of a playlist (Next Song), or its
+    /// first when none of it is selected. Nothing changes on screen.
+    #[serde(rename = "playlist.next")]
+    PlaylistNext {
+        #[serde(default)]
+        list: PlaylistKind,
+    },
+    /// Selects the previous song or passage of a playlist (Previous Song).
+    #[serde(rename = "playlist.previous")]
+    PlaylistPrevious {
+        #[serde(default)]
+        list: PlaylistKind,
+    },
+
     // ── Bible (M5) ─────────────────────────────────────────────────────
     /// Makes a passage ("Joh 3:16-18", "1 Kor 13") the one the Bible tab
     /// and `bible.next` work on. Without a translation: the one used last.
@@ -538,6 +704,14 @@ pub enum Command {
     #[serde(rename = "bible.delete_translation")]
     BibleDeleteTranslation { translation: String },
 
+    // ── Batches (FB-18) ────────────────────────────────────────────────
+    /// Several project edits at once, as one undo step: all of them in
+    /// order, or none when one fails. Only edits (no live, output, library
+    /// or history commands) and no batch inside a batch. Replies with one
+    /// reply per command, in `replies`.
+    #[serde(rename = "batch")]
+    Batch { commands: Vec<Command> },
+
     // ── History ────────────────────────────────────────────────────────
     #[serde(rename = "undo")]
     Undo,
@@ -577,6 +751,7 @@ impl Command {
             | Self::MediaPlay { .. }
             | Self::MediaPause { .. }
             | Self::MediaRestart { .. }
+            | Self::MediaSeek { .. }
             | Self::TimerStart { .. }
             | Self::TimerStop { .. }
             | Self::TimerReset { .. }
@@ -599,7 +774,11 @@ impl Command {
             | Self::BibleShowSlide { .. }
             | Self::BibleNext
             | Self::BiblePrevious
-            | Self::BibleClear => Effect::Live,
+            | Self::BibleClear
+            | Self::PlaylistSelect { .. }
+            | Self::PlaylistNext { .. }
+            | Self::PlaylistPrevious { .. }
+            | Self::ThemeSet { .. } => Effect::Live,
             Self::SongCreate { .. }
             | Self::SongUpdate { .. }
             | Self::SongDelete { .. }
@@ -607,6 +786,7 @@ impl Command {
             | Self::BibleDeleteTranslation { .. } => Effect::Library,
             Self::Undo | Self::Redo => Effect::History,
             Self::OutputAdd { .. }
+            | Self::OutputUpdate { .. }
             | Self::OutputRemove { .. }
             | Self::OutputEngage { .. }
             | Self::OutputDisengage { .. } => Effect::Outputs,
@@ -650,8 +830,27 @@ impl Command {
         )
     }
 
+    /// Whether the engine applies it with both libraries and the project
+    /// ([`crate::playlist`]).
+    pub fn uses_playlist(&self) -> bool {
+        matches!(
+            self,
+            Self::PlaylistAddSong { .. }
+                | Self::PlaylistAddPassage { .. }
+                | Self::PlaylistRemove { .. }
+                | Self::PlaylistMove { .. }
+                | Self::PlaylistSetArrangement { .. }
+                | Self::PlaylistSetTranslation { .. }
+                | Self::PlaylistSelect { .. }
+                | Self::PlaylistNext { .. }
+                | Self::PlaylistPrevious { .. }
+        )
+    }
+
     /// Which of lyrics or Bible this command puts in front: the arrow keys
     /// step through whatever was picked or shown last (Samuel, 2026-12-13).
+    /// A playlist step puts its own playlist in front (decided where it is
+    /// applied).
     pub fn presents(&self) -> Option<Presenting> {
         match self {
             Self::LyricsSelectSong { .. }

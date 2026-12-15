@@ -1,10 +1,13 @@
 //! The Lyrics dock (M4-06), the song editor (M4-02), and song import and
 //! export (M4-03/04/05).
 //!
-//! The song list searches this Mac's song library directly; everything that
-//! changes something (selecting a song, showing a slide, saving a song) is a
-//! command, so Companion and the API see the same state.
+//! The left column is the project's song playlist (FB-13); + Song opens
+//! the Song Library window, which searches this Mac's library directly.
+//! Everything that changes something (adding to the playlist, selecting a
+//! song, showing a slide, saving a song) is a command, so Companion and the
+//! API see the same state.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -12,11 +15,12 @@ use std::time::{Duration, Instant};
 
 use egui::{Align, Align2, FontId, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 use probs_core::command::{Presenting, Ref};
-use probs_core::ids::SongId;
+use probs_core::ids::{EntryId, SongId};
 use probs_core::songs::{Song, SongInUse, SongLibrary};
 use probs_core::{Command, EngineHandle, Origin, Snapshot};
 use probs_lyrics::{Library, SongSummary, openlyrics, text};
 
+use super::multi::List;
 use super::{Workspace, to_color32};
 use crate::i18n::{t, tf};
 use crate::theme::palette;
@@ -38,7 +42,24 @@ pub(super) struct LyricsView {
     editor: Option<SongEditor>,
     import: Option<Import>,
     delete: Option<(SongId, String)>,
+    /// The Song Library window is open (FB-13).
+    library_open: bool,
+    /// Its search field takes the keyboard when it opens, and after a song
+    /// is added, with its text selected so the next title replaces it.
+    focus_search: bool,
+    select_search: bool,
+    /// The result the arrow keys point at; Enter adds it.
+    highlight: usize,
+    /// Playlist entries whose song this Mac lacks, and what that was
+    /// worked out for (library revision, entries).
+    missing: (Option<MissingKey>, HashSet<EntryId>),
 }
+
+type MissingKey = (u64, Vec<(EntryId, SongId)>);
+
+/// A song playlist entry being dragged (FB-13).
+#[derive(Clone, Copy)]
+struct EntryDrag(EntryId);
 
 /// The song editor's fields.
 pub(super) struct SongEditor {
@@ -126,12 +147,11 @@ enum ImportEvent {
 impl Workspace {
     pub(super) fn lyrics_tab(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         self.poll_import(ui.ctx());
-        self.search_songs(snap);
         let height = ui.available_height();
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(230.0, height), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(230.0);
-                self.song_list(ui, snap);
+                self.song_playlist(ui, snap);
             });
             ui.separator();
             let middle = (ui.available_width() - 250.0).max(220.0);
@@ -162,32 +182,246 @@ impl Workspace {
         if !stale {
             return;
         }
+        if view
+            .searched
+            .as_ref()
+            .is_none_or(|(q, _, _)| *q != view.query)
+        {
+            view.highlight = 0;
+        }
         match library.search(&view.query, RESULTS) {
             Ok(results) => view.results = results,
             Err(e) => self.notice = Some((e, Instant::now())),
         }
+        view.highlight = view.highlight.min(view.results.len().saturating_sub(1));
         view.searched = Some((view.query.clone(), snap.library_revision, Instant::now()));
     }
 
-    fn song_list(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+    /// The project's song playlist (FB-13): click selects, drag reorders,
+    /// right-click removes; + Song opens the Song Library window.
+    fn song_playlist(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         if self.library.is_none() {
             ui.label(RichText::new(t("songs-unavailable")).color(palette::WARN));
             return;
         }
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut self.lyrics.query)
-                .hint_text(t("songs-search"))
-                .desired_width(f32::INFINITY),
+        self.find_missing_songs(snap);
+        super::section(ui, t("playlist"));
+        let entries = &snap.project.playlists.songs;
+        let current = snap.live.lyrics.entry;
+        let list_height = (ui.available_height() - 30.0).max(40.0);
+        egui::ScrollArea::vertical()
+            .id_salt("song-playlist")
+            .max_height(list_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if entries.is_empty() {
+                    ui.label(
+                        RichText::new(t("playlist-songs-empty"))
+                            .small()
+                            .color(palette::TEXT_DIM),
+                    );
+                }
+                let order: Vec<EntryId> = entries.iter().map(|e| e.id).collect();
+                for (index, entry) in entries.iter().enumerate() {
+                    let missing = self.lyrics.missing.1.contains(&entry.id);
+                    let picked = self.picks.songs.many() && self.picks.songs.contains(entry.id);
+                    let mut text = RichText::new(&entry.title);
+                    if missing {
+                        text = text.color(palette::WARN);
+                    }
+                    let response = ui
+                        .add(
+                            egui::Button::selectable(current == Some(entry.id) || picked, text)
+                                .truncate(),
+                        )
+                        .interact(Sense::drag())
+                        .on_hover_text(if missing {
+                            t("playlist-song-missing")
+                        } else {
+                            entry.title.as_str()
+                        });
+                    // Shift and ⌘ pick entries (FB-18); a plain click selects.
+                    if response.clicked() {
+                        let modifiers = ui.input(|i| i.modifiers);
+                        self.picks.only(List::Songs);
+                        if self.picks.songs.click(entry.id, &order, modifiers) {
+                            self.run(Command::PlaylistSelect { entry: entry.id });
+                        }
+                    }
+                    if response.double_clicked() && !missing {
+                        self.edit_song(entry.song);
+                    }
+                    response.dnd_set_drag_payload(EntryDrag(entry.id));
+                    if let Some(below) = super::drop_target::<EntryDrag>(ui, &response)
+                        && let Some(dragged) = response.dnd_release_payload::<EntryDrag>()
+                        && let Some(from) = entries.iter().position(|e| e.id == dragged.0)
+                    {
+                        if self.picks.songs.many() && self.picks.songs.contains(dragged.0) {
+                            self.drop_entries(List::Songs, &order, entry.id, below);
+                        } else {
+                            self.run(Command::PlaylistMove {
+                                entry: dragged.0,
+                                index: super::drop_index(from, index, below),
+                            });
+                        }
+                    }
+                    if picked {
+                        response.context_menu(|ui| self.playlist_menu(ui, List::Songs, &order));
+                        continue;
+                    }
+                    response.context_menu(|ui| {
+                        if ui
+                            .add_enabled(!missing, egui::Button::new(t("song-edit")))
+                            .clicked()
+                        {
+                            ui.close();
+                            self.edit_song(entry.song);
+                        }
+                        ui.separator();
+                        if ui.button(t("playlist-remove")).clicked() {
+                            ui.close();
+                            self.run(Command::PlaylistRemove { entry: entry.id });
+                        }
+                    });
+                }
+            });
+        ui.add_space(4.0);
+        if ui.button(t("playlist-add-song")).clicked() {
+            self.lyrics.library_open = true;
+            self.lyrics.focus_search = true;
+        }
+    }
+
+    /// Opens the Song Library window, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn open_song_library_for_test(&mut self) {
+        self.lyrics.library_open = true;
+        self.lyrics.query = "e".into();
+        self.close_bible_windows_for_test();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_song_library_for_test(&mut self) {
+        self.lyrics.library_open = false;
+    }
+
+    /// Opens the song editor on the first song titled `title`, or closes it.
+    #[cfg(test)]
+    pub(crate) fn edit_song_for_test(&mut self, title: Option<&str>) {
+        let id = title.and_then(|title| {
+            let library = self.library.as_ref()?;
+            library.titled(title).ok()?.into_iter().next()
+        });
+        match id {
+            Some(id) => self.edit_song(id),
+            None => self.lyrics.editor = None,
+        }
+    }
+
+    /// Which playlist entries name a song this Mac's library lacks (by id
+    /// and by title), worked out again when the library or playlist changes.
+    fn find_missing_songs(&mut self, snap: &Snapshot) {
+        let Some(library) = &self.library else { return };
+        let entries = &snap.project.playlists.songs;
+        let key = (
+            snap.library_revision,
+            entries.iter().map(|e| (e.id, e.song)).collect::<Vec<_>>(),
         );
-        // Enter picks the best match.
+        if self.lyrics.missing.0.as_ref() == Some(&key) {
+            return;
+        }
+        let missing = entries
+            .iter()
+            .filter(|e| {
+                library.get(e.song).ok().flatten().is_none()
+                    && library.titled(&e.title).map_or(true, |ids| ids.is_empty())
+            })
+            .map(|e| e.id)
+            .collect();
+        self.lyrics.missing = (Some(key), missing);
+    }
+
+    /// The Song Library window (FB-13): search, + adds to the playlist, and
+    /// New, Import, Edit, Export and Delete.
+    fn song_library(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        if !self.lyrics.library_open || self.library.is_none() {
+            return;
+        }
+        self.poll_import(ctx);
+        self.search_songs(snap);
+        let mut open = true;
+        egui::Window::new(t("song-library"))
+            .id(egui::Id::unique("song-library"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([440.0, 520.0])
+            .show(ctx, |ui| self.library_ui(ui, snap));
+        // Esc closes it, unless the song editor or a confirmation is open
+        // on top.
+        let on_top = self.lyrics.editor.is_some() || self.lyrics.delete.is_some();
+        if !open || (!on_top && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+            self.lyrics.library_open = false;
+        }
+    }
+
+    /// Adds a song to the playlist and readies the search for the next
+    /// title: focused, its text selected.
+    fn add_from_library(&mut self, song: SongId) {
+        self.run(Command::PlaylistAddSong {
+            song: Ref::from(song),
+            index: None,
+        });
+        self.lyrics.focus_search = true;
+        self.lyrics.select_search = true;
+    }
+
+    fn library_ui(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let search_id = egui::Id::unique("song-library-search");
+        // The arrow keys move through the results while typing.
+        let mut moved = false;
+        if ui.memory(|m| m.has_focus(search_id)) {
+            let count = self.lyrics.results.len();
+            let (down, up) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                )
+            });
+            let view = &mut self.lyrics;
+            if down && view.highlight + 1 < count {
+                view.highlight += 1;
+                moved = true;
+            }
+            if up && view.highlight > 0 {
+                view.highlight -= 1;
+                moved = true;
+            }
+        }
+        let output = egui::TextEdit::singleline(&mut self.lyrics.query)
+            .id(search_id)
+            .hint_text(t("songs-search"))
+            .desired_width(f32::INFINITY)
+            .show(ui);
+        let search = output.response;
+        if std::mem::take(&mut self.lyrics.focus_search) {
+            search.request_focus();
+        }
+        if std::mem::take(&mut self.lyrics.select_search) {
+            let mut state = output.state;
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::select_all_str(
+                    &self.lyrics.query,
+                )));
+            state.store(ui.ctx(), search_id);
+        }
+        // Enter adds the result the arrows point at (the best match).
         if search.lost_focus()
             && ui.input(|i| i.key_pressed(egui::Key::Enter))
-            && let Some(first) = self.lyrics.results.first()
+            && let Some(song) = self.lyrics.results.get(self.lyrics.highlight)
         {
-            let id = first.id;
-            self.run(Command::LyricsSelectSong {
-                song: Ref::from(id),
-            });
+            let id = song.id;
+            self.add_from_library(id);
         }
         let selected = snap.live.lyrics.selected.as_ref().map(|s| s.song.id);
         let list_height = (ui.available_height() - 56.0).max(40.0);
@@ -205,36 +439,65 @@ impl Workspace {
                     ui.label(RichText::new(t(key)).small().color(palette::TEXT_DIM));
                 }
                 let results = self.lyrics.results.clone();
-                for song in &results {
-                    let label = if song.authors.is_empty() {
-                        RichText::new(&song.title)
-                    } else {
-                        RichText::new(format!("{}  ·  {}", song.title, song.authors))
-                    };
-                    let response = ui.selectable_label(selected == Some(song.id), label);
-                    if response.clicked() {
-                        self.run(Command::LyricsSelectSong {
-                            song: Ref::from(song.id),
-                        });
-                    }
-                    if response.double_clicked() {
-                        self.edit_song(song.id);
-                    }
-                    response.context_menu(|ui| {
-                        if ui.button(t("song-edit")).clicked() {
-                            ui.close();
+                let highlight = self.lyrics.highlight;
+                for (index, song) in results.iter().enumerate() {
+                    let row = ui.horizontal(|ui| {
+                        if ui
+                            .small_button("+")
+                            .on_hover_text(t("song-add-hint"))
+                            .clicked()
+                        {
+                            self.add_from_library(song.id);
+                        }
+                        let label = if song.authors.is_empty() {
+                            RichText::new(&song.title)
+                        } else {
+                            RichText::new(format!("{}  ·  {}", song.title, song.authors))
+                        };
+                        let response = ui.add(
+                            egui::Button::selectable(selected == Some(song.id), label).truncate(),
+                        );
+                        if response.clicked() {
+                            self.run(Command::LyricsSelectSong {
+                                song: Ref::from(song.id),
+                            });
+                        }
+                        if response.double_clicked() {
                             self.edit_song(song.id);
                         }
-                        if ui.button(t("song-export")).clicked() {
-                            ui.close();
-                            self.export_song(song.id);
-                        }
-                        ui.separator();
-                        if ui.button(t("delete")).clicked() {
-                            ui.close();
-                            self.lyrics.delete = Some((song.id, song.title.clone()));
-                        }
+                        response.context_menu(|ui| {
+                            if ui.button(t("song-add-to-playlist")).clicked() {
+                                ui.close();
+                                self.add_from_library(song.id);
+                            }
+                            if ui.button(t("song-edit")).clicked() {
+                                ui.close();
+                                self.edit_song(song.id);
+                            }
+                            if ui.button(t("song-export")).clicked() {
+                                ui.close();
+                                self.export_song(song.id);
+                            }
+                            ui.separator();
+                            if ui.button(t("delete")).clicked() {
+                                ui.close();
+                                self.lyrics.delete = Some((song.id, song.title.clone()));
+                            }
+                        });
                     });
+                    // The result Enter adds is outlined.
+                    if index == highlight {
+                        let rect = row.response.rect.expand(2.0);
+                        ui.painter().rect_stroke(
+                            rect,
+                            4.0,
+                            Stroke::new(1.0, palette::ACCENT),
+                            StrokeKind::Inside,
+                        );
+                        if moved {
+                            row.response.scroll_to_me(None);
+                        }
+                    }
                 }
             });
         ui.add_space(4.0);
@@ -294,7 +557,7 @@ impl Workspace {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&song.title).strong());
             if !song.arrangements.is_empty() {
-                self.arrangement_picker(ui, selected);
+                self.arrangement_picker(ui, selected, lyrics.entry);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button(t("song-edit")).clicked() {
@@ -328,15 +591,12 @@ impl Workspace {
                             Some((p, false)) if p == position => TileState::Cleared,
                             _ => TileState::Idle,
                         };
-                        let label = if section.slides.len() > 1 {
-                            format!("{} · {}", section.label, at.slide + 1)
-                        } else {
-                            section.label.clone()
-                        };
+                        // The section on the left, the slide number on the
+                        // right (Samuel, FB-13 follow-up).
                         let response = slide_tile(
                             ui,
                             position + 1,
-                            &label,
+                            &section.label,
                             to_color32(section.grid_color()),
                             song.slide(*at),
                             state,
@@ -352,7 +612,13 @@ impl Workspace {
             });
     }
 
-    fn arrangement_picker(&mut self, ui: &mut egui::Ui, selected: &SongInUse) {
+    /// Also the arrangement of the playlist entry the song came from.
+    fn arrangement_picker(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: &SongInUse,
+        entry: Option<EntryId>,
+    ) {
         let once = t("arrangement-none");
         let current = selected.arrangement.clone();
         let mut chosen = current.clone();
@@ -370,8 +636,14 @@ impl Workspace {
             });
         if chosen != current {
             self.run(Command::LyricsSetArrangement {
-                arrangement: chosen,
+                arrangement: chosen.clone(),
             });
+            if let Some(entry) = entry {
+                self.run(Command::PlaylistSetArrangement {
+                    entry,
+                    arrangement: chosen,
+                });
+            }
         }
     }
 
@@ -583,7 +855,8 @@ impl Workspace {
     }
 
     /// The song editor window and the delete confirmation.
-    pub(super) fn song_dialogs(&mut self, ctx: &egui::Context) {
+    pub(super) fn song_dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        self.song_library(ctx, snap);
         if let Some((id, title)) = self.lyrics.delete.clone() {
             let modal = egui::Modal::new(egui::Id::unique("delete-song")).show(ctx, |ui| {
                 ui.set_width(360.0);
@@ -717,33 +990,38 @@ fn song_editor_ui(ui: &mut egui::Ui, editor: &mut SongEditor) -> Option<bool> {
     } else {
         text::parse_arrangements(&editor.arrangements)
     };
+    // The lyrics and the preview take the window's height, less the rows
+    // below them (FB-19): a taller window shows more without scrolling.
+    let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let messages = usize::from(arrangements.is_err()) + usize::from(editor.error.is_some());
+    let footer = 6.0 + row * (1.0 + messages as f32);
+    let body = (ui.available_height() - footer).max(240.0);
     ui.columns(2, |columns| {
         let ui = &mut columns[0];
-        ui.label(RichText::new(t("song-lyrics")).strong());
-        ui.label(
-            RichText::new(t("song-lyrics-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
+        let mono = ui.text_style_height(&egui::TextStyle::Monospace);
+        let gap = ui.spacing().item_spacing.y;
+        // The label, the arrangements (three lines), and "Starts in".
+        let below = 6.0 + row + (mono * 3.0 + 8.0 + gap) + row;
+        let text_height = (body - row - below).max(120.0);
+        ui.label(RichText::new(t("song-lyrics")).strong())
+            .on_hover_text(t("song-lyrics-hint"));
         egui::ScrollArea::vertical()
             .id_salt("song-text")
-            .max_height(300.0)
+            .max_height(text_height)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut editor.lyrics)
                         .font(egui::TextStyle::Monospace)
                         .desired_rows(16)
                         .desired_width(f32::INFINITY)
+                        .min_size(vec2(0.0, text_height))
                         .hint_text(t("song-lyrics-placeholder")),
                 );
             });
         ui.add_space(6.0);
-        ui.label(RichText::new(t("song-arrangements")).strong());
-        ui.label(
-            RichText::new(t("song-arrangements-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
+        ui.label(RichText::new(t("song-arrangements")).strong())
+            .on_hover_text(t("song-arrangements-hint"));
         ui.add(
             egui::TextEdit::multiline(&mut editor.arrangements)
                 .font(egui::TextStyle::Monospace)
@@ -775,8 +1053,8 @@ fn song_editor_ui(ui: &mut egui::Ui, editor: &mut SongEditor) -> Option<bool> {
         ui.label(RichText::new(t("song-preview")).strong());
         egui::ScrollArea::vertical()
             .id_salt("song-preview")
-            .max_height(420.0)
-            .auto_shrink([false, true])
+            .max_height((body - row).max(120.0))
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 if preview.sections.is_empty() {
                     ui.label(RichText::new(t("song-no-slides")).color(palette::TEXT_DIM));

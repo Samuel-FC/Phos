@@ -1,13 +1,13 @@
-//! The remote's page: scenes and Transition All, the lyrics with the song's
-//! slides to tap, the Bible passage, timers and stage messages. On an iPad
-//! two columns: scenes, timers and messages left, lyrics and Bible right. On
-//! a phone one, with lyrics and Bible before timers (`style.css`).
+//! The remote's page: scenes and Transition All, themes, Lyrics and Bible
+//! as two tabs (each with its playlist and slides to tap), timers and stage
+//! messages. On an iPad two columns: scenes, timers and messages left, the
+//! tabs right. On a phone one, with the tabs before timers (`style.css`).
 
 use leptos::prelude::*;
 use serde_json::json;
 
 use crate::link::{self, Link, LinkState};
-use crate::status::{Scene, SceneState, Slide, position};
+use crate::status::{Entry, Scene, SceneState, Slide, position};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -22,15 +22,18 @@ pub fn App() -> impl IntoView {
             <div class="columns">
                 <div class="column">
                     <Scenes/>
-                    <button class="transition" on:click=|_| link::send(json!({"type": "transition.all"}))>
-                        "TRANSITION ALL"
-                    </button>
+                    // FB-37: in Direct mode a tap already goes live.
+                    <Show when=move || link.status.with(|s| s.studio())>
+                        <button class="transition" on:click=|_| link::send(json!({"type": "transition.all"}))>
+                            "TRANSITION ALL"
+                        </button>
+                    </Show>
+                    <Themes/>
                     <Timers/>
                     <Messages/>
                 </div>
                 <div class="column">
-                    <Lyrics/>
-                    <Bible/>
+                    <Texts/>
                 </div>
             </div>
             <Show when=move || link.toast.get().is_some()>
@@ -121,14 +124,16 @@ fn SceneButton(scene: Scene) -> impl IntoView {
         .as_deref()
         .map(|c| format!("--scene: {}", &c[..c.len().min(7)]))
         .unwrap_or_default();
-    let cue = scene.id.clone();
+    // A tap puts the scene on program at once, also on Studio screens
+    // (FB-17): the remote works as in Direct mode.
+    let take = scene.id.clone();
     view! {
         <button
             class="scene"
             class:live=move || state.get() == SceneState::Live
             class:cued=move || state.get() == SceneState::Cued
             style=stripe
-            on:click=move |_| link::send(json!({"type": "scene.cue", "scene": cue}))
+            on:click=move |_| link::send(json!({"type": "scene.take", "scene": take}))
         >
             <span class="name">{scene.name}</span>
             <span class="tag">
@@ -139,6 +144,105 @@ fn SceneButton(scene: Scene) -> impl IntoView {
                 }}
             </span>
         </button>
+    }
+}
+
+/// Lyrics or Bible: the remote stays on the tab tapped; until one is, it
+/// shows what the Mac presents. A red dot marks a tab that is on air.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Lyrics,
+    Bible,
+}
+
+#[component]
+fn Texts() -> impl IntoView {
+    let link = link();
+    let chosen = RwSignal::new(None::<Pane>);
+    let presenting = Memo::new(move |_| {
+        link.status.with(|s| {
+            if s.presenting == "bible" {
+                Pane::Bible
+            } else {
+                Pane::Lyrics
+            }
+        })
+    });
+    let pane = move || chosen.get().unwrap_or_else(|| presenting.get());
+    // Anything of it on screen, also when another song or passage is
+    // selected.
+    let on_air = move |p: Pane| {
+        link.status.with(|s| match p {
+            Pane::Lyrics => s.lyrics.current.is_some(),
+            Pane::Bible => s.bible.current.is_some(),
+        })
+    };
+    let tab = move |p: Pane, label: &'static str, icon: &'static str| {
+        view! {
+            <button
+                role="tab"
+                class:active=move || pane() == p
+                aria-selected=move || (pane() == p).to_string()
+                on:click=move |_| chosen.set(Some(p))
+            >
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <path fill="currentColor" d=icon/>
+                </svg>
+                {label}
+                <Show when=move || on_air(p)>
+                    <span class="dot" title="On air"></span>
+                </Show>
+            </button>
+        }
+    };
+    view! {
+        <section class="texts">
+            <div class="tabs" role="tablist">
+                {tab(Pane::Lyrics, "Lyrics", MUSIC_NOTE)}
+                {tab(Pane::Bible, "Bible", BOOK)}
+            </div>
+            <Show when=move || pane() == Pane::Lyrics fallback=|| view! { <Bible/> }>
+                <Lyrics/>
+            </Show>
+        </section>
+    }
+}
+
+/// Two eighth notes.
+const MUSIC_NOTE: &str = "M9 18.5a3 3 0 1 1-2-2.83V5l11-2v11.5a3 3 0 1 1-2-2.83V7.2l-7 1.27v10.03z";
+/// A closed book with a cross.
+const BOOK: &str = "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm5 3v3H8v2h3v7h2v-7h3V8h-3V5h-2z";
+
+/// A playlist (FB-13): the entries to tap; the selected one is marked.
+/// Selecting shows nothing yet. A passage in its own translation shows it.
+#[component]
+fn Playlist(entries: Signal<Vec<Entry>>, selected: Signal<Option<String>>) -> impl IntoView {
+    view! {
+        <Show when=move || !entries.with(Vec::is_empty)>
+            <ol class="playlist">
+                {move || {
+                    entries
+                        .get()
+                        .into_iter()
+                        .map(|entry| {
+                            let id = entry.id.clone();
+                            let mine = entry.id.clone();
+                            view! {
+                                <li>
+                                    <button
+                                        class:selected=move || selected.with(|s| s.as_deref() == Some(mine.as_str()))
+                                        on:click=move |_| link::send(json!({"type": "playlist.select", "entry": id}))
+                                    >
+                                        <span>{entry.title}</span>
+                                        {entry.translation.map(|t| view! { <span class="abbrev">{t}</span> })}
+                                    </button>
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </ol>
+        </Show>
     }
 }
 
@@ -176,12 +280,16 @@ fn Lyrics() -> impl IntoView {
     view! {
         <section class="lyrics">
             <h2>{heading}</h2>
+            <Playlist
+                entries=Signal::derive(move || lyrics.with(|l| l.playlist.clone()))
+                selected=Signal::derive(move || lyrics.with(|l| l.entry.clone()))
+            />
             <div class="now" class:on-air=move || lyrics.with(|l| l.on_air)>
                 {move || lyrics.with(|l| {
                     if l.on_air {
                         l.current.clone().unwrap_or_default()
                     } else if l.song.is_some() {
-                        "(cleared)".to_owned()
+                        "(not on screen)".to_owned()
                     } else {
                         "No song selected.".to_owned()
                     }
@@ -197,7 +305,8 @@ fn Lyrics() -> impl IntoView {
     }
 }
 
-/// The slides to tap; the one on screen is marked.
+/// The slides to tap; the one on screen is marked. A song's slides carry
+/// their section's colour and number, as on the Mac.
 #[component]
 fn Slides(
     slides: Signal<Vec<Slide>>,
@@ -213,13 +322,20 @@ fn Slides(
                         .into_iter()
                         .enumerate()
                         .map(|(i, slide)| {
+                            let colored = slide.color.is_some();
+                            let style = slide.color.map(|c| format!("--section: {c}"));
                             view! {
                                 <li>
                                     <button
                                         class:on-air=move || at.get() == Some(i)
+                                        class:colored=colored
+                                        style=style
                                         on:click=move |_| link::send(json!({"type": command, "position": i}))
                                     >
-                                        <span class="label">{slide.label}</span>
+                                        <span class="head">
+                                            <span class="label">{slide.label}</span>
+                                            <span class="number">{i + 1}</span>
+                                        </span>
                                         <span class="text">{slide.text}</span>
                                     </button>
                                 </li>
@@ -259,6 +375,10 @@ fn Bible() -> impl IntoView {
     view! {
         <section class="bible">
             <h2>{heading}</h2>
+            <Playlist
+                entries=Signal::derive(move || bible.with(|b| b.playlist.clone()))
+                selected=Signal::derive(move || bible.with(|b| b.entry.clone()))
+            />
             <div class="now" class:on-air=move || bible.with(|b| b.on_air)>
                 {move || bible.with(|b| {
                     if b.on_air {
@@ -266,14 +386,49 @@ fn Bible() -> impl IntoView {
                         let text = b.current.clone().unwrap_or_default();
                         if reference.is_empty() { text } else { format!("{reference}\n{text}") }
                     } else if b.passage.is_some() {
-                        "(cleared)".to_owned()
+                        "(not on screen)".to_owned()
                     } else {
                         "No passage selected.".to_owned()
                     }
                 })}
             </div>
             <Stepper prefix="bible"/>
+            <Slides
+                slides=Signal::derive(move || bible.with(|b| b.slides.clone()))
+                at=Signal::derive(move || bible.with(|b| if b.on_air { b.position } else { None }))
+                command="bible.show_slide"
+            />
         </section>
+    }
+}
+
+/// The themes (FB-20), the one on air lit; shown once the project has
+/// themes besides the default one.
+#[component]
+fn Themes() -> impl IntoView {
+    let link = link();
+    let themes = Memo::new(move |_| link.status.with(|s| s.themes.clone()));
+    let on_air = Memo::new(move |_| link.status.with(|s| s.theme.clone()));
+    view! {
+        <Show when=move || themes.with(|t| t.len() > 1)>
+            <section class="themes">
+                <h2>"THEME"</h2>
+                <div class="chips">
+                    <For each=move || themes.get() key=|t| t.clone() let:theme>
+                        {
+                            let id = theme.id.clone();
+                            let lit = theme.id.clone();
+                            view! {
+                                <button class="chip" class:on-air=move || on_air.get() == lit
+                                    on:click=move |_| link::send(json!({"type": "theme.set", "theme": id}))>
+                                    {theme.name}
+                                </button>
+                            }
+                        }
+                    </For>
+                </div>
+            </section>
+        </Show>
     }
 }
 

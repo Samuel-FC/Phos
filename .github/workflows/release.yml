@@ -22,9 +22,18 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  route:
+    name: Route
+    uses: ./.github/workflows/pick-mac.yml
+    secrets:
+      RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
+  # Runs on Samuel's Mac when its runner is online, else on GitHub's (ADR-020).
+  # On his Mac nothing is cached to GitHub and target/ stays between jobs.
   release:
     name: Release (${{ github.ref_name == 'main' && 'stable' || 'rc' }})
-    runs-on: macos-26
+    needs: route
+    runs-on: ${{ fromJSON(needs.route.outputs.runs-on) }}
     timeout-minutes: 60
     env:
       CHANNEL: ${{ github.ref_name == 'main' && 'stable' || 'rc' }}
@@ -34,9 +43,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # all history and tags, for the version calculation
+          clean: false
+      - name: Clean the checkout, keeping target/ (Samuel's Mac)
+        if: runner.environment == 'self-hosted'
+        run: git clean -ffdx -e /target/ && rm -rf target/dist
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustc --version
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: release
 
@@ -55,8 +69,14 @@ jobs:
 
       # `cargo xtask dist` builds the web remote with trunk first (M6-05).
       - uses: taiki-e/install-action@v2
+        if: runner.environment == 'github-hosted'
         with:
           tool: trunk@0.22.2
+      - name: Check trunk 0.22.2 (Samuel's Mac)
+        if: runner.environment == 'self-hosted'
+        run: |
+          grep -qx 'trunk 0.22.2' <<<"$(trunk --version)" ||
+            { echo "::error::This Mac needs trunk 0.22.2: cargo install trunk --version 0.22.2 --locked"; exit 1; }
 
       - name: Build, sign and package
         env:
@@ -65,10 +85,12 @@ jobs:
           UPDATE_SIGNING_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}
         run: cargo xtask dist --version "$VERSION"
 
+      # No npm cache on Samuel's Mac: it would upload his ~/.npm.
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: npm
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          package-manager-cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: integrations/companion-module-probs/package-lock.json
 
       # The Companion module (M6-04), versioned like the app; Samuel imports

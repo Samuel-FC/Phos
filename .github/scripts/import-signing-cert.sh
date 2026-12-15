@@ -8,10 +8,11 @@
 #      `security delete-keychain "$PROBS_SIGN_KEYCHAIN"`.
 #
 # codesign gets the keychain with --keychain. On a dev Mac that is enough and
-# the user's keychain search list stays untouched. On the GitHub runners
-# codesign also needs the keychain in the search list ("no identity found"
-# otherwise), so there, and only there, it is put first in that list; the
-# runner is thrown away after the job.
+# the user's keychain search list stays untouched; Samuel's Mac as a runner
+# (ADR-020) is such a Mac. On GitHub's runners codesign also needs the
+# keychain in the search list ("no identity found" otherwise), so there, and
+# only there, it is put first in that list; the runner is thrown away after
+# the job.
 # The certificate is self-signed, so `find-identity -v` would not list it as
 # valid; codesign still signs with it, and the signature verifies.
 set -euo pipefail
@@ -32,7 +33,7 @@ trap 'rm -f "$p12"' EXIT
 security create-keychain -p "$keychain_password" "$keychain"
 security set-keychain-settings -lut 21600 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
-if [ "${GITHUB_ACTIONS:-}" = true ]; then
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
   search=("$keychain")
   while IFS= read -r line; do
     line="${line#"${line%%[![:space:]]*}"}"

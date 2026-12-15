@@ -82,6 +82,10 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 		button('lyrics_clear', 'Lyrics: clear', 'CLEAR\nLYRICS', 'lyrics_clear'),
 		button('lyrics_current', 'Lyrics: slide on screen (next on press)', v('lyrics_current'), 'lyrics_next', {}, DARK, '7'),
 	]
+	lyrics.push(
+		button('playlist_song_previous', 'Playlist: previous song', '◀ SONG', 'playlist_song_previous'),
+		button('playlist_song_next', 'Playlist: next song', `SONG ▶\n${v('playlist_song_next')}`, 'playlist_song_next', {}, DARK, '14'),
+	)
 	light('lyrics_clear', 'lyrics_on_air', {}, ACTIVE)
 	light('lyrics_current', 'lyrics_on_air', {}, ACTIVE)
 	const bible = [
@@ -90,6 +94,10 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 		button('bible_clear', 'Bible: clear', 'CLEAR\nBIBLE', 'bible_clear'),
 		button('bible_reference', 'Bible: reference on screen (next on press)', v('bible_reference'), 'bible_next', {}, DARK, '14'),
 	]
+	bible.push(
+		button('playlist_passage_previous', 'Playlist: previous passage', '◀ PASSAGE', 'playlist_passage_previous'),
+		button('playlist_passage_next', 'Playlist: next passage', `PASSAGE ▶\n${v('playlist_passage_next')}`, 'playlist_passage_next', {}, DARK, '14'),
+	)
 	light('bible_clear', 'bible_on_air', {}, ACTIVE)
 	light('bible_reference', 'bible_on_air', {}, ACTIVE)
 
@@ -112,6 +120,14 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 	messages.push(button('message_hide', 'Hide the stage message', 'HIDE\nMESSAGE', 'message_hide'))
 	light('message_hide', 'message_on_air', { message: '' }, WARN)
 
+	// Themes (FB-20), once there is more than the default one.
+	const themes: string[] = []
+	for (const theme of (status.themes ?? []).length > 1 ? (status.themes ?? []) : []) {
+		const id = button(`theme_${theme.id}`, `Theme: ${theme.name}`, theme.name, 'theme_set', { theme: theme.id }, DARK, '14')
+		light(id, 'theme_on_air', { theme: theme.id }, ACTIVE)
+		themes.push(id)
+	}
+
 	const panic = [
 		button('panic_black', 'Panic: black on every screen', 'BLACK', 'screen_panic', { screen: '', to: 'black' }, 0x000000),
 		button('panic_logo', 'Panic: logo on every screen', 'LOGO', 'screen_panic', { screen: '', to: 'logo' }),
@@ -128,6 +144,7 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 		{ id: 'bible', name: 'Bible', definitions: [simple('bible', 'Bible', bible)] },
 		{ id: 'timers', name: 'Timers', definitions: [simple('timers', 'Timers', timers)] },
 		{ id: 'messages', name: 'Stage messages', definitions: [simple('messages', 'Stage messages', messages)] },
+		{ id: 'themes', name: 'Themes', definitions: [simple('themes', 'Themes', themes)] },
 		{ id: 'panic', name: 'Panic', definitions: [simple('panic', 'Panic', panic)] },
 	]
 	return { structure, presets }

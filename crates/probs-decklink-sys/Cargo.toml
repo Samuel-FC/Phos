@@ -1,14 +1,18 @@
 [package]
 name = "probs-decklink-sys"
-description = "FFI to the Blackmagic DeckLink SDK through a C++ shim"
+description = "Bindings to the Blackmagic DeckLink API, loaded at runtime from Desktop Video"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# The SDK headers' notice travels with the bindings derived from them.
+include = ["src/**", "Cargo.toml", "SDK-NOTICE.txt"]
 
 [dependencies]
+libloading.workspace = true
+objc2-core-foundation.workspace = true
 
 [lints]
 workspace = true

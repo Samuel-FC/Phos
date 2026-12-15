@@ -1,5 +1,7 @@
-//! The Bible dock (M5-05): type a reference, pick a translation, click a
-//! verse; search; and the translations window with import (M5-01/02).
+//! The Bible dock (M5-05): the project's Bible playlist (FB-13), + Passage
+//! (a reference or a word search), a click on a verse; the gear's settings
+//! (translation, slides) and the translations window with import
+//! (M5-01/02).
 //!
 //! The tab reads this Mac's Bible library directly (previews, search, the
 //! translation list); everything that changes something is a command.
@@ -9,13 +11,16 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use egui::{Align, Layout, RichText, vec2};
+use egui::{Align, Layout, RichText, Sense, vec2};
 use probs_bible::{Bibles, SearchHit};
 use probs_core::bible::{BibleLibrary, BibleText, RefStyle, Split, Translation};
+use probs_core::ids::EntryId;
 use probs_core::{Command, Origin, Snapshot};
 
 use super::Workspace;
 use super::lyrics::{TileState, slide_tile};
+use super::multi::List;
+use super::screen_header::{Icon, icon_button};
 use crate::i18n::{t, tf};
 use crate::theme::palette;
 
@@ -42,7 +47,17 @@ pub(super) struct BibleView {
     manage: bool,
     import: Option<Import>,
     delete: Option<Translation>,
+    /// The + Passage window is open (FB-13), and its reference field
+    /// takes the keyboard next frame.
+    adding: bool,
+    focus_reference: bool,
+    /// The gear's Bible Settings window is open.
+    settings_open: bool,
 }
+
+/// A passage playlist entry being dragged (FB-13).
+#[derive(Clone, Copy)]
+struct PassageDrag(EntryId);
 
 impl Default for BibleView {
     fn default() -> Self {
@@ -58,6 +73,9 @@ impl Default for BibleView {
             manage: false,
             import: None,
             delete: None,
+            adding: false,
+            focus_reference: false,
+            settings_open: false,
         }
     }
 }
@@ -85,7 +103,7 @@ impl Workspace {
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(250.0, height), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(250.0);
-                self.passage_picker(ui, snap);
+                self.passage_playlist(ui, snap);
             });
             ui.separator();
             let middle = (ui.available_width() - 250.0).max(220.0);
@@ -126,33 +144,179 @@ impl Workspace {
             .or_else(|| self.bible.translations.first().map(|t| t.abbrev.clone()))
     }
 
-    fn select_passage(&mut self, snap: &Snapshot, reference: String) {
-        let translation = self.translation(snap);
-        self.run(Command::BibleSelect {
-            reference,
-            translation,
+    /// The project's Bible playlist (FB-13): click selects, drag reorders,
+    /// right-click removes; + Passage adds, the gear holds the settings.
+    fn passage_playlist(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        if self.bibles.is_none() {
+            ui.label(RichText::new(t("bibles-unavailable")).color(palette::WARN));
+            return;
+        }
+        let translation = self.translation(snap).unwrap_or_default();
+        ui.horizontal(|ui| {
+            super::section(ui, t("playlist"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, Icon::Gear, self.bible.settings_open)
+                    .on_hover_text(t("bible-settings-hint"))
+                    .clicked()
+                {
+                    self.bible.settings_open = !self.bible.settings_open;
+                }
+                ui.label(RichText::new(&translation).small().color(palette::TEXT_DIM))
+                    .on_hover_text(t("bible-translation"));
+            });
         });
+        let entries = &snap.project.playlists.passages;
+        let current = snap.live.bible.entry;
+        let translations: Vec<(String, String)> = self
+            .bible
+            .translations
+            .iter()
+            .map(|t| (t.abbrev.clone(), t.name.clone()))
+            .collect();
+        let list_height = (ui.available_height() - 30.0).max(40.0);
+        egui::ScrollArea::vertical()
+            .id_salt("passage-playlist")
+            .max_height(list_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if entries.is_empty() {
+                    ui.label(
+                        RichText::new(t("playlist-passages-empty"))
+                            .small()
+                            .color(palette::TEXT_DIM),
+                    );
+                }
+                let order: Vec<EntryId> = entries.iter().map(|e| e.id).collect();
+                for (index, entry) in entries.iter().enumerate() {
+                    let picked =
+                        self.picks.passages.many() && self.picks.passages.contains(entry.id);
+                    // A passage with its own translation shows it.
+                    let mut button =
+                        egui::Button::selectable(current == Some(entry.id) || picked, &entry.title)
+                            .truncate();
+                    if let Some(own) = &entry.translation {
+                        button =
+                            button.right_text(RichText::new(own).small().color(palette::TEXT_DIM));
+                    }
+                    let response = ui
+                        .add(button)
+                        .interact(Sense::drag())
+                        .on_hover_text(&entry.title);
+                    // Shift and ⌘ pick entries (FB-18); a plain click selects.
+                    if response.clicked() {
+                        let modifiers = ui.input(|i| i.modifiers);
+                        self.picks.only(List::Passages);
+                        if self.picks.passages.click(entry.id, &order, modifiers) {
+                            self.run(Command::PlaylistSelect { entry: entry.id });
+                        }
+                    }
+                    response.dnd_set_drag_payload(PassageDrag(entry.id));
+                    if let Some(below) = super::drop_target::<PassageDrag>(ui, &response)
+                        && let Some(dragged) = response.dnd_release_payload::<PassageDrag>()
+                        && let Some(from) = entries.iter().position(|e| e.id == dragged.0)
+                    {
+                        if self.picks.passages.many() && self.picks.passages.contains(dragged.0) {
+                            self.drop_entries(List::Passages, &order, entry.id, below);
+                        } else {
+                            self.run(Command::PlaylistMove {
+                                entry: dragged.0,
+                                index: super::drop_index(from, index, below),
+                            });
+                        }
+                    }
+                    if picked {
+                        response.context_menu(|ui| self.playlist_menu(ui, List::Passages, &order));
+                        continue;
+                    }
+                    response.context_menu(|ui| {
+                        // Its own translation, or the one in Bible Settings.
+                        ui.menu_button(t("passage-translation"), |ui| {
+                            let mut chosen = entry.translation.clone();
+                            ui.radio_value(
+                                &mut chosen,
+                                None,
+                                tf(
+                                    "passage-translation-settings",
+                                    &[("translation", &translation)],
+                                ),
+                            );
+                            ui.separator();
+                            for (abbrev, name) in &translations {
+                                ui.radio_value(
+                                    &mut chosen,
+                                    Some(abbrev.clone()),
+                                    format!("{abbrev} · {name}"),
+                                );
+                            }
+                            if chosen != entry.translation {
+                                ui.close();
+                                self.run(Command::PlaylistSetTranslation {
+                                    entry: entry.id,
+                                    translation: chosen,
+                                });
+                            }
+                        });
+                        ui.separator();
+                        if ui.button(t("playlist-remove")).clicked() {
+                            ui.close();
+                            self.run(Command::PlaylistRemove { entry: entry.id });
+                        }
+                    });
+                }
+            });
+        ui.add_space(4.0);
+        if ui.button(t("playlist-add-passage")).clicked() {
+            self.bible.adding = true;
+            self.bible.focus_reference = true;
+        }
     }
 
-    fn passage_picker(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+    /// Opens + Passage (with a reference typed) and the settings, for the
+    /// UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn open_bible_windows_for_test(&mut self, reference: &str) {
+        self.bible.adding = true;
+        self.bible.reference = reference.into();
+        self.bible.search = "liefde".into();
+        self.bible.settings_open = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_bible_windows_for_test(&mut self) {
+        self.bible.adding = false;
+        self.bible.settings_open = false;
+    }
+
+    /// The + Passage window (FB-13): a reference, or words to search for;
+    /// Add or + puts the passage at the end of the playlist.
+    fn add_passage_window(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        if !self.bible.adding {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(t("bible-add-title"))
+            .id(egui::Id::unique("bible-add"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([420.0, 460.0])
+            .show(ctx, |ui| self.add_passage_ui(ui, snap));
+        if !open {
+            self.bible.adding = false;
+        }
+    }
+
+    fn add_passage_ui(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let Some(bibles) = self.bibles.clone() else {
-            ui.label(RichText::new(t("bibles-unavailable")).color(palette::WARN));
             return;
         };
         let translation = self.translation(snap).unwrap_or_default();
         super::section(ui, t("bible-reference"));
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut self.bible.reference)
-                .hint_text(t("bible-reference-hint"))
-                .desired_width(f32::INFINITY),
-        );
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        // What the reference finds, as it is typed.
         let key = (
             self.bible.reference.trim().to_owned(),
             translation.clone(),
             snap.library_revision,
         );
+        // What the reference finds, as it is typed.
         if !key.0.is_empty() && self.bible.preview.as_ref().is_none_or(|(k, _)| *k != key) {
             let found = bibles.passage(&key.1, &key.0).map(|p| {
                 tf(
@@ -165,6 +329,32 @@ impl Workspace {
             });
             self.bible.preview = Some((key.clone(), found));
         }
+        let found = !key.0.is_empty()
+            && self
+                .bible
+                .preview
+                .as_ref()
+                .is_some_and(|(k, found)| *k == key && found.is_ok());
+        let mut add = None;
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut self.bible.reference)
+                    .hint_text(t("bible-reference-hint"))
+                    .desired_width((ui.available_width() - 56.0).max(80.0)),
+            );
+            if std::mem::take(&mut self.bible.focus_reference) {
+                field.request_focus();
+            }
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui
+                .add_enabled(found, egui::Button::new(t("bible-add")))
+                .clicked()
+                || (entered && found)
+            {
+                add = Some(key.0.clone());
+                self.bible.focus_reference = true;
+            }
+        });
         if !key.0.is_empty()
             && let Some((_, found)) = &self.bible.preview
         {
@@ -174,11 +364,98 @@ impl Workspace {
             };
             ui.label(RichText::new(text).small().color(colour));
         }
-        if entered && !key.0.is_empty() {
-            self.select_passage(snap, key.0.clone());
-        }
         ui.add_space(6.0);
 
+        super::section(ui, t("bible-search"));
+        ui.add(
+            egui::TextEdit::singleline(&mut self.bible.search)
+                .hint_text(t("bible-search-hint"))
+                .desired_width(f32::INFINITY),
+        );
+        let key = (
+            self.bible.search.trim().to_owned(),
+            translation,
+            snap.library_revision,
+        );
+        if self.bible.searched.as_ref() != Some(&key) {
+            self.bible.hits = if key.0.chars().count() < 2 {
+                Vec::new()
+            } else {
+                bibles.search(&key.1, &key.0, HITS).unwrap_or_default()
+            };
+            self.bible.searched = Some(key);
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("bible-hits")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if self.bible.hits.is_empty() && self.bible.search.trim().chars().count() >= 2 {
+                    ui.label(
+                        RichText::new(t("bible-no-results"))
+                            .small()
+                            .color(palette::TEXT_DIM),
+                    );
+                }
+                for hit in &self.bible.hits {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("+")
+                            .on_hover_text(t("bible-add-hint"))
+                            .clicked()
+                        {
+                            add = Some(hit.reference.clone());
+                        }
+                        let text: String = hit.text.chars().take(70).collect();
+                        let label = RichText::new(format!("{}  {text}", hit.reference)).small();
+                        // A click puts the verse in the reference field, to widen it.
+                        if ui
+                            .add(egui::Button::selectable(false, label).truncate())
+                            .on_hover_text(&hit.text)
+                            .clicked()
+                        {
+                            self.bible.reference.clone_from(&hit.reference);
+                            self.bible.focus_reference = true;
+                        }
+                    });
+                }
+                if self.bible.hits.len() == HITS {
+                    ui.label(
+                        RichText::new(tf("bible-more", &[("count", &HITS.to_string())]))
+                            .small()
+                            .color(palette::TEXT_DIM),
+                    );
+                }
+            });
+        if let Some(reference) = add {
+            self.run(Command::PlaylistAddPassage {
+                reference,
+                index: None,
+            });
+            self.bible.reference.clear();
+        }
+    }
+
+    /// The gear's window: the translation, how slides are made, and the
+    /// translations themselves.
+    fn bible_settings_window(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        if !self.bible.settings_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(t("bible-settings"))
+            .id(egui::Id::unique("bible-settings"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.0)
+            .show(ctx, |ui| self.bible_settings_ui(ui, snap));
+        if !open {
+            self.bible.settings_open = false;
+        }
+    }
+
+    fn bible_settings_ui(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let translation = self.translation(snap).unwrap_or_default();
         super::section(ui, t("bible-translation"));
         let shown = self
             .bible
@@ -242,68 +519,10 @@ impl Workspace {
             };
             self.run(Command::BibleSetSplit { split });
         }
-        ui.add_space(6.0);
-
-        super::section(ui, t("bible-search"));
-        ui.add(
-            egui::TextEdit::singleline(&mut self.bible.search)
-                .hint_text(t("bible-search-hint"))
-                .desired_width(f32::INFINITY),
-        );
-        let key = (
-            self.bible.search.trim().to_owned(),
-            translation,
-            snap.library_revision,
-        );
-        if self.bible.searched.as_ref() != Some(&key) {
-            self.bible.hits = if key.0.chars().count() < 2 {
-                Vec::new()
-            } else {
-                bibles.search(&key.1, &key.0, HITS).unwrap_or_default()
-            };
-            self.bible.searched = Some(key);
+        ui.add_space(8.0);
+        if ui.button(t("bible-translations")).clicked() {
+            self.bible.manage = true;
         }
-        let mut chosen = None;
-        egui::ScrollArea::vertical()
-            .id_salt("bible-hits")
-            .max_height((ui.available_height() - 34.0).max(30.0))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                if self.bible.hits.is_empty() && self.bible.search.trim().chars().count() >= 2 {
-                    ui.label(
-                        RichText::new(t("bible-no-results"))
-                            .small()
-                            .color(palette::TEXT_DIM),
-                    );
-                }
-                for hit in &self.bible.hits {
-                    let text: String = hit.text.chars().take(70).collect();
-                    let label = RichText::new(format!("{}  {text}", hit.reference)).small();
-                    if ui
-                        .add(egui::Button::selectable(false, label).truncate())
-                        .on_hover_text(&hit.text)
-                        .clicked()
-                    {
-                        chosen = Some(hit.reference.clone());
-                    }
-                }
-                if self.bible.hits.len() == HITS {
-                    ui.label(
-                        RichText::new(tf("bible-more", &[("count", &HITS.to_string())]))
-                            .small()
-                            .color(palette::TEXT_DIM),
-                    );
-                }
-            });
-        if let Some(reference) = chosen {
-            self.bible.reference.clone_from(&reference);
-            self.select_passage(snap, reference);
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            if ui.button(t("bible-translations")).clicked() {
-                self.bible.manage = true;
-            }
-        });
     }
 
     fn verse_grid(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -486,7 +705,22 @@ impl Workspace {
 
     /// The translations window, the import form and the delete
     /// confirmation.
-    pub(super) fn bible_dialogs(&mut self, ctx: &egui::Context) {
+    pub(super) fn bible_dialogs(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        self.list_translations(snap);
+        // Esc closes the Bible windows: Translations… first, as it opens
+        // from Bible Settings; a confirmation or import form handles its own.
+        let busy =
+            self.bible.delete.is_some() || matches!(self.bible.import, Some(Import::Form(_)));
+        if !busy && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.bible.manage {
+                self.bible.manage = false;
+            } else {
+                self.bible.adding = false;
+                self.bible.settings_open = false;
+            }
+        }
+        self.add_passage_window(ctx, snap);
+        self.bible_settings_window(ctx, snap);
         if self.bible.manage {
             let mut open = true;
             egui::Window::new(t("bible-translations-title"))
@@ -553,7 +787,10 @@ impl Workspace {
         let busy = self.bible.import.is_some();
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!busy, |ui| {
-                if ui.button(t("bible-import-file")).clicked()
+                if ui
+                    .button(t("bible-import-file"))
+                    .on_hover_text(t("bible-import-hint"))
+                    .clicked()
                     && let Some(file) = rfd::FileDialog::new()
                         .add_filter(t("bible-files"), probs_bible::EXTENSIONS)
                         .pick_file()
@@ -570,11 +807,6 @@ impl Workspace {
                 ui.spinner();
             }
         });
-        ui.label(
-            RichText::new(t("bible-import-hint"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
     }
 
     fn import_form(&mut self, ctx: &egui::Context) {

@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use probs_core::apply::apply;
 use probs_core::command::Command;
+use probs_core::ids::ThemeId;
 use probs_core::live::LiveState;
 use probs_core::model::Project;
 use probs_render::{Blend, Layer, Renderer, linear};
@@ -231,6 +232,185 @@ fn fades_and_dips_mix_in_linear_light() {
         "quarter {quarter:?}"
     );
     assert!(near(middle, [255, 255, 255, 255], 2), "middle {middle:?}");
+}
+
+/// FB-20: an image element shows its file for the theme on air, and a theme
+/// change crossfades from the old file to the new one.
+#[test]
+fn themes_swap_files_with_a_crossfade() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    for json in [
+        r#"{"type":"project.update","transition":{"kind":"fade","duration_ms":1000}}"#,
+        r#"{"type":"source.create","name":"Bg","kind":{"type":"image","path":"/bg.png"}}"#,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"Bg"}"#,
+        r#"{"type":"theme.create","name":"Sermon"}"#,
+        r#"{"type":"source.set_theme_file","source":"Bg","theme":"Sermon","path":"/sermon.png"}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    r.set_image(
+        std::path::Path::new("/bg.png"),
+        4,
+        4,
+        &[0, 255, 0, 255].repeat(16),
+    );
+    r.set_image(
+        std::path::Path::new("/sermon.png"),
+        4,
+        4,
+        &[0, 0, 255, 255].repeat(16),
+    );
+    r.set_live_at(0, 0, &live);
+    let before = program_pixel(&mut r, &project, &live, |s| s + 5000);
+    assert!(near(before, [0, 255, 0, 255], 2), "before {before:?}");
+
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"theme.set","theme":"Sermon"}"#,
+    );
+    r.set_live_at(0, 0, &live);
+    let half = program_pixel(&mut r, &project, &live, |s| s + 500);
+    let end = program_pixel(&mut r, &project, &live, |s| s + 2000);
+    assert!(near(half, [0, 188, 188, 255], 2), "half {half:?}");
+    assert!(near(end, [0, 0, 255, 255], 2), "end {end:?}");
+}
+
+/// FB-25: an element set to show on Sermon only is hidden on Default, and
+/// fades in when Sermon goes on air.
+#[test]
+fn elements_hidden_by_the_theme_fade_in_with_it() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    for json in [
+        r#"{"type":"project.update","transition":{"kind":"fade","duration_ms":1000}}"#,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"B"}"#,
+        r#"{"type":"theme.create","name":"Sermon"}"#,
+        r#"{"type":"source.set_themes","source":"B","themes":["Sermon"]}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    r.set_live_at(0, 0, &live);
+    let before = program_pixel(&mut r, &project, &live, |s| s + 5000);
+    assert!(
+        near(before, [255, 0, 0, 255], 2),
+        "red, B hidden: {before:?}"
+    );
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"theme.set","theme":"Sermon"}"#,
+    );
+    r.set_live_at(0, 0, &live);
+    let half = program_pixel(&mut r, &project, &live, |s| s + 500);
+    let end = program_pixel(&mut r, &project, &live, |s| s + 2000);
+    assert!(near(half, [188, 0, 188, 255], 2), "half {half:?}");
+    assert!(near(end, [0, 0, 255, 255], 2), "blue on top: {end:?}");
+}
+
+/// FB-29: a video that fades to black darkens over the fade before its
+/// cut-off point; one that fades to clear shows what is under it.
+#[test]
+fn videos_fade_to_black_or_clear_at_their_end() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    for json in [
+        r#"{"type":"source.create","name":"Clip","kind":{"type":"video","path":"/clip.mov","playback":{"out_ms":10000,"end":"fade_black","end_fade_ms":1000}}}"#,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"Clip"}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    let clip = project
+        .sources
+        .values()
+        .find(|s| s.name == "Clip")
+        .unwrap()
+        .id;
+    let green: Vec<u8> = [0, 255, 0, 255].repeat(16);
+    r.set_video_frame(clip, ThemeId::DEFAULT, 4, 4, &green);
+    r.set_video_length(clip, ThemeId::DEFAULT, 20_000);
+    live.media.insert(
+        clip,
+        probs_core::live::MediaLive {
+            position_ms: 0,
+            since_ms: 0,
+            playing: true,
+        },
+    );
+    let at = |r: &mut Renderer, project: &Project, live: &LiveState, now: u64| {
+        r.set_live_at(now, 0, live);
+        program_pixel(r, project, live, |_| now)
+    };
+    let before = at(&mut r, &project, &live, 5_000);
+    let half = at(&mut r, &project, &live, 9_500);
+    let after = at(&mut r, &project, &live, 10_500);
+    assert!(near(before, [0, 255, 0, 255], 2), "before {before:?}");
+    assert!(near(half, [0, 188, 0, 255], 3), "half {half:?}");
+    assert!(near(after, [0, 0, 0, 255], 1), "black {after:?}");
+
+    run(
+        &mut project,
+        &mut live,
+        &format!(
+            r#"{{"type":"source.update","source":"{clip}","kind":{{"type":"video","path":"/clip.mov","playback":{{"out_ms":10000,"end":"fade_clear","end_fade_ms":1000}}}}}}"#
+        ),
+    );
+    let half = at(&mut r, &project, &live, 9_500);
+    let after = at(&mut r, &project, &live, 10_500);
+    assert!(near(half, [188, 188, 0, 255], 3), "half over red {half:?}");
+    assert!(
+        near(after, [255, 0, 0, 255], 1),
+        "the red under it {after:?}"
+    );
+}
+
+/// FB-36: a layer set to hide after 1 s fades out over 1 s on air, and
+/// shows again when its scene goes on air again.
+#[test]
+fn layers_hide_a_while_after_going_on_air() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    for json in [
+        r##"{"type":"source.create","name":"Banner","kind":{"type":"color"},"props":{"color":{"color":"#00ff00"}}}"##,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"Banner"}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    let banner = project.screens[0]
+        .instances
+        .values()
+        .flat_map(|i| &i.items)
+        .find(|i| project.sources[&i.source].name == "Banner")
+        .unwrap()
+        .id;
+    run(
+        &mut project,
+        &mut live,
+        &format!(
+            r#"{{"type":"item.set_hide_after","item":"{banner}","hide_after":{{"after_ms":1000,"fade_ms":1000}}}}"#
+        ),
+    );
+    let shown = program_pixel(&mut r, &project, &live, |s| s + 600);
+    let half = program_pixel(&mut r, &project, &live, |s| s + 1500);
+    let gone = program_pixel(&mut r, &project, &live, |s| s + 2600);
+    assert!(near(shown, [0, 255, 0, 255], 2), "shown {shown:?}");
+    assert!(near(half, [188, 188, 0, 255], 3), "half {half:?}");
+    assert!(near(gone, [255, 0, 0, 255], 1), "gone {gone:?}");
+    // On air again: it counts from then.
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"scene.take","scene":"Blue"}"#,
+    );
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"scene.take","scene":"Red"}"#,
+    );
+    let again = program_pixel(&mut r, &project, &live, |s| s + 600);
+    assert!(near(again, [0, 255, 0, 255], 2), "shown again {again:?}");
 }
 
 #[test]
@@ -873,6 +1053,7 @@ fn bible_verse_and_reference_follow_the_passage_on_air() {
         passage,
         split: Split::Verse,
         position: 0,
+        own: false,
     });
     live.bible.on_air = true;
     live.bible.since_ms = 1000;
@@ -998,4 +1179,92 @@ fn thumbnails_are_the_program_scaled_down() {
         })
         .unwrap();
     assert!(answer.recv().unwrap().is_none());
+}
+
+/// Taps (M7-04): a tapped screen's program comes back at full size, at once
+/// and after every change, without the render thread waiting on the reader.
+#[test]
+fn taps_read_the_program_back() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let engine = probs_core::Engine::start(
+        Project::default(),
+        None,
+        probs_core::EngineConfig::default(),
+    );
+    let handle = engine.handle();
+    let run = |json: &str| {
+        let command: Command = serde_json::from_str(json).unwrap();
+        handle.execute(command, probs_core::Origin::Api).unwrap();
+    };
+    for json in [
+        r#"{"type":"screen.create","name":"Wall","width":640,"height":360}"#,
+        r#"{"type":"scene.create","name":"Flag"}"#,
+        r##"{"type":"source.create","name":"R","kind":{"type":"color"},"props":{"color":{"color":"#ff0000"}}}"##,
+        r#"{"type":"item.add","screen":"Wall","scene":"Flag","source":"R"}"#,
+        r#"{"type":"scene.take","scene":"Flag"}"#,
+    ] {
+        run(json);
+    }
+    let screen = handle.snapshot().project.screens[0].id;
+    let render =
+        probs_render::thread::RenderThread::start(device, queue, handle.clone(), Box::new(|| {}));
+    let output = probs_core::ids::OutputId::new();
+    let (sink, frames) = crossbeam_channel::bounded(2);
+    render
+        .sender()
+        .send(probs_render::thread::RenderMessage::Tap {
+            output,
+            screen,
+            sink,
+            size: None,
+        })
+        .unwrap();
+    let wait_for = |colour: [u8; 4]| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let frame = frames
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("a frame");
+            assert_eq!([frame.width, frame.height], [640, 360]);
+            assert_eq!(frame.rgba.len(), 640 * 360 * 4);
+            if near(pixel(&frame.rgba, 640, 320, 180), colour, 2) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "never {colour:?}");
+        }
+    };
+    wait_for([255, 0, 0, 255]);
+    run(r##"{"type":"source.set_prop","source":"R","key":"color","value":{"color":"#00ff00"}}"##);
+    wait_for([0, 255, 0, 255]);
+    render
+        .sender()
+        .send(probs_render::thread::RenderMessage::Untap(output))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    while frames.try_recv().is_ok() {}
+    run(r##"{"type":"source.set_prop","source":"R","key":"color","value":{"color":"#0000ff"}}"##);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(frames.try_recv().is_err(), "untapped");
+    // A DeckLink mode of another shape (M7-02): 400×400, the 16:9 program
+    // fitted in the middle, black above and below.
+    let (sink, scaled) = crossbeam_channel::bounded(2);
+    render
+        .sender()
+        .send(probs_render::thread::RenderMessage::Tap {
+            output,
+            screen,
+            sink,
+            size: Some([400, 400]),
+        })
+        .unwrap();
+    let frame = scaled
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a scaled frame");
+    assert_eq!([frame.width, frame.height], [400, 400]);
+    assert!(near(pixel(&frame.rgba, 400, 200, 200), [0, 0, 255, 255], 2));
+    assert!(near(pixel(&frame.rgba, 400, 200, 20), [0, 0, 0, 255], 2));
+    assert!(near(pixel(&frame.rgba, 400, 200, 380), [0, 0, 0, 255], 2));
 }

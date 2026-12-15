@@ -31,6 +31,8 @@ pub(crate) struct UiState {
     pub(crate) about_open: bool,
     pub(crate) licences_open: bool,
     pub(crate) settings_open: bool,
+    /// The Settings tab shown (FB-12).
+    pub(crate) settings_tab: SettingsTab,
     /// Whether any physical output is engaged. Outputs arrive in M2 (M2-15);
     /// until then this is false, except for testing the update guard with
     /// `PROBS_SIMULATE_ENGAGED=1` in debug builds.
@@ -43,6 +45,34 @@ pub(crate) struct UiState {
     pub(crate) api_status: Option<String>,
     /// Settings → Remote control.
     pub(crate) api: crate::api_ui::ApiView,
+}
+
+/// The tabs of the Settings dialog, in order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    #[default]
+    RemoteControl,
+    Updates,
+    #[cfg(target_os = "macos")]
+    Permissions,
+}
+
+impl SettingsTab {
+    pub(crate) const ALL: &[Self] = &[
+        Self::RemoteControl,
+        Self::Updates,
+        #[cfg(target_os = "macos")]
+        Self::Permissions,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::RemoteControl => t("remote-control"),
+            Self::Updates => t("updates"),
+            #[cfg(target_os = "macos")]
+            Self::Permissions => t("permissions"),
+        }
+    }
 }
 
 impl UiState {
@@ -97,37 +127,56 @@ pub(crate) fn show(
         state.licences_open = crate::licences::dialog(ui.ctx());
     }
     if state.settings_open {
-        state.settings_open = settings_dialog(ui.ctx(), updates, &mut state.api);
+        state.settings_open =
+            settings_dialog(ui.ctx(), updates, &mut state.api, &mut state.settings_tab);
+        if !state.settings_open {
+            state.api.closed();
+        }
     }
     update_dialog::dialog(ui.ctx(), updates, state.outputs_engaged);
 }
 
-/// The Settings dialog (ProBS → Settings…). Returns whether it stays open.
+/// The Settings dialog (ProBS → Settings…), one tab at a time. Returns whether
+/// it stays open.
 fn settings_dialog(
     ctx: &egui::Context,
     updates: &mut UpdateController,
     api: &mut crate::api_ui::ApiView,
+    tab: &mut SettingsTab,
 ) -> bool {
     let mut keep_open = true;
     let response = egui::Modal::new(egui::Id::unique("probs.settings")).show(ctx, |ui| {
         ui.set_width(520.0);
         ui.heading(t("settings"));
-        ui.add_space(10.0);
-        update_dialog::settings_section(ui, updates);
-        ui.add_space(14.0);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            for &each in SettingsTab::ALL {
+                if ui
+                    .selectable_label(*tab == each, RichText::new(each.label()).strong())
+                    .clicked()
+                {
+                    *tab = each;
+                }
+            }
+        });
         ui.separator();
         ui.add_space(6.0);
-        crate::api_ui::section(ui, updates, api);
-        #[cfg(target_os = "macos")]
-        {
-            ui.add_space(14.0);
-            ui.separator();
-            ui.add_space(6.0);
-            crate::permissions_ui::section(ui);
-            // The answer arrives without an event: look again now and then.
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
-        }
+        // One height for every tab, so the tab row stays under the mouse
+        // (the dialog is centred).
+        ui.vertical(|ui| {
+            ui.set_min_height(180.0);
+            match *tab {
+                SettingsTab::RemoteControl => crate::api_ui::section(ui, updates, api),
+                SettingsTab::Updates => update_dialog::settings_section(ui, updates),
+                #[cfg(target_os = "macos")]
+                SettingsTab::Permissions => {
+                    crate::permissions_ui::section(ui);
+                    // The answer arrives without an event: look again now and then.
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(1));
+                }
+            }
+        });
         ui.add_space(12.0);
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 30.0),
@@ -295,6 +344,12 @@ fn about_dialog(
                     .small(),
             );
             ui.hyperlink_to("github.com/Samuel-FC/ProBS", REPO_URL);
+            ui.hyperlink_to(
+                RichText::new(t("about-ndi"))
+                    .color(palette::TEXT_DIM)
+                    .small(),
+                "https://ndi.video",
+            );
             ui.add_space(4.0);
             ui.label(RichText::new(&info.gpu).color(palette::TEXT_DIM).small());
             ui.add_space(12.0);

@@ -18,6 +18,19 @@ pub struct Status {
     pub messages: Vec<Message>,
     pub message: Option<String>,
     pub outputs_engaged: bool,
+    /// What next/previous step through: "lyrics" or "bible".
+    pub presenting: String,
+    /// The themes, the default one first (FB-20).
+    pub themes: Vec<Theme>,
+    /// The theme on air.
+    pub theme: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(default)]
+pub struct Theme {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -27,6 +40,16 @@ pub struct Screen {
     pub name: String,
     pub program: Option<String>,
     pub preview: Option<String>,
+    /// "studio" or "direct" (the screen's own, else the project's).
+    pub mode: String,
+}
+
+impl Screen {
+    /// Studio mode: it has a preview to take. A Mac too old to say counts
+    /// as Studio.
+    pub fn studio(&self) -> bool {
+        self.mode != "direct"
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -51,6 +74,8 @@ pub struct Section {
 pub struct Slide {
     pub label: String,
     pub text: String,
+    /// A song section's colour (`#rrggbb`), as in the Mac's slide grid.
+    pub color: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -60,9 +85,22 @@ pub struct Song {
     pub title: String,
 }
 
+/// A playlist entry: a song or a passage.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub id: String,
+    pub title: String,
+    /// A passage's own translation, when it has one.
+    pub translation: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Lyrics {
+    /// The project's song playlist (FB-13) and the entry selected.
+    pub playlist: Vec<Entry>,
+    pub entry: Option<String>,
     pub song: Option<Song>,
     pub slides: Vec<Slide>,
     pub position: Option<usize>,
@@ -73,6 +111,9 @@ pub struct Lyrics {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Bible {
+    /// The project's Bible playlist (FB-13) and the entry selected.
+    pub playlist: Vec<Entry>,
+    pub entry: Option<String>,
     pub passage: Option<String>,
     pub translation: Option<String>,
     pub slides: Vec<Slide>,
@@ -114,11 +155,17 @@ impl Status {
         let on = |slot: &Option<String>| slot.as_deref() == Some(scene);
         if self.screens.iter().any(|s| on(&s.program)) {
             SceneState::Live
-        } else if self.screens.iter().any(|s| on(&s.preview)) {
+        } else if self.screens.iter().any(|s| s.studio() && on(&s.preview)) {
             SceneState::Cued
         } else {
             SceneState::Idle
         }
+    }
+
+    /// Some screen is in Studio mode, so Transition All does something
+    /// (FB-37).
+    pub fn studio(&self) -> bool {
+        self.screens.iter().any(Screen::studio)
     }
 
     /// Scenes in list order, in runs that share a section: `(section name, scenes)`.
@@ -168,7 +215,8 @@ mod tests {
                     {"id": "c", "name": "Prayer", "section": "x"}
                 ],
                 "sections": [{"id": "x", "name": "Worship", "color": null, "collapsed": false}],
-                "lyrics": {"slides": [{"label": "V1", "text": "one"}], "position": 0, "on_air": true}
+                "lyrics": {"slides": [{"label": "V1", "text": "one", "color": "#3b82f6"}], "position": 0, "on_air": true,
+                    "playlist": [{"id": "e1", "title": "Opening"}, {"id": "e2", "title": "Closing"}], "entry": "e2"}
             }"##,
         )
         .unwrap_or_default();
@@ -181,10 +229,20 @@ mod tests {
         assert_eq!(groups[0].0, None);
         assert_eq!(groups[1].0.as_deref(), Some("Worship"));
         assert_eq!(groups[1].1.len(), 2);
+        assert!(status.studio());
+        // FB-37: in Direct mode no PREVIEW and no Transition All.
+        let mut direct = status.clone();
+        direct.screens[0].mode = "direct".into();
+        assert_eq!(direct.scene_state("b"), SceneState::Idle);
+        assert!(!direct.studio());
         assert_eq!(
             position(status.lyrics.position, status.lyrics.slides.len()),
             "1 / 1"
         );
         assert_eq!(position(None, 4), "");
+        assert_eq!(status.lyrics.playlist[1].title, "Closing");
+        assert_eq!(status.lyrics.entry.as_deref(), Some("e2"));
+        assert_eq!(status.lyrics.slides[0].color.as_deref(), Some("#3b82f6"));
+        assert_eq!(status.presenting, "lyrics");
     }
 }

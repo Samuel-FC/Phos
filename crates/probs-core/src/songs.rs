@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apply::{CommandError, Reply};
 use crate::command::{Command, Ref};
-use crate::ids::SongId;
+use crate::ids::{EntryId, SongId};
 use crate::props::Rgba;
 
 /// A song: sections of slides, the orders they are sung in, and credits.
@@ -255,6 +255,10 @@ pub struct LyricsLive {
     /// Whether `shown` is on screen; `false`: cleared.
     #[serde(default)]
     pub on_air: bool,
+    /// The playlist entry `selected` came from (FB-13): Next Song goes on
+    /// from it.
+    #[serde(default)]
+    pub entry: Option<EntryId>,
     /// What was on screen before the last change, for the crossfade.
     #[serde(default)]
     pub previous: LyricsText,
@@ -498,9 +502,7 @@ pub fn apply_songs(
                 return Err(invalid(format!("a song with id {} exists", song.id)));
             }
             library.put(song).map_err(failed)?;
-            Ok(Reply {
-                created: Some(song.id.to_string()),
-            })
+            Ok(Reply::created(song.id))
         }
         Command::SongUpdate { song } => {
             song.check().map_err(invalid)?;
@@ -526,6 +528,7 @@ pub fn apply_songs(
                 song: Arc::new(song),
                 arrangement,
             });
+            live.entry = None;
             Ok(Reply::default())
         }
         Command::LyricsSetArrangement { arrangement } => {

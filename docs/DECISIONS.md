@@ -192,3 +192,59 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - The Bible library is per Mac, like the song library (ADR-018). Presenting is live state and goes through `bible.*` commands.
 - **Consequences:** The app is about 13 MB larger (the DMG compresses it). Regenerating a bundled file means raising its `version` so installed copies update. The HSV can be used as soon as the church has a file it may use (REQUIREMENTS §4); it is then imported per Mac.
 
+
+## ADR-020: Samuel's Mac runs the macOS jobs when it is online
+- **Date:** 2026-12-14 · **Status:** Accepted
+- **Context:** GitHub's macOS arm64 runners are often queued for a long time ("capacity constraints"); a PR or release could wait 15–45 minutes for a Mac, and one job was cancelled unstarted. Samuel's MacBook is on most of the time while he works on ProBS.
+- **Decision (Samuel's answers, 2026-12-14):**
+  - Samuel's Mac is a **self-hosted runner** (label `probs-mac`) for this repository, installed by `.github/runner/setup.sh` as a login service (LaunchAgent) in `~/actions-runner`: it takes jobs while he is logged in.
+  - **Routing is automatic:** a small Linux job (`pick-mac.yml`) asks GitHub whether the runner is online and sends the job there, else to `macos-26`. It needs the secret `RUNNER_STATUS_TOKEN` (fine-grained token, Administration read on this repository only); without it, or when the call fails, jobs go to GitHub. The repository variable `MAC_RUNNER` forces `github` or `mine`.
+  - **CI and releases** both use it (the release signs with the repository's secrets in a temporary keychain that is deleted after the job).
+  - **Safety for a public repository:** a fork's pull request is always routed to GitHub, the runner's job-start hook (`~/actions-runner/hooks/job-started.sh`, outside the checkout) refuses every job that is not a push or a same-repository pull request of `Samuel-FC/ProBS`, and workflow runs of outside contributors need approval (repository setting).
+  - **Samuel's home stays his:** on his Mac no cache is uploaded (no `rust-cache`, no npm cache), the signing keychain is never added to his keychain search list, and trunk is not installed over his own (the job checks for 0.22.2).
+- **Consequences:** Mac jobs take minutes instead of waiting for capacity, and `target/` stays between jobs, so builds are incremental. A job uses most CPU cores while it runs. If the Mac sleeps or logs out mid-job, the job fails and needs a re-run; the next jobs go to GitHub. Job logs (public) show the runner's name and paths in Samuel's home folder. The status token expires and must be renewed (the route then warns and falls back to GitHub).
+
+## ADR-021: NDI is loaded from the installed runtime through hand-written bindings; live inputs run while placed
+- **Date:** 2026-12-14 · **Status:** Accepted
+- **Context:** M7 adds cameras, screen capture and NDI in and out (rc 1 of M7; DeckLink follows on the church Mac mini). NDI's SDK may not be redistributed freely, and ProBS must start and run on a Mac without NDI. The SDK ships an MIT-licensed set of C headers and a runtime library that its installer puts in a standard place.
+- **Decision:**
+  - **Runtime (Samuel's answer):** ProBS opens `libndi.dylib` from `$NDI_RUNTIME_DIR_V6`, then `/usr/local/lib`, where the NDI Runtime installer puts it. It never borrows the copy inside another app. When it is missing, the UI says "NDI Runtime not installed" with a link to ndi.link/NDIRedistV6Apple, and it looks again, so installing it while ProBS runs is enough.
+  - **Bindings:** `probs-ndi-sys` declares the few structs and calls ProBS uses, written by hand from the SDK headers (layout checked by a test), and looks each function up by name with `libloading`. No headers are vendored and no function-table layout has to match. The NDI notice and trademark line are in the third-party licences and the About box.
+  - **NDI out:** the render thread reads the program back after each frame it draws (a *tap*, `RenderMessage::Tap`, at most three read-backs in flight, never waiting); a thread per output hands the newest picture to NDI as RGBX (opaque), paced by NDI's clock at the screen's rate, and repeats the last picture while nothing changes.
+  - **Inputs run while placed:** a camera, screen capture or NDI input runs while its element is placed in any scene, so it is ready when the scene is taken; its pictures reach the render thread only while its scene is on a program, in a preview, fading out or in the canvas editor, so an unseen camera does not redraw every screen. Failed or lost inputs are tried again every 2 s.
+  - **Objective-C exceptions** from AVFoundation (a format a device refuses) are caught (`objc2`'s `exception` feature) and shown as the input's error, so a camera cannot take ProBS down.
+- **Consequences:** NDI pictures cross the CPU (read back, copied, converted by NDI). On an M1 Pro a debug build runs a camera, a screen capture and NDI out and in at about 80 % of one core, most of it NDI's own work. GPU conversion to UYVY (planned for DeckLink, M7-02) can halve that later. Sound over NDI came with M7-08 (ADR-023).
+
+## ADR-022: Themes are resolved when drawn, one theme is on air, and scene actions run on the program change
+- **Date:** 2026-12-14 · **Status:** Accepted
+- **Context:** FB-20. The church shows the same scenes with other backgrounds for a series or a season ("Sermon", "Easter"). Copying scenes per theme would multiply the scene list and every later edit. Samuel also wants a scene to switch the theme (and start a timer) when it goes on air.
+- **Decision (Samuel's answers, 2026-12-14):**
+  - **A theme is a set of files, not a set of scenes:** an image, video or slideshow element can have a file per theme; elements without one keep their own file. A screen's override of the element still wins.
+  - **One theme on air** for every screen (`LiveState.theme`), switched from the toolbar ("Theme: Sermon ▾"), the Themes tab, the remote and Companion. "Default" is built in and cannot be renamed or deleted.
+  - **Resolved when drawn, never copied:** paths are swapped at draw and load time (`Source::kind_in`), every theme's files are preloaded, and video players and textures are keyed per theme. Files stay referenced by path and watched (golden rule).
+  - **A switch crossfades** with each screen's own transition, from the old theme's picture to the new one.
+  - **Scene actions** (Set theme; Timer start, stop, reset, set) run when a command really changes a program to the scene: the click in Direct mode, the Transition in Studio mode; once per command across linked screens. Preview shows a cued scene in the theme it will set.
+- **Consequences:** A theme with large videos costs a decoder per theme only while shown (preloading is for images and slideshow folders). The project file stays small and portable; old projects load unchanged (every new field has a default). Removing a theme cannot leave dangling references, because `theme.delete` removes its files and actions.
+
+## ADR-023: Sound goes to one bus per consumer; live inputs play through a jitter buffer
+- **Date:** 2026-12-14 · **Status:** Accepted
+- **Context:** M7-08. A screen's sound must reach several consumers at once: sound devices (CoreAudio, each on its own clock), NDI outputs (paced by the pictures), later DeckLink (its own clock). Live inputs (cameras' sound inputs, NDI sources, screen captures) deliver sound on their own clocks, not from a file that can be read ahead. The realtime callbacks must never wait or allocate.
+- **Decision (with Samuel's answers, 2026-12-14):**
+  - Each consumer has its own `Bus`; a sound source pushes into one lock-free queue per bus. No shared mixer thread: each consumer mixes its queues when it needs sound, on its own clock.
+  - NDI outputs always carry their screen's sound after its fader and mute, one frame's worth per picture.
+  - Live inputs push through a `LiveVoice`: a bus starts playing it once 40 ms is queued and drops what would go beyond 160 ms, so clock drift costs a small click now and then instead of growing delay. Sound is resampled linearly to 48 kHz stereo, which is plenty for cameras and streams.
+  - "Play its sound" is off by default. A camera uses the Mac sound input with its name unless another is chosen.
+  - Meters measure each bus after the gain, so they show what leaves ProBS; the UI shows the loudest of a screen's buses.
+- **Consequences:** Adding DeckLink embedding (M7-02) is one more bus per port, pulled by its scheduled playback. A full mixer later can sit between the sources and the buses without changing the consumers. A source on two consumers is decoded once but queued twice (a few kilobytes). A screen without sound outputs shows no meter, because nothing measures its sound.
+
+## ADR-024: DeckLink through hand-written Rust bindings to Desktop Video 14's interfaces
+- **Date:** 2026-12-15 · **Status:** Accepted (replaces the C++ shim planned in ARCHITECTURE §2)
+- **Context:** M7-01 to M7-03 and FB-22. The DeckLink API is a set of COM-style C++ interfaces. A C++ shim would need the SDK headers at build time, but the SDK may not be committed, and CI and the release runner would each need it installed. The church Mac mini runs Desktop Video 14, while the current SDK (16.6) declares interfaces that changed after 14: a build against them fails on 14 (FB-22). There is no DeckLink card or driver on the development Mac.
+- **Decision:**
+  - Bind the interfaces by hand in Rust (`probs-decklink-sys/src/raw.rs`): one `#[repr(C)]` vtable struct per interface, with unused methods kept as reserved slots. Slots, interface IDs and constants were read off by compiling the headers on arm64 macOS (IUnknown first, then each class's methods, then its virtual destructor's two slots). ProBS's own callbacks are Rust objects with such a vtable and an atomic reference count.
+  - Use the versions Desktop Video 14 has: `CreateDeckLinkIteratorInstance_0004`, `IDeckLinkOutput_v14_2_1`, `IDeckLinkInput_v14_2_1`, the `_v14_2_1` frames and callbacks, `IDeckLinkProfileAttributes_v15_3_1` (falling back to the current one). Newer drivers keep answering to them, so one build serves 14 to 16.
+  - Load `DeckLinkAPI.framework` with `libloading`, like NDI (ADR-021): ProBS runs without Desktop Video, and says when it is missing or older than 14.
+  - The SDK headers' licence notice, which their derivative works must carry, is `crates/probs-decklink-sys/SDK-NOTICE.txt`.
+  - Before the church test, check the bindings against a stand-in driver compiled from the SDK headers on the development Mac (kept out of the repo), which checks every call it gets and calls the Rust callbacks as C++ does.
+- **Consequences:** No SDK, C++ compiler or Xcode is needed to build, and CI is unchanged. A binding mistake is a crash, not a compile error, so each slot is checked against the headers and the stand-in, and the ignored driver tests can run on a Mac with a card. Newer API features (the v15+ video buffers, HDR metadata) are out of reach until the minimum Desktop Video version is raised.
+

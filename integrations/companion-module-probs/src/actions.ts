@@ -156,6 +156,43 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 			options: [{ id: 'song', type: 'textinput', label: 'Song title', default: '', useVariables: true }],
 			callback: async ({ options }) => send({ type: 'lyrics.select_song', song: str(options, 'song') }),
 		},
+		playlist_song_next: {
+			name: 'Playlist: next song',
+			description: 'Selects the next song of the playlist; nothing changes on screen until a slide is shown.',
+			options: [],
+			callback: async () => send({ type: 'playlist.next', list: 'songs' }),
+		},
+		playlist_song_previous: {
+			name: 'Playlist: previous song',
+			options: [],
+			callback: async () => send({ type: 'playlist.previous', list: 'songs' }),
+		},
+		playlist_song_number: {
+			name: 'Playlist: select song number',
+			options: [{ id: 'number', type: 'number', label: 'Song (1 is the first)', default: 1, min: 1, max: 999 }],
+			callback: async ({ options }) => {
+				const entry = self.status.lyrics.playlist?.[num(options, 'number') - 1]
+				if (entry) await send({ type: 'playlist.select', entry: entry.id })
+			},
+		},
+		playlist_passage_next: {
+			name: 'Playlist: next Bible passage',
+			options: [],
+			callback: async () => send({ type: 'playlist.next', list: 'passages' }),
+		},
+		playlist_passage_previous: {
+			name: 'Playlist: previous Bible passage',
+			options: [],
+			callback: async () => send({ type: 'playlist.previous', list: 'passages' }),
+		},
+		playlist_passage_number: {
+			name: 'Playlist: select Bible passage number',
+			options: [{ id: 'number', type: 'number', label: 'Passage (1 is the first)', default: 1, min: 1, max: 999 }],
+			callback: async ({ options }) => {
+				const entry = self.status.bible.playlist?.[num(options, 'number') - 1]
+				if (entry) await send({ type: 'playlist.select', entry: entry.id })
+			},
+		},
 		bible_show: {
 			name: 'Bible: show passage',
 			options: [
@@ -233,6 +270,11 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 			name: 'Stage message: hide',
 			options: [],
 			callback: async () => send({ type: 'message.hide' }),
+		},
+		theme_set: {
+			name: 'Theme: put on air',
+			options: [listField('theme', 'Theme', status.themes ?? [])],
+			callback: async ({ options }) => send({ type: 'theme.set', theme: str(options, 'theme') }),
 		},
 		command: {
 			name: 'Any ProBS command (JSON)',

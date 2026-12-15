@@ -11,21 +11,25 @@
 use std::process::Command;
 
 /// The permissions ProBS uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Permission {
     /// Camera and capture-card inputs (AVFoundation).
     Camera,
     /// Capturing displays and windows (ScreenCaptureKit).
     ScreenRecording,
+    /// A camera's or capture card's sound (M7-08), which macOS treats as a
+    /// microphone.
+    Microphone,
 }
 
 impl Permission {
-    pub const ALL: [Self; 2] = [Self::Camera, Self::ScreenRecording];
+    pub const ALL: [Self; 3] = [Self::Camera, Self::Microphone, Self::ScreenRecording];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Camera => "Camera",
             Self::ScreenRecording => "Screen Recording",
+            Self::Microphone => "Microphone",
         }
     }
 }
@@ -44,7 +48,8 @@ pub enum Status {
 /// The current status of `permission`. Cheap enough to call every frame.
 pub fn status(permission: Permission) -> Status {
     match permission {
-        Permission::Camera => camera_status(),
+        Permission::Camera => capture_status(Media::Video),
+        Permission::Microphone => capture_status(Media::Audio),
         Permission::ScreenRecording => {
             // SAFETY: a CoreGraphics function without arguments; it only reads
             // the TCC database and has no preconditions.
@@ -61,7 +66,8 @@ pub fn status(permission: Permission) -> Status {
 /// answered yet; the answer arrives later, so read [`status`] again.
 pub fn request(permission: Permission) {
     match permission {
-        Permission::Camera => request_camera(),
+        Permission::Camera => request_capture(Media::Video),
+        Permission::Microphone => request_capture(Media::Audio),
         Permission::ScreenRecording => {
             // SAFETY: as above. It shows the system prompt (or adds ProBS to
             // the list in System Settings) and returns at once.
@@ -74,6 +80,7 @@ pub fn request(permission: Permission) {
 pub fn open_settings(permission: Permission) {
     let anchor = match permission {
         Permission::Camera => "Privacy_Camera",
+        Permission::Microphone => "Privacy_Microphone",
         Permission::ScreenRecording => "Privacy_ScreenCapture",
     };
     let url = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
@@ -90,16 +97,34 @@ unsafe extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
-fn camera_status() -> Status {
-    use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeVideo};
+/// The two kinds of capture AVFoundation asks permission for.
+#[derive(Clone, Copy)]
+enum Media {
+    Video,
+    Audio,
+}
 
-    // SAFETY: AVMediaTypeVideo is a constant NSString exported by AVFoundation.
-    let Some(video) = (unsafe { AVMediaTypeVideo }) else {
+impl Media {
+    fn kind(self) -> Option<&'static objc2_av_foundation::AVMediaType> {
+        // SAFETY: both are constant NSStrings exported by AVFoundation.
+        unsafe {
+            match self {
+                Self::Video => objc2_av_foundation::AVMediaTypeVideo,
+                Self::Audio => objc2_av_foundation::AVMediaTypeAudio,
+            }
+        }
+    }
+}
+
+fn capture_status(media: Media) -> Status {
+    use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice};
+
+    let Some(kind) = media.kind() else {
         return Status::Restricted;
     };
-    // SAFETY: the media type is AVMediaTypeVideo, one of the two types this
-    // class method accepts (any other throws).
-    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(video) } {
+    // SAFETY: the media type is AVMediaTypeVideo or AVMediaTypeAudio, the
+    // two types this class method accepts (any other throws).
+    match unsafe { AVCaptureDevice::authorizationStatusForMediaType(kind) } {
         AVAuthorizationStatus::Authorized => Status::Granted,
         AVAuthorizationStatus::Denied => Status::Denied,
         AVAuthorizationStatus::Restricted => Status::Restricted,
@@ -107,18 +132,17 @@ fn camera_status() -> Status {
     }
 }
 
-fn request_camera() {
-    use objc2_av_foundation::{AVCaptureDevice, AVMediaTypeVideo};
+fn request_capture(media: Media) {
+    use objc2_av_foundation::AVCaptureDevice;
 
-    // SAFETY: as in `camera_status`.
-    let Some(video) = (unsafe { AVMediaTypeVideo }) else {
+    let Some(kind) = media.kind() else {
         return;
     };
     let handler = block2::RcBlock::new(|granted: objc2::runtime::Bool| {
-        tracing::info!("camera access granted: {}", granted.as_bool());
+        tracing::info!("capture access granted: {}", granted.as_bool());
     });
-    // SAFETY: AVMediaTypeVideo is a valid media type, and the block is
+    // SAFETY: a valid media type (as in `capture_status`), and the block is
     // retained by AVFoundation until it has run (on an arbitrary queue; it
     // only logs).
-    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(video, &handler) };
+    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(kind, &handler) };
 }

@@ -5,13 +5,10 @@
 use egui::RichText;
 use probs_platform_macos::permissions::{self, Permission, Status};
 
-use crate::fonts;
 use crate::i18n::t;
 use crate::theme::palette;
 
 pub(crate) fn section(ui: &mut egui::Ui) {
-    ui.label(RichText::new(t("permissions")).font(fonts::semibold(15.0)));
-    ui.add_space(4.0);
     // Outside a bundle (cargo run) macOS would attribute the request to the
     // terminal, or stop the process for lacking a usage description.
     let in_bundle = probs_updater::install::current_bundle().is_some();
@@ -59,9 +56,4 @@ pub(crate) fn section(ui: &mut egui::Ui) {
                 ui.end_row();
             }
         });
-    ui.label(
-        RichText::new(t("permissions-note"))
-            .small()
-            .color(palette::TEXT_DIM),
-    );
 }

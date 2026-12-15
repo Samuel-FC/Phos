@@ -83,8 +83,8 @@ h1 { margin: 0; font-size: 20px; font-weight: 700; }
 .column { display: contents; }
 .scenes-part { order: 1; }
 .transition { order: 2; }
-.lyrics { order: 3; }
-.bible { order: 4; }
+.texts { order: 3; }
+.themes { order: 4; }
 .timers { order: 5; }
 .messages { order: 6; }
 @media (min-width: 760px) {
@@ -147,6 +147,18 @@ h3 { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-weight: 600; }
 .stepper .next { flex: 1.4; border-color: #2c4a6e; background: #14243a; color: #fff; font-weight: 700; }
 .clear { border-color: #5a2326; background: #2a1416; color: var(--live-text); }
 
+/* Lyrics and Bible tabs: the remote stays where it is tapped. */
+.tabs { display: flex; gap: 6px; }
+.tabs button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); }
+.tabs button.active { border: 2px solid var(--accent); background: #14243a; color: #fff; }
+.tabs .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--live); }
+
+/* Playlists (FB-13): the selected entry is marked in the accent colour. */
+.playlist { list-style: none; margin: 0 0 4px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.playlist button { width: 100%; min-height: 40px; padding: 6px 12px; display: flex; justify-content: space-between; gap: 8px; align-items: center; text-align: left; font-weight: 500; }
+.playlist button.selected { border: 2px solid var(--accent); color: #fff; background: #14243a; }
+.playlist .abbrev { font-size: 11px; font-weight: 700; color: var(--muted); }
+
 .slides { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .slides button {
     width: 100%;
@@ -161,7 +173,13 @@ h3 { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-weight: 600; }
     background: var(--card);
     border-color: var(--line);
 }
+.slides .head { display: flex; justify-content: space-between; align-self: stretch; gap: 8px; }
 .slides .label { font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.04em; }
+.slides .number { font-size: 11px; font-weight: 700; color: var(--muted); }
+/* A song section's colour, as the band on the Mac's slide tiles. */
+.slides button.colored { padding-top: 0; overflow: hidden; }
+.slides button.colored .head { margin: 0 -12px 4px; padding: 3px 12px; background: var(--section); }
+.slides button.colored .head .label, .slides button.colored .head .number { color: #fff; }
 .slides .text { font-size: 14px; line-height: 1.35; white-space: pre-line; }
 .slides button.on-air { border: 2px solid var(--live); background: var(--live-bg); }
 .slides button.on-air .label { color: var(--live-text); }

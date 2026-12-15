@@ -25,11 +25,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use probs_core::clock;
-use probs_core::ids::{ItemId, SceneId, SourceId};
+use probs_core::ids::{ItemId, SceneId, SourceId, ThemeId};
 use probs_core::live::{LiveState, Panic, ScreenLive, slide_index};
-use probs_core::model::{BlendMode, Project, SceneItem, Screen, SourceKind, TransitionKind};
+use probs_core::model::{
+    BlendMode, Project, SceneItem, Screen, Source, SourceKind, TransitionKind, VideoEnd,
+};
 use probs_core::props::{PropValue, PropertyBag, keys};
-use probs_core::timers::{self, ClockFormat, TimerFormat};
+use probs_core::timers::{self, TimeFormat};
 
 pub use compositor::{Blend, CANVAS_FORMAT, Compositor, Content, Layer, TexId, linear};
 use text::{TextRenderer, TextStyle};
@@ -136,8 +138,17 @@ pub struct Renderer {
     /// Two scene buffers per canvas size, for transitions.
     scratch: HashMap<[u32; 2], [TexId; 2]>,
     frame: u64,
-    /// The current frame of each playing video source.
-    videos: HashMap<SourceId, TexId>,
+    /// The current frame of each playing video source, per theme file
+    /// (FB-20; [`ThemeId::DEFAULT`] for its own file and live inputs).
+    videos: HashMap<(SourceId, ThemeId), TexId>,
+    /// The length of each playing video file (FB-29).
+    video_lengths: HashMap<(SourceId, ThemeId), u64>,
+    /// While a screen's program is drawn: when the scene being drawn went
+    /// on air, and the time drawn for (FB-36: layers that hide after a
+    /// while). `None` for previews and the canvas editor.
+    on_air: Option<(u64, u64)>,
+    /// The theme of the scene being drawn (FB-20).
+    theme: ThemeId,
     /// The images of each slideshow folder, in show order.
     slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
     /// What is live (slideshows, timers, the stage message), and the time
@@ -177,6 +188,9 @@ impl Renderer {
             scratch: HashMap::new(),
             frame: 0,
             videos: HashMap::new(),
+            video_lengths: HashMap::new(),
+            on_air: None,
+            theme: ThemeId::DEFAULT,
             slide_folders: HashMap::new(),
             live: LiveState::default(),
             now_ms: 0,
@@ -186,18 +200,33 @@ impl Renderer {
         }
     }
 
-    /// Shows a new frame of a video source (sRGB BGRA rows).
-    pub fn set_video_frame(&mut self, source: SourceId, width: u32, height: u32, bgra: &[u8]) {
-        let id = match self.videos.get(&source) {
+    /// Shows a new frame of a video source's file for `theme` (sRGB BGRA
+    /// rows; [`ThemeId::DEFAULT`]: its own file, or a live input).
+    pub fn set_video_frame(
+        &mut self,
+        source: SourceId,
+        theme: ThemeId,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+    ) {
+        let key = (source, theme);
+        let id = match self.videos.get(&key) {
             Some(id) => self.compositor.update_video(*id, width, height, bgra),
             None => self.compositor.video_from_bgra(width, height, bgra),
         };
-        self.videos.insert(source, id);
+        self.videos.insert(key, id);
+    }
+
+    /// The length of a video source's file for `theme` (FB-29).
+    pub fn set_video_length(&mut self, source: SourceId, theme: ThemeId, duration_ms: u64) {
+        self.video_lengths.insert((source, theme), duration_ms);
     }
 
     /// The video is no longer played: its frame goes.
-    pub fn remove_video(&mut self, source: SourceId) {
-        if let Some(id) = self.videos.remove(&source) {
+    pub fn remove_video(&mut self, source: SourceId, theme: ThemeId) {
+        self.video_lengths.remove(&(source, theme));
+        if let Some(id) = self.videos.remove(&(source, theme)) {
             self.compositor.remove(id);
         }
     }
@@ -248,33 +277,37 @@ impl Renderer {
     ) -> BTreeSet<PathBuf> {
         let mut wanted: BTreeSet<PathBuf> = Self::image_paths(project).into_iter().collect();
         for source in project.sources.values() {
-            let SourceKind::Slideshow {
-                folder,
-                files,
-                interval_ms,
-                fade_ms,
-            } = &source.kind
-            else {
-                continue;
-            };
-            let files = slide_files(folder.as_deref(), files, folders);
-            let pos = live.slideshow(source.id).at(now_ms, *interval_ms, *fade_ms);
-            let around = (pos.current - 1..=pos.current + SLIDES_AHEAD).chain(pos.previous);
-            for n in around {
-                if let Some(i) = slide_index(n, files.len()) {
-                    wanted.insert(files[i].clone());
+            // Every theme's folder, so a theme change finds its slides.
+            for kind in source.all_kinds() {
+                let SourceKind::Slideshow {
+                    folder,
+                    files,
+                    interval_ms,
+                    fade_ms,
+                } = kind.as_ref()
+                else {
+                    continue;
+                };
+                let files = slide_files(folder.as_deref(), files, folders);
+                let pos = live.slideshow(source.id).at(now_ms, *interval_ms, *fade_ms);
+                let around = (pos.current - 1..=pos.current + SLIDES_AHEAD).chain(pos.previous);
+                for n in around {
+                    if let Some(i) = slide_index(n, files.len()) {
+                        wanted.insert(files[i].clone());
+                    }
                 }
             }
         }
         wanted
     }
 
-    /// The folders of the project's slideshows.
+    /// The folders of the project's slideshows, every theme's included.
     pub fn slide_folders(project: &Project) -> BTreeSet<PathBuf> {
         project
             .sources
             .values()
-            .filter_map(|s| match &s.kind {
+            .flat_map(Source::all_kinds)
+            .filter_map(|kind| match kind.as_ref() {
                 SourceKind::Slideshow {
                     folder: Some(folder),
                     ..
@@ -377,7 +410,24 @@ impl Renderer {
         screen: &Screen,
         scene: Option<SceneId>,
     ) {
+        let theme = self.live.theme;
+        self.render_scene_in(encoder, target, project, screen, scene, theme);
+    }
+
+    /// [`Renderer::render_scene`] in a given theme (FB-20): a cued scene in
+    /// the theme it puts on air, or a scene fading out in the old theme.
+    pub fn render_scene_in(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: TexId,
+        project: &Project,
+        screen: &Screen,
+        scene: Option<SceneId>,
+        theme: ThemeId,
+    ) {
+        self.theme = theme;
         let layers = self.scene_layers(project, screen, scene);
+        self.theme = self.live.theme;
         self.compositor.draw_into(encoder, target, BLACK, &layers);
     }
 
@@ -404,21 +454,29 @@ impl Renderer {
             .transition
             .filter(|t| t.progress(now_ms) < 1.0 && t.spec.kind != TransitionKind::Cut);
         let Some(transition) = transition else {
+            self.on_air = Some((live.since_ms, now_ms));
             self.render_scene(encoder, target, project, screen, live.program);
+            self.on_air = None;
             return;
         };
+        let (from_since, since) = (transition.from_since_ms, live.since_ms);
         let p = transition.progress(now_ms);
         let size = [screen.canvas.width, screen.canvas.height];
         let [a, b] = self.scratch(size);
         let canvas = [0.0, 0.0, size[0] as f32, size[1] as f32];
+        // The scene going out keeps the theme it showed (FB-20).
+        let theme = self.live.theme;
+        let old_theme = transition.from_theme.unwrap_or(theme);
         let layers = match transition.spec.kind {
             TransitionKind::Dip => {
-                let (scene, opacity) = if p < 0.5 {
-                    (transition.from, 1.0 - 2.0 * p)
+                let (scene, opacity, theme, on_air) = if p < 0.5 {
+                    (transition.from, 1.0 - 2.0 * p, old_theme, from_since)
                 } else {
-                    (live.program, 2.0 * p - 1.0)
+                    (live.program, 2.0 * p - 1.0, theme, since)
                 };
-                self.render_scene(encoder, a, project, screen, scene);
+                self.on_air = Some((on_air, now_ms));
+                self.render_scene_in(encoder, a, project, screen, scene, theme);
+                self.on_air = None;
                 let c = transition.spec.color;
                 vec![
                     Layer::solid(canvas, [c.r, c.g, c.b, 255]),
@@ -431,8 +489,11 @@ impl Renderer {
             // Fade (Cut was handled above): an exact crossfade by adding
             // both scenes, each opaque on black, weighted by progress.
             _ => {
-                self.render_scene(encoder, a, project, screen, transition.from);
+                self.on_air = Some((from_since, now_ms));
+                self.render_scene_in(encoder, a, project, screen, transition.from, old_theme);
+                self.on_air = Some((since, now_ms));
                 self.render_scene(encoder, b, project, screen, live.program);
+                self.on_air = None;
                 vec![
                     Layer {
                         opacity: 1.0 - p,
@@ -470,12 +531,14 @@ impl Renderer {
         self.last_text.retain(|_, key| texts.contains_key(key));
     }
 
-    /// The image files the given project shows, for the media loader.
+    /// The image files the given project shows, for the media loader: every
+    /// theme's (FB-20), so a theme change is instant.
     pub fn image_paths(project: &Project) -> Vec<PathBuf> {
         project
             .sources
             .values()
-            .filter_map(|s| match &s.kind {
+            .flat_map(Source::all_kinds)
+            .filter_map(|kind| match kind.as_ref() {
                 SourceKind::Image { path } => Some(path.clone()),
                 _ => None,
             })
@@ -495,14 +558,13 @@ impl Renderer {
     }
 
     fn logo_layers(&mut self, project: &Project, screen: &Screen) -> Vec<Layer> {
-        let Some(SourceKind::Image { path }) = screen
-            .logo
-            .and_then(|id| project.sources.get(&id))
-            .map(|s| &s.kind)
-        else {
+        let Some(logo) = screen.logo.and_then(|id| project.sources.get(&id)) else {
             return Vec::new();
         };
-        let Some(id) = self.images.get(path).copied() else {
+        let SourceKind::Image { path } = logo.kind_in(self.live.theme).into_owned() else {
+            return Vec::new();
+        };
+        let Some(id) = self.images.get(&path).copied() else {
             return Vec::new();
         };
         let Some([w, h]) = self.compositor.size(id) else {
@@ -529,11 +591,32 @@ impl Renderer {
             return Vec::new();
         };
         let mut layers = Vec::with_capacity(instance.items.len());
-        for item in instance
-            .items
-            .iter()
-            .filter(|i| i.visible && i.opacity > 0.0)
-        {
+        let theme = self.theme;
+        for item in instance.items.iter().filter(|i| {
+            i.visible
+                && i.opacity > 0.0
+                && project
+                    .sources
+                    .get(&i.source)
+                    .is_none_or(|s| s.shows_in(theme))
+        }) {
+            // FB-36: on air, it fades out a while after its scene went on.
+            let level = match (self.on_air, item.hide_after) {
+                (Some((since, now)), Some(hide)) => {
+                    let on_air = now.saturating_sub(since);
+                    if on_air < hide.after_ms {
+                        self.wake_at(since + hide.after_ms);
+                    } else if on_air < hide.gone_ms() {
+                        self.wake_at(now + 16);
+                    }
+                    hide.level(on_air)
+                }
+                _ => 1.0,
+            };
+            if level <= 0.0 {
+                continue;
+            }
+            let start = layers.len();
             match project.sources.get(&item.source).map(|s| &s.kind) {
                 Some(SourceKind::Slideshow { .. }) => self.slide_layers(project, item, &mut layers),
                 Some(SourceKind::StageMessage) => self.message_layers(project, item, &mut layers),
@@ -551,6 +634,11 @@ impl Renderer {
                 }
                 _ => layers.extend(self.item_layer(project, item)),
             }
+            if level < 1.0 {
+                for layer in &mut layers[start..] {
+                    layer.opacity *= level;
+                }
+            }
         }
         layers
     }
@@ -561,12 +649,13 @@ impl Renderer {
         let Some(source) = project.sources.get(&item.source) else {
             return;
         };
+        let kind = source.kind_in(self.theme);
         let SourceKind::Slideshow {
             folder,
             files,
             interval_ms,
             fade_ms,
-        } = &source.kind
+        } = kind.as_ref()
         else {
             return;
         };
@@ -603,6 +692,77 @@ impl Renderer {
         if let Some(current) = current {
             out.extend(self.fitted_image(&current, item, fade));
         }
+    }
+
+    /// A video's end (FB-29): fading to clear lowers its opacity, fading to
+    /// black darkens it, over the fade before its cut-off point.
+    fn video_end(&mut self, source: &Source, theme: ThemeId, layer: &mut Layer) {
+        let SourceKind::Video {
+            looping, playback, ..
+        } = &source.kind
+        else {
+            return;
+        };
+        let Some(duration) = self.video_lengths.get(&(source.id, theme)).copied() else {
+            return;
+        };
+        let state = self.live.media(source.id);
+        let media_ms = state.media_ms(self.now_ms);
+        let level = playback.end_level(duration, media_ms, *looping);
+        if level < 1.0 {
+            match playback.end {
+                VideoEnd::FadeBlack => {
+                    for c in &mut layer.tint[..3] {
+                        *c *= level;
+                    }
+                }
+                _ => layer.opacity *= level,
+            }
+        }
+        // Draw the fade smoothly: video frames stop at the cut-off point.
+        if state.playing && level > 0.0 && playback.end != VideoEnd::Hold && !*looping {
+            let left = playback.left(duration, media_ms, false);
+            if left <= playback.end_fade_ms {
+                self.wake_at(self.now_ms + 16);
+            } else {
+                self.wake_at(self.now_ms + (left - playback.end_fade_ms));
+            }
+        }
+    }
+
+    /// A video countdown's seconds left (FB-29), rounded up: None (blank)
+    /// while the video is not on air or its length is not known yet.
+    fn countdown_text(&mut self, project: &Project, video: Option<SourceId>) -> Option<i64> {
+        // On air on a screen: not merely played or scrubbed in the Inspector.
+        // For "any video", the one with the most time left.
+        let (left, playing) = probs_core::live::countdown_videos(project, &self.live, video)
+            .into_iter()
+            .filter_map(|video| self.time_left(project, video))
+            .max_by_key(|(left, _)| *left)?;
+        if playing {
+            let next = match left % 1000 {
+                0 => 1000,
+                n => n,
+            };
+            self.wake_at(self.now_ms + next);
+        }
+        i64::try_from(left.div_ceil(1000)).ok()
+    }
+
+    /// A video's time left to its cut-off point, and whether it plays.
+    fn time_left(&self, project: &Project, video: SourceId) -> Option<(u64, bool)> {
+        let source = project.sources.get(&video)?;
+        let SourceKind::Video {
+            looping, playback, ..
+        } = &source.kind
+        else {
+            return None;
+        };
+        let state = self.live.media(video);
+        let theme = source.theme_key(self.live.theme);
+        let duration = *self.video_lengths.get(&(video, theme))?;
+        let left = playback.left(duration, state.media_ms(self.now_ms), *looping);
+        Some((left, state.playing))
     }
 
     /// An image fitted inside an item's rectangle, centred.
@@ -651,10 +811,22 @@ impl Renderer {
                     ..base(Content::Solid)
                 })
             }
-            SourceKind::Image { .. } | SourceKind::Video { .. } => {
-                let id = match &source.kind {
+            // Live video without its input yet (FB-21): black.
+            SourceKind::NoInput { .. } => Some(Layer {
+                tint: linear([0, 0, 0, 255]),
+                ..base(Content::Solid)
+            }),
+            // Live inputs (M7) arrive like video frames, per element.
+            SourceKind::Image { .. }
+            | SourceKind::Video { .. }
+            | SourceKind::Camera { .. }
+            | SourceKind::ScreenCapture { .. }
+            | SourceKind::NdiIn { .. }
+            | SourceKind::DeckLinkIn { .. } => {
+                let theme = source.theme_key(self.theme);
+                let id = match source.kind_in(theme).as_ref() {
                     SourceKind::Image { path } => *self.images.get(path)?,
-                    _ => *self.videos.get(&item.source)?,
+                    _ => *self.videos.get(&(item.source, theme))?,
                 };
                 let [w, h] = self.compositor.size(id)?;
                 let (w, h) = (w as f32, h as f32);
@@ -665,10 +837,24 @@ impl Renderer {
                     (1.0 - crop.right / w).clamp(0.0, 1.0),
                     (1.0 - crop.bottom / h).clamp(0.0, 1.0),
                 ];
-                Some(Layer {
+                let mut layer = Layer {
                     uv,
                     ..base(Content::Texture(id))
-                })
+                };
+                self.video_end(source, theme, &mut layer);
+                Some(layer)
+            }
+            SourceKind::VideoCountdown { video } => {
+                let text = self.countdown_text(project, *video)?;
+                let format = TimeFormat::parse(text_prop(&props, keys::FORMAT));
+                let id = self.text_texture(
+                    (item.id, 0),
+                    format.duration(text),
+                    TextStyle::from_props(&props),
+                    t.width,
+                    t.height,
+                )?;
+                Some(base(Content::Texture(id)))
             }
             SourceKind::Text => {
                 let text = match props.get(keys::TEXT) {
@@ -691,21 +877,21 @@ impl Renderer {
                 if let Some(wait) = reading.next_change_in_ms() {
                     self.wake_at(self.now_ms + wait);
                 }
-                let format = TimerFormat::parse(text_prop(&props, keys::FORMAT));
+                let format = TimeFormat::parse(text_prop(&props, keys::FORMAT));
                 let mut style = TextStyle::from_props(&props);
                 if reading.ended
                     && let Some(PropValue::Color(c)) = props.get(keys::OVERRUN_COLOR)
                 {
                     style.color = [c.r, c.g, c.b, c.a];
                 }
-                let text = format.write(reading.seconds());
+                let text = format.duration(reading.seconds());
                 let id = self.text_texture((item.id, 0), text, style, t.width, t.height)?;
                 Some(base(Content::Texture(id)))
             }
             SourceKind::Clock => {
-                let format = ClockFormat::parse(text_prop(&props, keys::FORMAT));
-                self.wake_at(self.now_ms + format.next_change_in_ms(self.wall_ms));
-                let text = format.write(self.wall_ms);
+                let format = TimeFormat::parse(text_prop(&props, keys::FORMAT));
+                self.wake_at(self.now_ms + format.clock_change_in_ms(self.wall_ms));
+                let text = format.clock(self.wall_ms);
                 let id = self.text_texture(
                     (item.id, 0),
                     text,

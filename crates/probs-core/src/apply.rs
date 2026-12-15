@@ -2,16 +2,17 @@
 //! synchronous, so every rule is unit-tested without the engine thread.
 //! Undo and redo are the engine's job ([`crate::engine`]).
 
+use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::clock;
 use crate::command::{Command, Ref};
-use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SectionId, SourceId, TimerId};
-use crate::live::LiveState;
+use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SectionId, SourceId, ThemeId, TimerId};
+use crate::live::{LiveState, Transition};
 use crate::model::{
-    Mode, Project, SceneDef, SceneInstance, SceneItem, SceneSection, Screen, Size, Source,
-    SourceKind, StageMessage, TimerDef, TimerKind, Transform,
+    Mode, Project, SceneAction, SceneDef, SceneInstance, SceneItem, SceneSection, Screen, Size,
+    Source, SourceKind, StageMessage, Theme, TimerDef, TimerKind, TimerOp, Transform,
 };
 use crate::timers::{self, MessageContent, TimerAction};
 
@@ -27,7 +28,7 @@ pub enum CommandError {
 }
 
 impl CommandError {
-    fn invalid(message: impl Into<String>) -> Self {
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid {
             message: message.into(),
         }
@@ -47,12 +48,16 @@ pub struct Reply {
     /// The id of what a `*.create` or `item.add` command made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    /// A `batch`'s replies, one per command (FB-18).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<Reply>,
 }
 
 impl Reply {
-    fn created(id: impl ToString) -> Self {
+    pub(crate) fn created(id: impl ToString) -> Self {
         Self {
             created: Some(id.to_string()),
+            replies: Vec::new(),
         }
     }
 }
@@ -202,8 +207,52 @@ pub fn apply(
             }
             Reply::default()
         }
-        Command::SceneDuplicate { scene, name } => {
+        Command::SceneDuplicate {
+            scene,
+            name,
+            copies,
+        } => {
             let id = resolve_scene(project, scene)?;
+            // The elements to copy, and their copies (FB-14).
+            let mut copied: IndexMap<SourceId, Source> = IndexMap::new();
+            for r in copies {
+                let source = resolve_source(project, r)?;
+                let used = project.screens.iter().any(|screen| {
+                    screen
+                        .instances
+                        .get(&id)
+                        .is_some_and(|i| i.items.iter().any(|item| item.source == source))
+                });
+                let element = &project.sources[&source];
+                if !used {
+                    return Err(CommandError::invalid(format!(
+                        "{:?} is not in the scene",
+                        element.name
+                    )));
+                }
+                if element.kind.is_builtin() {
+                    return Err(CommandError::invalid(format!(
+                        "{:?} is built in and can only be shared",
+                        element.name
+                    )));
+                }
+                if copied.contains_key(&source) {
+                    continue;
+                }
+                let name = copy_name(&element.name, |n| {
+                    project
+                        .sources
+                        .values()
+                        .chain(copied.values())
+                        .any(|s: &Source| s.name.eq_ignore_ascii_case(n))
+                });
+                let copy = Source {
+                    id: SourceId::new(),
+                    name,
+                    ..element.clone()
+                };
+                copied.insert(source, copy);
+            }
             let index = project
                 .scenes
                 .iter()
@@ -234,6 +283,7 @@ pub fn apply(
                             .iter()
                             .map(|item| SceneItem {
                                 id: ItemId::new(),
+                                source: copied.get(&item.source).map_or(item.source, |c| c.id),
                                 ..item.clone()
                             })
                             .collect(),
@@ -242,6 +292,9 @@ pub fn apply(
                 screen.instances.insert(new_id, instance);
             }
             project.scenes.insert(index + 1, copy);
+            for element in copied.into_values() {
+                project.sources.insert(element.id, element);
+            }
             Reply::created(new_id)
         }
         Command::SceneDelete { scene } => {
@@ -338,9 +391,49 @@ pub fn apply(
             }
             Reply::default()
         }
-        Command::SectionMove { section, index } => {
+        Command::SectionMove {
+            section,
+            index,
+            scene: None,
+        } => {
             let id = resolve_section(project, section)?;
             move_to(&mut project.sections, |s| s.id == id, *index);
+            Reply::default()
+        }
+        Command::SectionMove {
+            section,
+            scene: Some(scene),
+            ..
+        } => {
+            let id = resolve_section(project, section)?;
+            let scene = resolve_scene(project, scene)?;
+            let old = project.scenes[scene_index(project, scene)?].section;
+            if old == Some(id) {
+                return Err(CommandError::invalid(
+                    "a section cannot go above one of its own scenes",
+                ));
+            }
+            // The header goes right after the section the scene is in...
+            let header = project.sections.remove(section_index(project, id)?);
+            let at = match old {
+                Some(old) => section_index(project, old)? + 1,
+                None => 0,
+            };
+            project.sections.insert(at, header);
+            // ...its own scenes right above that scene...
+            let (own, rest): (Vec<SceneDef>, Vec<SceneDef>) = std::mem::take(&mut project.scenes)
+                .into_iter()
+                .partition(|s| s.section == Some(id));
+            project.scenes = rest;
+            let start = scene_index(project, scene)?;
+            // ...and that scene and the ones below it in its section join it.
+            for s in project.scenes[start..]
+                .iter_mut()
+                .take_while(|s| s.section == old)
+            {
+                s.section = Some(id);
+            }
+            project.scenes.splice(start..start, own);
             Reply::default()
         }
         Command::SectionSetCollapsed { section, collapsed } => {
@@ -366,6 +459,7 @@ pub fn apply(
 
         Command::SceneCue { scene, screen } => {
             let scene = resolve_scene(project, scene)?;
+            let mut went = Vec::new();
             for id in targets(project, screen.as_ref())? {
                 let Some(s) = project.screen(id) else {
                     continue;
@@ -376,9 +470,14 @@ pub fn apply(
                 let slot = live.screens.entry(id).or_default();
                 match project.mode_of(s) {
                     Mode::Studio => slot.preview = Some(scene),
-                    Mode::Direct => slot.go_live(Some(scene), project.transition_of(s)),
+                    Mode::Direct => {
+                        if slot.go_live(Some(scene), project.transition_of(s)) {
+                            went.push((id, scene));
+                        }
+                    }
                 }
             }
+            on_air(project, live, &went);
             Reply::default()
         }
         Command::SceneTake { scene, screen } => {
@@ -386,27 +485,161 @@ pub fn apply(
                 .as_ref()
                 .map(|r| resolve_scene(project, r))
                 .transpose()?;
+            let mut went = Vec::new();
             for id in targets(project, screen.as_ref())? {
                 let Some(s) = project.screen(id) else {
                     continue;
                 };
                 let slot = live.screens.entry(id).or_default();
-                let next = scene.or(slot.preview);
-                if let Some(next) = next.filter(|n| !s.excludes(*n)) {
-                    slot.go_live(Some(next), project.transition_of(s));
+                let changed = match scene {
+                    Some(next) if !s.excludes(next) => {
+                        slot.go_live(Some(next), project.transition_of(s))
+                    }
+                    Some(_) => false,
+                    None if slot.preview.is_some_and(|p| !s.excludes(p)) => {
+                        slot.take_preview(project.transition_of(s))
+                    }
+                    None => false,
+                };
+                if let (true, Some(program)) = (changed, slot.program) {
+                    went.push((id, program));
                 }
             }
+            on_air(project, live, &went);
             Reply::default()
         }
         Command::TransitionAll => {
+            let mut went = Vec::new();
             for (id, slot) in &mut live.screens {
                 let Some(screen) = project.screen(*id) else {
                     continue;
                 };
-                if slot.preview.is_some() {
-                    slot.go_live(slot.preview, project.transition_of(screen));
+                if slot.take_preview(project.transition_of(screen))
+                    && let Some(program) = slot.program
+                {
+                    went.push((*id, program));
                 }
             }
+            on_air(project, live, &went);
+            Reply::default()
+        }
+
+        Command::ThemeCreate { name } => {
+            let name = theme_name(project, name, None)?;
+            let theme = Theme {
+                id: ThemeId::new(),
+                name,
+            };
+            let id = theme.id;
+            project.themes.push(theme);
+            Reply::created(id)
+        }
+        Command::ThemeRename { theme, name } => {
+            let id = own_theme(project, theme)?;
+            let name = theme_name(project, name, Some(id))?;
+            if let Some(theme) = project.themes.iter_mut().find(|t| t.id == id) {
+                theme.name = name;
+            }
+            Reply::default()
+        }
+        Command::ThemeDelete { theme } => {
+            let id = own_theme(project, theme)?;
+            project.themes.retain(|t| t.id != id);
+            for source in project.sources.values_mut() {
+                source.theme_files.remove(&id);
+                if let Some(themes) = &mut source.themes {
+                    themes.remove(&id);
+                }
+            }
+            for scene in &mut project.scenes {
+                scene
+                    .actions
+                    .retain(|a| *a != SceneAction::SetTheme { theme: id });
+            }
+            if live.theme == id {
+                set_theme(project, live, ThemeId::DEFAULT, &[]);
+            }
+            Reply::default()
+        }
+        Command::ThemeMove { theme, index } => {
+            let id = own_theme(project, theme)?;
+            move_to(&mut project.themes, |t| t.id == id, *index);
+            Reply::default()
+        }
+        Command::ThemeSet { theme } => {
+            let id = resolve_theme(project, theme)?;
+            set_theme(project, live, id, &[]);
+            Reply::default()
+        }
+        Command::SourceSetThemeFile {
+            source,
+            theme,
+            path,
+        } => {
+            let id = resolve_source(project, source)?;
+            let theme = own_theme(project, theme)?;
+            let source = project
+                .sources
+                .get_mut(&id)
+                .ok_or_else(|| CommandError::not_found("source", id))?;
+            if !source.kind.themeable() {
+                return Err(CommandError::invalid(format!(
+                    "{} has no file to vary per theme: only image, video and slideshow elements do",
+                    source.name
+                )));
+            }
+            match path {
+                Some(path) => source.theme_files.insert(theme, path.clone()),
+                None => source.theme_files.remove(&theme),
+            };
+            Reply::default()
+        }
+        Command::SourceSetThemes { source, themes } => {
+            let id = resolve_source(project, source)?;
+            let themes = themes
+                .as_ref()
+                .map(|refs| {
+                    refs.iter()
+                        .map(|r| resolve_theme(project, r))
+                        .collect::<Result<std::collections::BTreeSet<_>, _>>()
+                })
+                .transpose()?;
+            source_mut(project, id)?.themes = themes;
+            Reply::default()
+        }
+        Command::SceneAddAction {
+            scene,
+            action,
+            index,
+        } => {
+            let id = resolve_scene(project, scene)?;
+            check_action(project, action)?;
+            let actions = &mut scene_mut(project, id)?.actions;
+            let at = index.unwrap_or(actions.len()).min(actions.len());
+            actions.insert(at, *action);
+            Reply::default()
+        }
+        Command::SceneUpdateAction {
+            scene,
+            index,
+            action,
+        } => {
+            let id = resolve_scene(project, scene)?;
+            check_action(project, action)?;
+            let slot = scene_mut(project, id)?
+                .actions
+                .get_mut(*index)
+                .ok_or_else(|| CommandError::not_found("action", index))?;
+            *slot = *action;
+            Reply::default()
+        }
+        Command::SceneRemoveAction { scene, index } => {
+            let id = resolve_scene(project, scene)?;
+            let actions = &mut scene_mut(project, id)?.actions;
+            if *index >= actions.len() {
+                return Err(CommandError::not_found("action", index));
+            }
+            actions.remove(*index);
             Reply::default()
         }
         Command::ScreenPanic { screen, to } => {
@@ -471,7 +704,8 @@ pub fn apply(
         }
         Command::MediaPlay { source }
         | Command::MediaPause { source }
-        | Command::MediaRestart { source } => {
+        | Command::MediaRestart { source }
+        | Command::MediaSeek { source, .. } => {
             let id = resolve_source(project, source)?;
             if !matches!(
                 project.sources.get(&id).map(|s| &s.kind),
@@ -487,6 +721,11 @@ pub fn apply(
             let next = match command {
                 Command::MediaPlay { .. } => state.set_playing(true, now),
                 Command::MediaPause { .. } => state.set_playing(false, now),
+                Command::MediaSeek { position_ms, .. } => crate::live::MediaLive {
+                    position_ms: *position_ms,
+                    since_ms: now,
+                    playing: state.playing,
+                },
                 _ => crate::live::MediaLive::started(now),
             };
             live.media.insert(id, next);
@@ -550,16 +789,6 @@ pub fn apply(
         | Command::TimerSet { timer, .. }
         | Command::TimerAdjust { timer, .. } => {
             let id = resolve_timer(project, timer)?;
-            let def = project
-                .timers
-                .get(&id)
-                .ok_or_else(|| CommandError::not_found("timer", id))?;
-            if matches!(def.kind, TimerKind::CountdownTo { .. }) {
-                return Err(CommandError::invalid(format!(
-                    "{} counts down to a time of day: change its time instead",
-                    def.name
-                )));
-            }
             let action = match command {
                 Command::TimerStart { .. } => TimerAction::Start,
                 Command::TimerStop { .. } => TimerAction::Stop,
@@ -568,8 +797,7 @@ pub fn apply(
                 Command::TimerAdjust { seconds, .. } => TimerAction::Adjust(*seconds),
                 _ => return Err(CommandError::invalid("not a timer action")),
             };
-            let next = timers::act(def, &live.timer(id), action, clock::now_ms());
-            live.timers.insert(id, next);
+            act_on_timer(project, live, id, action)?;
             Reply::default()
         }
         Command::MessageCreate { name, text } => {
@@ -668,10 +896,19 @@ pub fn apply(
         // A built-in element exists once: "creating" one gives the one there
         // is (made now if needed), so older scripts keep working.
         Command::SourceCreate { name, kind, props } if kind.is_builtin() => {
-            let id = builtin(project, kind, Some(&non_empty(name)?));
+            let name = non_empty(name)?;
+            let id = builtin(project, kind, Some(&name));
+            // Every project has it from the start (FB-35): one never renamed
+            // takes the name, as it would have when made here.
+            if let Some(source) = project.sources.get_mut(&id)
+                && source.name == kind.label()
+            {
+                source.name = name;
+            }
             Reply::created(id)
         }
         Command::SourceCreate { name, kind, props } => {
+            check_kind(project, kind)?;
             let mut source = Source::new(non_empty(name)?, kind.clone());
             if let Some(props) = props {
                 source.props = source.props.merged(props);
@@ -683,6 +920,9 @@ pub fn apply(
         Command::SourceUpdate { source, name, kind } => {
             let id = resolve_source(project, source)?;
             let name = name.as_deref().map(non_empty).transpose()?;
+            if let Some(kind) = kind {
+                check_kind(project, kind)?;
+            }
             if let Some(kind) = kind
                 && kind.is_builtin()
                 && project.builtin(kind).is_some_and(|other| other != id)
@@ -732,6 +972,37 @@ pub fn apply(
             }
             Reply::default()
         }
+        Command::SourceDuplicate { source, name } => {
+            let id = resolve_source(project, source)?;
+            let element = project
+                .sources
+                .get(&id)
+                .ok_or_else(|| CommandError::not_found("element", id))?;
+            if element.kind.is_builtin() {
+                return Err(CommandError::invalid(
+                    "a built-in element exists once and cannot be copied",
+                ));
+            }
+            let name = match name {
+                Some(name) => non_empty(name)?,
+                None => copy_name(&element.name, |n| {
+                    project
+                        .sources
+                        .values()
+                        .any(|s| s.name.eq_ignore_ascii_case(n))
+                }),
+            };
+            let copy = Source {
+                id: SourceId::new(),
+                name,
+                ..element.clone()
+            };
+            let new_id = copy.id;
+            // Right after the original in the Elements library.
+            let at = project.sources.get_index_of(&id).map_or(0, |i| i + 1);
+            project.sources.shift_insert(at, new_id, copy);
+            Reply::created(new_id)
+        }
 
         Command::ItemAdd {
             screen,
@@ -759,6 +1030,7 @@ pub fn apply(
             let screen = resolve_screen(project, screen)?;
             let scene = resolve_scene(project, scene)?;
             let name = name.as_deref().map(non_empty).transpose()?;
+            check_kind(project, kind)?;
             let source = if kind.is_builtin() {
                 builtin(project, kind, None)
             } else {
@@ -885,6 +1157,10 @@ pub fn apply(
             item_mut(project, *item)?.overrides.remove(key);
             Reply::default()
         }
+        Command::ItemSetHideAfter { item, hide_after } => {
+            item_mut(project, *item)?.hide_after = *hide_after;
+            Reply::default()
+        }
         Command::ItemsCopyToScreen { scene, from, to } => {
             let scene = resolve_scene(project, scene)?;
             let from = resolve_screen(project, from)?;
@@ -915,6 +1191,7 @@ pub fn apply(
         }
 
         Command::OutputAdd { .. }
+        | Command::OutputUpdate { .. }
         | Command::OutputRemove { .. }
         | Command::OutputEngage { .. }
         | Command::OutputDisengage { .. } => {
@@ -922,9 +1199,9 @@ pub fn apply(
                 "output commands are applied by the engine",
             ));
         }
-        Command::Undo | Command::Redo => {
+        Command::Undo | Command::Redo | Command::Batch { .. } => {
             return Err(CommandError::invalid(
-                "undo and redo are handled by the engine",
+                "undo, redo and batches are handled by the engine",
             ));
         }
         Command::SongCreate { .. }
@@ -946,9 +1223,18 @@ pub fn apply(
         | Command::BiblePrevious
         | Command::BibleClear
         | Command::BibleAddTranslation { .. }
-        | Command::BibleDeleteTranslation { .. } => {
+        | Command::BibleDeleteTranslation { .. }
+        | Command::PlaylistAddSong { .. }
+        | Command::PlaylistAddPassage { .. }
+        | Command::PlaylistRemove { .. }
+        | Command::PlaylistMove { .. }
+        | Command::PlaylistSetArrangement { .. }
+        | Command::PlaylistSetTranslation { .. }
+        | Command::PlaylistSelect { .. }
+        | Command::PlaylistNext { .. }
+        | Command::PlaylistPrevious { .. } => {
             return Err(CommandError::invalid(
-                "song, lyrics and Bible commands are applied by the engine",
+                "song, lyrics, Bible and playlist commands are applied by the engine",
             ));
         }
     };
@@ -1108,6 +1394,184 @@ fn item_mut(project: &mut Project, id: ItemId) -> Result<&mut SceneItem, Command
     project
         .item_mut(id)
         .ok_or_else(|| CommandError::not_found("item", id))
+}
+
+fn scene_mut(project: &mut Project, id: SceneId) -> Result<&mut SceneDef, CommandError> {
+    project
+        .scenes
+        .iter_mut()
+        .find(|s| s.id == id)
+        .ok_or_else(|| CommandError::not_found("scene", id))
+}
+
+fn act_on_timer(
+    project: &Project,
+    live: &mut LiveState,
+    id: TimerId,
+    action: TimerAction,
+) -> Result<(), CommandError> {
+    let def = project
+        .timers
+        .get(&id)
+        .ok_or_else(|| CommandError::not_found("timer", id))?;
+    if matches!(def.kind, TimerKind::CountdownTo { .. }) {
+        return Err(CommandError::invalid(format!(
+            "{} counts down to a time of day: change its time instead",
+            def.name
+        )));
+    }
+    let next = timers::act(def, &live.timer(id), action, clock::now_ms());
+    live.timers.insert(id, next);
+    Ok(())
+}
+
+/// Runs the actions of the scenes that just went on air (`went`: the
+/// screens and their new programs), once per scene, in scene-list order
+/// (FB-20). An action that cannot run (a timer counting down to a time of
+/// day) is skipped: the take itself stands.
+fn on_air(project: &Project, live: &mut LiveState, went: &[(ScreenId, SceneId)]) {
+    for scene in project
+        .scenes
+        .iter()
+        .filter(|s| went.iter().any(|(_, w)| *w == s.id))
+    {
+        for action in &scene.actions {
+            match *action {
+                SceneAction::SetTheme { theme } => {
+                    if theme.is_default() || project.theme(theme).is_some() {
+                        set_theme(project, live, theme, went);
+                    }
+                }
+                SceneAction::Timer { timer, op, seconds } => {
+                    let action = match op {
+                        TimerOp::Start => TimerAction::Start,
+                        TimerOp::Stop => TimerAction::Stop,
+                        TimerOp::Reset => TimerAction::Reset,
+                        TimerOp::Set => TimerAction::Set(seconds),
+                    };
+                    let _ = act_on_timer(project, live, timer, action);
+                }
+            }
+        }
+    }
+}
+
+/// Puts `theme` on air. The screens in `went` just started a transition to
+/// a new scene: the scene going out keeps the old theme. Every other screen
+/// whose program shows an element with another file in the new theme fades
+/// to it with its transition.
+fn set_theme(
+    project: &Project,
+    live: &mut LiveState,
+    theme: ThemeId,
+    went: &[(ScreenId, SceneId)],
+) {
+    let old = live.theme;
+    if old == theme {
+        return;
+    }
+    live.theme = theme;
+    let now = clock::now_ms();
+    for screen in &project.screens {
+        let Some(slot) = live.screens.get_mut(&screen.id) else {
+            continue;
+        };
+        if went.iter().any(|(s, _)| *s == screen.id) {
+            if let Some(transition) = &mut slot.transition {
+                transition.from_theme = Some(old);
+            }
+            continue;
+        }
+        let Some(program) = slot.program.filter(|_| slot.panic.is_none()) else {
+            continue;
+        };
+        let changes = screen.instances.get(&program).is_some_and(|instance| {
+            instance.items.iter().filter(|i| i.visible).any(|item| {
+                project.sources.get(&item.source).is_some_and(|s| {
+                    s.theme_key(old) != s.theme_key(theme) || s.shows_in(old) != s.shows_in(theme)
+                })
+            })
+        });
+        if changes {
+            slot.transition = Some(Transition {
+                from: Some(program),
+                spec: project.transition_of(screen),
+                started_ms: now,
+                from_theme: Some(old),
+                from_since_ms: slot.since_ms,
+            });
+        }
+    }
+}
+
+/// Refuses an element that points at the wrong thing: a video countdown
+/// needs a video element (FB-29).
+fn check_kind(project: &Project, kind: &SourceKind) -> Result<(), CommandError> {
+    if let SourceKind::VideoCountdown { video: Some(video) } = kind
+        && !matches!(
+            project.sources.get(video).map(|s| &s.kind),
+            Some(SourceKind::Video { .. })
+        )
+    {
+        return Err(CommandError::invalid(
+            "a video countdown counts down a video element: choose one",
+        ));
+    }
+    Ok(())
+}
+
+/// A theme by "Default", name or id.
+pub fn resolve_theme(project: &Project, r: &Ref) -> Result<ThemeId, CommandError> {
+    let wanted = r.0.trim();
+    if wanted.eq_ignore_ascii_case("default") || wanted == ThemeId::DEFAULT.to_string() {
+        return Ok(ThemeId::DEFAULT);
+    }
+    resolve(
+        "theme",
+        r,
+        project.themes.iter().map(|t| (t.id, t.name.clone())),
+    )
+}
+
+/// A theme other than the default one.
+fn own_theme(project: &Project, r: &Ref) -> Result<ThemeId, CommandError> {
+    let id = resolve_theme(project, r)?;
+    if id.is_default() {
+        return Err(CommandError::invalid(
+            "the default theme is the elements' own files: change those instead",
+        ));
+    }
+    Ok(id)
+}
+
+/// A free theme name ("Default" is taken by the default theme).
+fn theme_name(project: &Project, name: &str, own: Option<ThemeId>) -> Result<String, CommandError> {
+    let name = non_empty(name)?;
+    let taken = name.eq_ignore_ascii_case("default")
+        || project
+            .themes
+            .iter()
+            .any(|t| Some(t.id) != own && t.name.eq_ignore_ascii_case(&name));
+    if taken {
+        return Err(CommandError::invalid(format!(
+            "there is already a theme called {name}"
+        )));
+    }
+    Ok(name)
+}
+
+fn check_action(project: &Project, action: &SceneAction) -> Result<(), CommandError> {
+    match action {
+        SceneAction::SetTheme { theme }
+            if !theme.is_default() && project.theme(*theme).is_none() =>
+        {
+            Err(CommandError::not_found("theme", theme))
+        }
+        SceneAction::Timer { timer, .. } if !project.timers.contains_key(timer) => {
+            Err(CommandError::not_found("timer", timer))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn non_empty(text: &str) -> Result<String, CommandError> {
@@ -1420,8 +1884,183 @@ mod tests {
         assert_eq!(f.project.scenes[1].name, "Intro copy 2");
     }
 
+    /// Samuel's case (FB-14): Image2 is Image1 with its own image, on
+    /// every screen, and the same background.
+    #[test]
+    fn an_element_can_be_duplicated_but_not_a_builtin() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"source.create","name":"Logo","kind":{"type":"image","path":"/media/logo.png"}}"#);
+        f.ok(r#"{"type":"source.create","name":"Other","kind":{"type":"color"}}"#);
+        f.ok(
+            r#"{"type":"source.set_prop","source":"Logo","key":"opacity","value":{"number":0.5}}"#,
+        );
+        let copy: SourceId = f
+            .ok(r#"{"type":"source.duplicate","source":"Logo"}"#)
+            .and_then(|id| id.parse().ok())
+            .expect("created");
+        let names: Vec<&str> = f
+            .project
+            .sources
+            .values()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["Logo", "Logo copy", "Other"],
+            "right after the original"
+        );
+        let (logo, new) = (&f.project.sources[0], &f.project.sources[&copy]);
+        assert_ne!(logo.id, new.id);
+        assert_eq!((&new.kind, &new.props), (&logo.kind, &logo.props));
+        f.ok(r#"{"type":"source.duplicate","source":"Logo","name":"Logo 2"}"#);
+        assert!(f.project.sources.values().any(|s| s.name == "Logo 2"));
+        f.ok(r#"{"type":"source.create","name":"Clock","kind":{"type":"clock"}}"#);
+        assert!(
+            f.run(serde_json::from_str(r#"{"type":"source.duplicate","source":"Clock"}"#).unwrap())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_duplicate_can_copy_chosen_elements() {
+        let mut f = Fixture::new();
+        for screen in ["LED", "Side", "Stage"] {
+            f.ok(&format!(r#"{{"type":"screen.create","name":"{screen}"}}"#));
+        }
+        f.ok(r#"{"type":"scene.create","name":"Image1"}"#);
+        f.ok(r#"{"type":"source.create","name":"Background","kind":{"type":"color"}}"#);
+        f.ok(r#"{"type":"source.create","name":"image1","kind":{"type":"image","path":"/media/1.png"}}"#);
+        f.ok(r#"{"type":"source.create","name":"Clock","kind":{"type":"clock"}}"#);
+        f.ok(r#"{"type":"item.add","screen":"LED","scene":"Image1","source":"Background"}"#);
+        for screen in ["LED", "Side", "Stage"] {
+            f.ok(&format!(
+                r#"{{"type":"item.add","screen":"{screen}","scene":"Image1","source":"image1"}}"#
+            ));
+        }
+        f.ok(r#"{"type":"item.add","screen":"Stage","scene":"Image1","source":"Clock"}"#);
+        let image1 = f
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "image1")
+            .unwrap()
+            .id;
+        let background = f
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Background")
+            .unwrap()
+            .id;
+
+        let copy: SceneId = f
+            .ok(r#"{"type":"scene.duplicate","scene":"Image1","name":"Image2","copies":["image1"]}"#)
+            .and_then(|id| id.parse().ok())
+            .expect("created");
+        let added: Vec<&Source> = f
+            .project
+            .sources
+            .values()
+            .filter(|s| s.name == "image1 copy")
+            .collect();
+        assert_eq!(added.len(), 1, "one new element for all screens");
+        let new_image = added[0].id;
+        assert_eq!(
+            added[0].kind, f.project.sources[&image1].kind,
+            "same file to start with"
+        );
+        let sources = |screen: usize| -> Vec<SourceId> {
+            f.project.screens[screen].instances[&copy]
+                .items
+                .iter()
+                .map(|i| i.source)
+                .collect()
+        };
+        assert_eq!(
+            sources(0),
+            [background, new_image],
+            "LED: shared background, new image"
+        );
+        assert_eq!(sources(1), [new_image]);
+        assert_eq!(sources(2)[0], new_image);
+        let original = |screen: usize| -> Vec<SourceId> {
+            let image1_scene = f.project.scenes[0].id;
+            f.project.screens[screen].instances[&image1_scene]
+                .items
+                .iter()
+                .map(|i| i.source)
+                .collect()
+        };
+        assert_eq!(original(1), [image1], "Image1 keeps its image");
+
+        for (copies, why) in [(r#"["Clock"]"#, "built in"), (r#"["Nope"]"#, "unknown")] {
+            let json =
+                format!(r#"{{"type":"scene.duplicate","scene":"Image1","copies":{copies}}}"#);
+            let command: Command = serde_json::from_str(&json).unwrap();
+            assert!(f.run(command).is_err(), "{why}");
+        }
+        f.ok(r#"{"type":"source.create","name":"Elsewhere","kind":{"type":"color"}}"#);
+        let command: Command = serde_json::from_str(
+            r#"{"type":"scene.duplicate","scene":"Image1","copies":["Elsewhere"]}"#,
+        )
+        .unwrap();
+        assert!(f.run(command).is_err(), "not in the scene");
+    }
+
     /// The scene names, with "# <section>" for each header, as the scene
     /// list shows them.
+    #[test]
+    fn a_header_dropped_between_scenes_takes_the_scenes_below_it() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        for name in ["Walk-in", "Welcome", "Song 1", "Song 2", "Sermon", "Prayer"] {
+            f.run(Command::SceneCreate {
+                name: name.into(),
+                color: None,
+                after: None,
+                section: None,
+            })
+            .unwrap();
+        }
+        f.ok(r#"{"type":"section.create","name":"Worship","scene":"Song 1"}"#);
+        f.ok(r#"{"type":"section.create","name":"Word","scene":"Sermon"}"#);
+        // Above a scene without a section: it joins; the ones above stay.
+        f.ok(r#"{"type":"section.move","section":"Word","scene":"Welcome"}"#);
+        assert_eq!(
+            scene_rows(&f.project),
+            [
+                "Walk-in",
+                "# Word",
+                "Sermon",
+                "Prayer",
+                "Welcome",
+                "# Worship",
+                "Song 1",
+                "Song 2"
+            ]
+        );
+        // Inside another section: the scenes below the drop point join it.
+        f.ok(r#"{"type":"section.move","section":"Word","scene":"Song 2"}"#);
+        assert_eq!(
+            scene_rows(&f.project),
+            [
+                "Walk-in",
+                "# Worship",
+                "Song 1",
+                "# Word",
+                "Sermon",
+                "Prayer",
+                "Welcome",
+                "Song 2"
+            ]
+        );
+        // Not above one of its own scenes.
+        let own =
+            serde_json::from_str(r#"{"type":"section.move","section":"Word","scene":"Prayer"}"#)
+                .unwrap();
+        assert!(f.run(own).is_err());
+    }
+
     fn scene_rows(project: &Project) -> Vec<String> {
         let mut rows: Vec<String> = project.scenes_in(None).map(|s| s.name.clone()).collect();
         for section in &project.sections {
@@ -1596,7 +2235,33 @@ mod tests {
             .values()
             .map(|s| s.name.as_str())
             .collect();
-        assert_eq!(names, ["Lyrics (current)", "Text", "Title"]);
+        // Never renamed, it took the name source.create gave (FB-35).
+        assert_eq!(names, ["Lyrics 2", "Text", "Title"]);
+    }
+
+    #[test]
+    fn live_video_switches_its_input_in_place() {
+        // FB-21: an element without its input yet, placed in a scene, then
+        // pointed at an NDI source and a display: the same element, still
+        // in the scene, keeping its name and "Play its sound".
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Worship"}"#);
+        let item = f
+            .ok(r#"{"type":"item.create","screen":"Wall","scene":"Worship","kind":{"type":"no_input","sound":true},"name":"Pulpit"}"#)
+            .unwrap();
+        let item: ItemId = item.parse().unwrap();
+        let source = f.project.item(item).unwrap().2.source;
+        assert!(f.project.sources[&source].kind.is_live_video());
+        f.ok(r#"{"type":"source.update","source":"Pulpit","kind":{"type":"ndi_in","name":"STUDIO (Cam 1)","sound":true}}"#);
+        f.ok(r#"{"type":"source.update","source":"Pulpit","kind":{"type":"screen_capture","display_uuid":"D1","sound":true}}"#);
+        let (_, _, placed) = f.project.item(item).unwrap();
+        assert_eq!(placed.source, source);
+        let element = &f.project.sources[&source];
+        assert_eq!(element.name, "Pulpit");
+        assert!(element.kind.plays_sound());
+        assert!(matches!(element.kind, SourceKind::ScreenCapture { .. }));
+        assert_eq!(f.project.sources.len(), 1);
     }
 
     #[test]
@@ -1618,7 +2283,14 @@ mod tests {
             ))
             .unwrap();
         f.project.tidy();
-        assert_eq!(f.project.sources.len(), 1);
+        let lyrics = f
+            .project
+            .sources
+            .values()
+            .filter(|s| matches!(s.kind, SourceKind::LyricsCurrent));
+        assert_eq!(lyrics.count(), 1);
+        // Every built-in is there after tidying (FB-35).
+        assert_eq!(f.project.sources.len(), SourceKind::builtins().len());
         let item = f.project.item(id.parse().unwrap()).unwrap().2;
         assert_eq!(item.source, keep);
         // It still shows at 40, now as its own override.
@@ -1886,6 +2558,363 @@ mod tests {
             f.run(serde_json::from_str(r#"{"type":"media.play","source":"Red"}"#).expect("json"))
                 .is_err()
         );
+    }
+
+    /// FB-36: a layer that hides after a while; the times a scene went on
+    /// air.
+    #[test]
+    fn layers_hide_after_a_while() {
+        use crate::model::HideAfter;
+        let hide = HideAfter {
+            after_ms: 30_000,
+            fade_ms: 1000,
+        };
+        assert!((hide.level(29_999) - 1.0).abs() < 1e-6);
+        assert!((hide.level(30_500) - 0.5).abs() < 1e-6);
+        assert!(hide.level(31_000).abs() < 1e-6);
+        assert_eq!(hide.gone_ms(), 31_000);
+        let cut = HideAfter {
+            after_ms: 10,
+            fade_ms: 0,
+        };
+        assert!(cut.level(10).abs() < 1e-6);
+        let read: HideAfter = serde_json::from_str(r#"{"after_ms":5000}"#).expect("json");
+        assert_eq!(read.fade_ms, 1000, "a second's fade by default");
+
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Worship"}"#);
+        let item: ItemId = f
+            .ok(r#"{"type":"item.create","screen":"Wall","scene":"Worship","kind":{"type":"text"},"name":"Banner"}"#)
+            .unwrap()
+            .parse()
+            .unwrap();
+        f.ok(&format!(
+            r#"{{"type":"item.set_hide_after","item":"{item}","hide_after":{{"after_ms":30000}}}}"#
+        ));
+        assert_eq!(f.project.item(item).unwrap().2.hide_after, Some(hide));
+        f.ok(&format!(
+            r#"{{"type":"item.set_hide_after","item":"{item}"}}"#
+        ));
+        assert_eq!(f.project.item(item).unwrap().2.hide_after, None);
+
+        let mut screen = crate::live::ScreenLive::default();
+        let (a, b) = (SceneId::new(), SceneId::new());
+        screen.go_live(Some(a), crate::model::TransitionSpec::default());
+        let first = screen.since_ms;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        screen.go_live(Some(b), crate::model::TransitionSpec::default());
+        assert!(screen.since_ms > first);
+        assert_eq!(screen.transition.map(|t| t.from_since_ms), Some(first));
+    }
+
+    /// FB-29: trim points, the time left and the end fade's level; seeking;
+    /// a video countdown needs a video.
+    #[test]
+    fn videos_trim_fade_out_and_seek() {
+        use crate::model::{Playback, VideoEnd};
+        let p = Playback {
+            in_ms: 2_000,
+            out_ms: Some(8_000),
+            end: VideoEnd::FadeBlack,
+            end_fade_ms: 1_000,
+        };
+        assert_eq!(p.span(10_000), (2_000, 8_000));
+        assert_eq!(p.span(5_000), (2_000, 5_000), "a cut-off past the end");
+        assert_eq!(p.length(10_000), 6_000);
+        assert_eq!(p.left(10_000, 1_500, false), 4_500);
+        assert_eq!(p.left(10_000, 9_000, false), 0);
+        assert_eq!(p.left(10_000, 7_000, true), 5_000, "looping starts over");
+        assert!((p.end_level(10_000, 4_000, false) - 1.0).abs() < 1e-6);
+        assert!((p.end_level(10_000, 5_500, false) - 0.5).abs() < 1e-6);
+        assert!(p.end_level(10_000, 6_000, false).abs() < 1e-6);
+        assert!(
+            (p.end_level(10_000, 5_500, true) - 1.0).abs() < 1e-6,
+            "loops: no fade"
+        );
+        let hold = Playback::default();
+        assert!((hold.end_level(10_000, 10_000, false) - 1.0).abs() < 1e-6);
+        assert!(hold.is_default());
+
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"source.create","name":"Clip","kind":{"type":"video","path":"/clip.mp4","playback":{"in_ms":2000,"end":"fade_clear"}}}"#);
+        let clip = *f.project.sources.keys().next().expect("clip");
+        match &f.project.sources[&clip].kind {
+            SourceKind::Video { playback, .. } => {
+                assert_eq!(
+                    (playback.in_ms, playback.end, playback.end_fade_ms),
+                    (2000, VideoEnd::FadeClear, 1000)
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        f.ok(r#"{"type":"media.seek","source":"Clip","position_ms":1500}"#);
+        let state = f.live.media(clip);
+        assert_eq!(
+            (state.position_ms, state.playing),
+            (1500, false),
+            "paused where it was"
+        );
+        assert!(f.run(serde_json::from_str(r#"{"type":"source.create","name":"Bad","kind":{"type":"video_countdown","video":"00000000-0000-0000-0000-000000000000"}}"#).expect("json")).is_err());
+        f.ok(&format!(r#"{{"type":"source.create","name":"Left","kind":{{"type":"video_countdown","video":"{clip}"}}}}"#));
+        // An old project's video without playback still reads.
+        let old: SourceKind =
+            serde_json::from_str(r#"{"type":"video","path":"/a.mp4","looping":true}"#)
+                .expect("json");
+        assert!(matches!(old, SourceKind::Video { playback, .. } if playback.is_default()));
+    }
+
+    /// FB-29: a video countdown for "any video on air" counts down every
+    /// video on air (the renderer shows the one with the most time left);
+    /// one for a video only that video, and only while it is on air.
+    #[test]
+    fn countdowns_follow_any_video_on_air() {
+        use crate::live::countdown_videos;
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"screen.create","name":"Side"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Film"}"#);
+        for (name, kind) in [
+            ("Intro", r#"{"type":"video","path":"/intro.mp4"}"#),
+            ("Outro", r#"{"type":"video","path":"/outro.mp4"}"#),
+            ("Song", r#"{"type":"audio","path":"/song.mp3"}"#),
+        ] {
+            f.ok(&format!(
+                r#"{{"type":"source.create","name":"{name}","kind":{kind}}}"#
+            ));
+        }
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Film","source":"Intro"}"#);
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Film","source":"Song"}"#);
+        let id = |f: &Fixture, name: &str| {
+            f.project
+                .sources
+                .values()
+                .find(|s| s.name == name)
+                .expect("element")
+                .id
+        };
+        let (intro, outro) = (id(&f, "Intro"), id(&f, "Outro"));
+        let any: SourceKind = serde_json::from_str(r#"{"type":"video_countdown"}"#).expect("json");
+        assert_eq!(any, SourceKind::VideoCountdown { video: None });
+        f.ok(r#"{"type":"source.create","name":"Left","kind":{"type":"video_countdown","video":null}}"#);
+        assert!(
+            countdown_videos(&f.project, &f.live, None).is_empty(),
+            "off air"
+        );
+        f.ok(r#"{"type":"scene.take","scene":"Film","screen":"Wall"}"#);
+        assert_eq!(countdown_videos(&f.project, &f.live, None), vec![intro]);
+        assert!(countdown_videos(&f.project, &f.live, Some(outro)).is_empty());
+        f.ok(r#"{"type":"item.add","screen":"Side","scene":"Film","source":"Outro"}"#);
+        f.ok(r#"{"type":"scene.take","scene":"Film","screen":"Side"}"#);
+        let mut both = vec![intro, outro];
+        both.sort();
+        assert_eq!(
+            countdown_videos(&f.project, &f.live, None),
+            both,
+            "no audio"
+        );
+        assert_eq!(
+            countdown_videos(&f.project, &f.live, Some(outro)),
+            vec![outro]
+        );
+    }
+
+    /// Samuel's case (FB-25): the sermon title shows on Clean only while
+    /// Sermon is on air; switching themes crossfades it; deleting the theme
+    /// leaves it on no theme; and a video hidden by the theme is not on air.
+    #[test]
+    fn elements_show_on_the_themes_they_are_set_to() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Clean"}"#);
+        f.ok(r#"{"type":"theme.create","name":"Sermon"}"#);
+        f.ok(r#"{"type":"theme.create","name":"Worship"}"#);
+        f.ok(r#"{"type":"item.create","screen":"Wall","scene":"Clean","kind":{"type":"text"},"name":"Title"}"#);
+        f.ok(
+            r#"{"type":"source.create","name":"Clip","kind":{"type":"video","path":"/clip.mp4"}}"#,
+        );
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"Clean","source":"Clip"}"#);
+        let source = |f: &Fixture, name: &str| {
+            f.project
+                .sources
+                .values()
+                .find(|s| s.name == name)
+                .expect("element")
+                .clone()
+        };
+        let title = source(&f, "Title");
+        let clip = source(&f, "Clip").id;
+        assert_eq!(title.themes, None, "all themes by default");
+        f.ok(r#"{"type":"source.set_themes","source":"Title","themes":["Sermon"]}"#);
+        f.ok(r#"{"type":"source.set_themes","source":"Clip","themes":["default","Worship"]}"#);
+        let sermon = f.project.themes[0].id;
+        let worship = f.project.themes[1].id;
+        let title = source(&f, "Title");
+        assert!(
+            !title.shows_in(ThemeId::DEFAULT) && title.shows_in(sermon) && !title.shows_in(worship)
+        );
+        assert!(
+            f.run(
+                serde_json::from_str(
+                    r#"{"type":"source.set_themes","source":"Title","themes":["Nope"]}"#
+                )
+                .expect("json")
+            )
+            .is_err()
+        );
+
+        f.ok(r#"{"type":"scene.take","scene":"Clean"}"#);
+        let wall = f.project.screens[0].id;
+        assert!(f.live.media(clip).playing, "the clip shows on Default");
+        f.ok(r#"{"type":"theme.set","theme":"Sermon"}"#);
+        let t = f.live.screen(wall).transition.expect("the title fades in");
+        assert_eq!(t.from_theme, Some(ThemeId::DEFAULT));
+        assert!(
+            crate::live::media_on_air(&f.project, &f.live).contains(&clip),
+            "still on air while it fades out in the old theme"
+        );
+        f.ok(r#"{"type":"project.update","transition":{"kind":"cut","duration_ms":0}}"#);
+        f.ok(r#"{"type":"theme.set","theme":"Worship"}"#);
+        assert!(
+            f.live.screen(wall).transition.is_some(),
+            "a theme change that shows or hides an element is a take"
+        );
+        f.ok(r#"{"type":"theme.set","theme":"Sermon"}"#);
+        assert!(!crate::live::media_on_air(&f.project, &f.live).contains(&clip));
+        assert!(!f.live.media.contains_key(&clip), "off air: stopped");
+
+        f.ok(r#"{"type":"theme.delete","theme":"Sermon"}"#);
+        let title = source(&f, "Title");
+        assert_eq!(title.themes, Some(Default::default()), "on no theme now");
+        f.ok(r#"{"type":"source.set_themes","source":"Title"}"#);
+        assert_eq!(source(&f, "Title").themes, None, "back to all themes");
+    }
+
+    /// Samuel's case (FB-20): one background element on every scene, with a
+    /// Sermon file; the Sermon scene puts the theme on air and starts the
+    /// countdown, and the scenes taken after it keep the Sermon background.
+    #[test]
+    fn themes_switch_files_and_scene_actions_run_on_take() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"screen.create","name":"Side"}"#);
+        for scene in ["Welcome", "Sermon", "Image 2"] {
+            f.ok(&format!(r#"{{"type":"scene.create","name":"{scene}"}}"#));
+        }
+        f.ok(r#"{"type":"source.create","name":"Bg","kind":{"type":"image","path":"/bg.png"}}"#);
+        for scene in ["Welcome", "Sermon", "Image 2"] {
+            for screen in ["Wall", "Side"] {
+                f.ok(&format!(
+                    r#"{{"type":"item.add","screen":"{screen}","scene":"{scene}","source":"Bg"}}"#
+                ));
+            }
+        }
+        let sermon = f
+            .ok(r#"{"type":"theme.create","name":"Sermon"}"#)
+            .expect("theme id");
+        f.ok(r#"{"type":"source.set_theme_file","source":"Bg","theme":"Sermon","path":"/sermon.png"}"#);
+        let countdown = f
+            .ok(r#"{"type":"timer.create","name":"Countdown","kind":{"type":"countdown","seconds":1800}}"#)
+            .expect("timer id");
+        f.ok(&format!(
+            r#"{{"type":"scene.add_action","scene":"Sermon","action":{{"type":"set_theme","theme":"{sermon}"}}}}"#
+        ));
+        f.ok(&format!(
+            r#"{{"type":"scene.add_action","scene":"Sermon","action":{{"type":"timer","timer":"{countdown}","op":"start"}}}}"#
+        ));
+        let sermon: ThemeId = sermon.parse().expect("uuid");
+        let countdown: TimerId = countdown.parse().expect("uuid");
+        let [welcome, sermon_scene, image] = [0, 1, 2].map(|i| f.project.scenes[i].id);
+        let wall = f.project.screens[0].id;
+        let bg = |f: &Fixture| {
+            let source = f.project.sources.values().next().expect("Bg");
+            match source.kind_in(f.live.theme).into_owned() {
+                SourceKind::Image { path } => path,
+                other => panic!("an image, not {other:?}"),
+            }
+        };
+
+        f.ok(r#"{"type":"scene.take","scene":"Welcome"}"#);
+        assert_eq!(f.live.theme, ThemeId::DEFAULT);
+        assert_eq!(bg(&f), std::path::Path::new("/bg.png"));
+        assert_eq!(
+            f.project.theme_of(Some(sermon_scene), f.live.theme),
+            sermon,
+            "Preview shows it"
+        );
+
+        f.ok(r#"{"type":"scene.cue","scene":"Sermon"}"#);
+        assert_eq!(f.live.theme, ThemeId::DEFAULT, "cueing runs nothing");
+        f.ok(r#"{"type":"scene.take"}"#);
+        assert_eq!(f.live.theme, sermon);
+        assert_eq!(bg(&f), std::path::Path::new("/sermon.png"));
+        assert!(f.live.timer(countdown).running, "the countdown started");
+        let t = f.live.screen(wall).transition.expect("a take");
+        assert_eq!(
+            (t.from, t.from_theme),
+            (Some(welcome), Some(ThemeId::DEFAULT))
+        );
+
+        f.ok(r#"{"type":"scene.take","scene":"Image 2"}"#);
+        assert_eq!(f.live.theme, sermon, "the theme stays");
+        let t = f.live.screen(wall).transition.expect("a take");
+        assert_eq!((t.from, t.from_theme), (Some(sermon_scene), None));
+
+        f.ok(r#"{"type":"theme.set","theme":"default"}"#);
+        assert_eq!(bg(&f), std::path::Path::new("/bg.png"));
+        let t = f
+            .live
+            .screen(wall)
+            .transition
+            .expect("a fade to the old file");
+        assert_eq!((t.from, t.from_theme), (Some(image), Some(sermon)));
+
+        f.ok(r#"{"type":"theme.delete","theme":"Sermon"}"#);
+        assert!(f.project.themes.is_empty());
+        assert!(
+            f.project
+                .scene(sermon_scene)
+                .expect("scene")
+                .sets_theme()
+                .is_none()
+        );
+        assert!(f.project.sources.values().all(|s| s.theme_files.is_empty()));
+        let taken: Command =
+            serde_json::from_str(r#"{"type":"theme.create","name":"default"}"#).expect("json");
+        assert!(f.run(taken).is_err(), "Default is the built-in theme");
+    }
+
+    #[test]
+    fn taking_the_preview_swaps_it_with_program() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"A"}"#);
+        f.ok(r#"{"type":"scene.create","name":"B"}"#);
+        f.ok(r#"{"type":"scene.create","name":"C"}"#);
+        let wall = f.project.screens[0].id;
+        let [a, b, c] = [0, 1, 2].map(|i| f.project.scenes[i].id);
+        let on = |f: &Fixture| {
+            let live = f.live.screen(wall);
+            (live.program, live.preview)
+        };
+
+        f.ok(r#"{"type":"scene.take","scene":"A"}"#);
+        f.ok(r#"{"type":"scene.cue","scene":"B"}"#);
+        assert_eq!(on(&f), (Some(a), Some(b)));
+        f.ok(r#"{"type":"scene.take"}"#);
+        assert_eq!(on(&f), (Some(b), Some(a)), "A waits in Preview");
+        f.ok(r#"{"type":"transition.all"}"#);
+        assert_eq!(on(&f), (Some(a), Some(b)), "a second take goes back");
+
+        f.ok(r#"{"type":"scene.take","scene":"C"}"#);
+        assert_eq!(on(&f), (Some(c), Some(b)), "a named take leaves Preview");
+
+        f.ok(r#"{"type":"screen.clear"}"#);
+        f.ok(r#"{"type":"scene.cue","scene":"A"}"#);
+        f.ok(r#"{"type":"scene.take"}"#);
+        assert_eq!(on(&f), (Some(a), None), "nothing was on air");
+        f.ok(r#"{"type":"scene.take"}"#);
+        assert_eq!(on(&f), (Some(a), None), "no preview: nothing happens");
     }
 
     #[test]

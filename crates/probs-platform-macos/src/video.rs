@@ -144,7 +144,10 @@ impl VideoReader for AvReader {
 }
 
 /// Copies a BGRA pixel buffer into tightly packed rows.
-fn copy_bgra(image: &objc2_core_video::CVPixelBuffer, pts_ms: u64) -> Result<VideoFrame, String> {
+pub(crate) fn copy_bgra(
+    image: &objc2_core_video::CVPixelBuffer,
+    pts_ms: u64,
+) -> Result<VideoFrame, String> {
     let flags = CVPixelBufferLockFlags::ReadOnly;
     // SAFETY: locking a valid pixel buffer for reading; unlocked below.
     if unsafe { CVPixelBufferLockBaseAddress(image, flags) } != 0 {
