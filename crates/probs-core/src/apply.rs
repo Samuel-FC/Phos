@@ -1157,6 +1157,10 @@ pub fn apply(
             item_mut(project, *item)?.overrides.remove(key);
             Reply::default()
         }
+        Command::ItemSetHideAfter { item, hide_after } => {
+            item_mut(project, *item)?.hide_after = *hide_after;
+            Reply::default()
+        }
         Command::ItemsCopyToScreen { scene, from, to } => {
             let scene = resolve_scene(project, scene)?;
             let from = resolve_screen(project, from)?;
@@ -1494,6 +1498,7 @@ fn set_theme(
                 spec: project.transition_of(screen),
                 started_ms: now,
                 from_theme: Some(old),
+                from_since_ms: slot.since_ms,
             });
         }
     }
@@ -2553,6 +2558,54 @@ mod tests {
             f.run(serde_json::from_str(r#"{"type":"media.play","source":"Red"}"#).expect("json"))
                 .is_err()
         );
+    }
+
+    /// FB-36: a layer that hides after a while; the times a scene went on
+    /// air.
+    #[test]
+    fn layers_hide_after_a_while() {
+        use crate::model::HideAfter;
+        let hide = HideAfter {
+            after_ms: 30_000,
+            fade_ms: 1000,
+        };
+        assert!((hide.level(29_999) - 1.0).abs() < 1e-6);
+        assert!((hide.level(30_500) - 0.5).abs() < 1e-6);
+        assert!(hide.level(31_000).abs() < 1e-6);
+        assert_eq!(hide.gone_ms(), 31_000);
+        let cut = HideAfter {
+            after_ms: 10,
+            fade_ms: 0,
+        };
+        assert!(cut.level(10).abs() < 1e-6);
+        let read: HideAfter = serde_json::from_str(r#"{"after_ms":5000}"#).expect("json");
+        assert_eq!(read.fade_ms, 1000, "a second's fade by default");
+
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Worship"}"#);
+        let item: ItemId = f
+            .ok(r#"{"type":"item.create","screen":"Wall","scene":"Worship","kind":{"type":"text"},"name":"Banner"}"#)
+            .unwrap()
+            .parse()
+            .unwrap();
+        f.ok(&format!(
+            r#"{{"type":"item.set_hide_after","item":"{item}","hide_after":{{"after_ms":30000}}}}"#
+        ));
+        assert_eq!(f.project.item(item).unwrap().2.hide_after, Some(hide));
+        f.ok(&format!(
+            r#"{{"type":"item.set_hide_after","item":"{item}"}}"#
+        ));
+        assert_eq!(f.project.item(item).unwrap().2.hide_after, None);
+
+        let mut screen = crate::live::ScreenLive::default();
+        let (a, b) = (SceneId::new(), SceneId::new());
+        screen.go_live(Some(a), crate::model::TransitionSpec::default());
+        let first = screen.since_ms;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        screen.go_live(Some(b), crate::model::TransitionSpec::default());
+        assert!(screen.since_ms > first);
+        assert_eq!(screen.transition.map(|t| t.from_since_ms), Some(first));
     }
 
     /// FB-29: trim points, the time left and the end fade's level; seeking;

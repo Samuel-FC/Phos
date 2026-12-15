@@ -176,6 +176,8 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-15 | FB-33: scene selection on linked screens | **Follow on click only**: clicking a scene on a linked screen selects it on every linked screen that has it (not excluded), so all Layers panes show it. Takes from elsewhere (Transition, Companion, web remote) leave the selections as they are. |
 | 2026-12-15 | FB-34: Transition All in Direct mode | Hidden while no screen is in Studio mode (each screen's own mode, or the project's): in Direct mode a click already goes live. |
 | 2026-12-15 | FB-35: built-in elements in the library | **All built-ins** always exist in every project and show in the Elements library: Lyrics (current, next), Bible (verse, reference) and the Stage message under Text, the Clock under Timer. None can be newly made, duplicated or deleted. |
+| 2026-12-15 | FB-36: hide after x seconds | **Per layer**, for **every kind**. On air, the layer **fades out** (adjustable, 1 s by default) the set time after its scene went on air; the rest of the scene stays. The next time the scene goes on air it shows again. Preview and Edit Canvas always show it. |
+| 2026-12-15 | FB-37: web remote in Direct mode | As FB-34 on the remote: no Transition All while no screen is in Studio mode, and no PREVIEW tag from a screen in Direct mode. |
 
 ## 3. Derived functional rules
 

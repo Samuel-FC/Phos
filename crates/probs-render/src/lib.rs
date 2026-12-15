@@ -143,6 +143,10 @@ pub struct Renderer {
     videos: HashMap<(SourceId, ThemeId), TexId>,
     /// The length of each playing video file (FB-29).
     video_lengths: HashMap<(SourceId, ThemeId), u64>,
+    /// While a screen's program is drawn: when the scene being drawn went
+    /// on air, and the time drawn for (FB-36: layers that hide after a
+    /// while). `None` for previews and the canvas editor.
+    on_air: Option<(u64, u64)>,
     /// The theme of the scene being drawn (FB-20).
     theme: ThemeId,
     /// The images of each slideshow folder, in show order.
@@ -185,6 +189,7 @@ impl Renderer {
             frame: 0,
             videos: HashMap::new(),
             video_lengths: HashMap::new(),
+            on_air: None,
             theme: ThemeId::DEFAULT,
             slide_folders: HashMap::new(),
             live: LiveState::default(),
@@ -449,9 +454,12 @@ impl Renderer {
             .transition
             .filter(|t| t.progress(now_ms) < 1.0 && t.spec.kind != TransitionKind::Cut);
         let Some(transition) = transition else {
+            self.on_air = Some((live.since_ms, now_ms));
             self.render_scene(encoder, target, project, screen, live.program);
+            self.on_air = None;
             return;
         };
+        let (from_since, since) = (transition.from_since_ms, live.since_ms);
         let p = transition.progress(now_ms);
         let size = [screen.canvas.width, screen.canvas.height];
         let [a, b] = self.scratch(size);
@@ -461,12 +469,14 @@ impl Renderer {
         let old_theme = transition.from_theme.unwrap_or(theme);
         let layers = match transition.spec.kind {
             TransitionKind::Dip => {
-                let (scene, opacity, theme) = if p < 0.5 {
-                    (transition.from, 1.0 - 2.0 * p, old_theme)
+                let (scene, opacity, theme, on_air) = if p < 0.5 {
+                    (transition.from, 1.0 - 2.0 * p, old_theme, from_since)
                 } else {
-                    (live.program, 2.0 * p - 1.0, theme)
+                    (live.program, 2.0 * p - 1.0, theme, since)
                 };
+                self.on_air = Some((on_air, now_ms));
                 self.render_scene_in(encoder, a, project, screen, scene, theme);
+                self.on_air = None;
                 let c = transition.spec.color;
                 vec![
                     Layer::solid(canvas, [c.r, c.g, c.b, 255]),
@@ -479,8 +489,11 @@ impl Renderer {
             // Fade (Cut was handled above): an exact crossfade by adding
             // both scenes, each opaque on black, weighted by progress.
             _ => {
+                self.on_air = Some((from_since, now_ms));
                 self.render_scene_in(encoder, a, project, screen, transition.from, old_theme);
+                self.on_air = Some((since, now_ms));
                 self.render_scene(encoder, b, project, screen, live.program);
+                self.on_air = None;
                 vec![
                     Layer {
                         opacity: 1.0 - p,
@@ -587,6 +600,23 @@ impl Renderer {
                     .get(&i.source)
                     .is_none_or(|s| s.shows_in(theme))
         }) {
+            // FB-36: on air, it fades out a while after its scene went on.
+            let level = match (self.on_air, item.hide_after) {
+                (Some((since, now)), Some(hide)) => {
+                    let on_air = now.saturating_sub(since);
+                    if on_air < hide.after_ms {
+                        self.wake_at(since + hide.after_ms);
+                    } else if on_air < hide.gone_ms() {
+                        self.wake_at(now + 16);
+                    }
+                    hide.level(on_air)
+                }
+                _ => 1.0,
+            };
+            if level <= 0.0 {
+                continue;
+            }
+            let start = layers.len();
             match project.sources.get(&item.source).map(|s| &s.kind) {
                 Some(SourceKind::Slideshow { .. }) => self.slide_layers(project, item, &mut layers),
                 Some(SourceKind::StageMessage) => self.message_layers(project, item, &mut layers),
@@ -603,6 +633,11 @@ impl Renderer {
                     self.bible_layers(project, item, true, &mut layers);
                 }
                 _ => layers.extend(self.item_layer(project, item)),
+            }
+            if level < 1.0 {
+                for layer in &mut layers[start..] {
+                    layer.opacity *= level;
+                }
             }
         }
         layers

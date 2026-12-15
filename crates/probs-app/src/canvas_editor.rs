@@ -740,6 +740,7 @@ mod tests {
             locked: false,
             blend: Default::default(),
             overrides: Default::default(),
+            hide_after: None,
         };
         let (bottom, top, hidden) = (ItemId::new(), ItemId::new(), ItemId::new());
         let items = [item(bottom, true), item(top, true), item(hidden, false)];
@@ -891,6 +892,7 @@ mod tests {
             locked: false,
             blend: Default::default(),
             overrides: Default::default(),
+            hide_after: None,
         }
     }
 

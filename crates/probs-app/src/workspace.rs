@@ -2204,6 +2204,7 @@ impl Workspace {
                 }
             }));
         }
+        self.hide_after_row(ui, item);
         ui.add_space(10.0);
 
         let styled = text_style::is_text(&source.kind);
@@ -2279,6 +2280,61 @@ impl Workspace {
         self.component_info(ui, project, source);
         self.countdown_video(ui, project, source);
         self.source_defaults(ui, source);
+    }
+
+    /// Hide after x seconds (FB-36): the layer fades out a while after its
+    /// scene went on air, for a banner on the livestream.
+    fn hide_after_row(&mut self, ui: &mut egui::Ui, item: &SceneItem) {
+        use probs_core::model::HideAfter;
+        let mut new = item.hide_after;
+        ui.horizontal(|ui| {
+            let mut on = new.is_some();
+            if ui
+                .checkbox(&mut on, t("hide-after"))
+                .on_hover_text(t("hide-after-hint"))
+                .changed()
+            {
+                new = on.then_some(HideAfter {
+                    after_ms: 30_000,
+                    fade_ms: 1000,
+                });
+            }
+            if let Some(hide) = &mut new {
+                let mut after = hide.after_ms as f64 / 1000.0;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut after)
+                            .range(0.5..=3600.0)
+                            .speed(0.5)
+                            .max_decimals(1)
+                            .suffix(" s"),
+                    )
+                    .changed()
+                {
+                    hide.after_ms = (after * 1000.0).round() as u64;
+                }
+                ui.label(RichText::new(t("hide-after-fade")).color(palette::TEXT_DIM));
+                let mut fade = hide.fade_ms as f64 / 1000.0;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut fade)
+                            .range(0.0..=10.0)
+                            .speed(0.05)
+                            .fixed_decimals(1)
+                            .suffix(" s"),
+                    )
+                    .changed()
+                {
+                    hide.fade_ms = (fade * 1000.0).round() as u64;
+                }
+            }
+        });
+        if new != item.hide_after {
+            self.run(Command::ItemSetHideAfter {
+                item: item.id,
+                hide_after: new,
+            });
+        }
     }
 
     /// For a timer element, which timer it shows.
