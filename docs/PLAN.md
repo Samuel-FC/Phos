@@ -149,7 +149,7 @@ Each task below is one Trello card. Card names are prefixed with the ID, e.g. `M
 | M7-07 | Screen and window capture source (ScreenCaptureKit) | Inputs & Media | Pick a display or window. Permission handled. |
 | M7-08 | Audio routing per screen and embedding into DeckLink/NDI | Audio | Per-screen bus → device and/or embedded channels. Meters. |
 | M7-09 | Screens & Outputs settings UI | UI/UX | Assign targets, modes, fps and the display arrangement view. Per-machine device mapping. |
-| M7-10 | DeckLink fill and key | Outputs | A screen out as fill on one connector and its transparency (key) on another, frame-locked, for an ATEM's downstream or upstream keyer (lyrics over cameras on the livestream). Soon needed: the church is switching to an ATEM. |
+| M7-10 | DeckLink fill and key | Outputs | A screen out as fill on one connector and its transparency (key) on another, frame-locked, for an ATEM's downstream or upstream keyer (lyrics over cameras on the livestream). **Moved to the end of the list (2026-12-15):** not needed for at least two months; in Backlog. |
 | M7-11 | DeckLink audio embedding | Audio | A screen's program sound embedded on SDI channels 1–2, after its fader and mute, as one more bus per output (ADR-023). |
 
 ### M8 · Hardening & v1.0
@@ -176,7 +176,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-08 | Scene sections | Core Model | B | Header rows with a title and colour, collapsible and shared by every column; commands for the API. |
 | FB-09 | Scene items: + per scene, built-in fixed items, copy/paste, library filters | Components | B | See the Trello card for the decisions. |
 | FB-11 | Snap to the safe-area borders | UI/UX | B | With Safe areas and Snap on, layers snap to the action-safe and title-safe borders too. |
-| FB-10 | Slideshow redesign: slides as stacks of components | Inputs & Media | C (after M6) | Design questions first (on the card), then build. |
+| FB-10 | Slideshow redesign: slides as stacks of components | Inputs & Media | after batch O | Decided 2026-12-15 (REQUIREMENTS). The full plan in four phases is on the Trello card: model and migration, renderer, Inspector and Edit Canvas, polish. |
 | FB-12 | UI simplifications | UI/UX | D (after M6, before FB-10) | Screen info and stats into the screen's Settings; link and gear icons; an on/off dot before the screen name; To Black/To Logo and Engage Outputs out of the toolbar; Studio/Direct into a new Settings → View tab. Plan on the card. |
 | FB-13 | Playlists for lyrics and Bible | Lyrics | E (third) | A song playlist and a Bible playlist per project; "+ Song"/"+ Passage" windows; Next/Previous Song and Passage (select only) in the app, API, remote and Companion. Plan on the card. |
 | FB-14 | Duplicate a scene with shared or copied elements | Core Model | E (second) | `scene.duplicate` with `copies`; a dialog lists the scene's elements as Shared or Copy. |
@@ -203,6 +203,8 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-35 | Built-in elements in the library | Core Model | L (rc.16) | Every project has its built-in elements from the start; the library lists them (Text, Timer). |
 | FB-36 | Hide after x seconds | Render Engine | M (rc.17) | A layer fades out a set time after its scene went on air (a livestream banner for 30 s). Follow-up N (rc.18): its layer row greys out once it has faded. |
 | FB-37 | Web remote in Direct mode | UI/UX | M (rc.17) | The remote hides Transition All and the PREVIEW tag in Direct mode. |
+| FB-38 | Text additions | Core Model | O (rc.19) | Text can be empty; text from outside (a URL that ProBS fetches, or pushed through the API); padding in Text style ▸ Layout. |
+| FB-39 | Enter saves a rename | UI/UX | O (rc.19) | Return saves and closes every name popup, and Escape cancels. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
