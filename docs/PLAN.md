@@ -194,6 +194,8 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-26 | Beblia XML Bibles | Bible | I (rc.13) | Translations → Import accepts the Beblia "Holy-Bible-XML-Format" (`<bible><testament><book number><chapter number><verse number>`), detected by its content. Tested with a made-up sample, no Bible text in the repo. |
 | FB-27 | Drag and drop files from Finder | Inputs & Media | I (rc.13) | Images and videos become elements, a folder a slideshow, referenced by path. On a scene's row, its layers or the canvas: added on top, fitted. On Elements: library only. One undo step per drop. |
 | FB-28 | Submenus in the + element picker | UI/UX | H (rc.12) | Lyrics ▸ (Current, Next), Bible ▸ (Verse, Reference), Slideshow ▸ (From Folder…, From Images…), next to Timer ▸ and From Library ▸. |
+| FB-29 | Video Inspector options | Inputs & Media | J (rc.14) | End of a non-looping video: hold, fade to clear or fade to black (fade adjustable, 1 s). A timeline in the Inspector with cut-in and cut-off points (per element). A video countdown element: time left of one video while it is on air anywhere, nothing otherwise. |
+| FB-30 | Time formats | Core Model | J (rc.14) | Presets plus a custom pattern (hh:mm:ss, h.mm a, …) for timers, clocks and the video countdown. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
