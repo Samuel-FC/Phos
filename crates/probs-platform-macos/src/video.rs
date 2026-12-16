@@ -22,7 +22,7 @@ use objc2_core_video::{
     CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA,
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
-use probs_media::video::{VideoFrame, VideoInfo, VideoOpener, VideoReader};
+use probs_media::video::{Turn, VideoFrame, VideoInfo, VideoOpener, VideoReader};
 
 /// Opens video files with AVFoundation.
 pub struct AvFoundation;
@@ -31,6 +31,8 @@ struct AvReader {
     output: Retained<AVAssetReaderTrackOutput>,
     reader: Retained<AVAssetReader>,
     info: VideoInfo,
+    /// The track's rotation (FB-48): frames are turned upright.
+    turn: Turn,
 }
 
 impl VideoOpener for AvFoundation {
@@ -47,16 +49,21 @@ impl VideoOpener for AvFoundation {
         let tracks = unsafe { asset.tracksWithMediaType(video) };
         let track = tracks.firstObject().ok_or("the file has no video track")?;
         // SAFETY: plain property reads of a loaded asset and track.
-        let (size, fps, duration) = unsafe {
+        let (size, fps, duration, transform) = unsafe {
             (
                 track.naturalSize(),
                 track.nominalFrameRate(),
                 asset.duration().seconds(),
+                track.preferredTransform(),
             )
         };
+        // Phones store portrait video as landscape frames with a rotation
+        // to show them by (FB-48).
+        let turn = Turn::from_matrix(transform.a, transform.b, transform.c, transform.d);
+        let (width, height) = turn.size(size.width.max(1.0) as u32, size.height.max(1.0) as u32);
         let info = VideoInfo {
-            width: size.width.max(1.0) as u32,
-            height: size.height.max(1.0) as u32,
+            width,
+            height,
             duration_ms: if duration.is_finite() && duration > 0.0 {
                 (duration * 1000.0) as u64
             } else {
@@ -103,6 +110,7 @@ impl VideoOpener for AvFoundation {
             output,
             reader,
             info,
+            turn,
         }))
     }
 }
@@ -138,7 +146,7 @@ impl VideoReader for AvReader {
             } else {
                 0
             };
-            return Ok(Some(copy_bgra(&image, pts_ms)?));
+            return Ok(Some(self.turn.frame(copy_bgra(&image, pts_ms)?)));
         }
     }
 }
@@ -253,6 +261,67 @@ mod tests {
         let [b, _, r, _] = [0, 1, 2, 3].map(|i| frame.bgra[(18 * 64 + 32) * 4 + i]);
         assert!(b > 200 && r < 60, "blue: {:?}", (r, b));
         assert!(AvFoundation.open(&dir.join("missing.mp4"), 0).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// FB-48: a phone's portrait video is stored as a landscape frame with
+    /// a quarter turn to show it by; it opens upright.
+    #[test]
+    fn a_portrait_phone_video_opens_upright() {
+        let dir = std::env::temp_dir().join(format!("probs-portrait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (landscape, path) = (dir.join("landscape.mp4"), dir.join("portrait.mp4"));
+        // Stored 64 × 36, red left and blue right, with a quarter turn right
+        // to show it by (as a phone writes it; the copy keeps the frames):
+        // upright it is 36 × 64, red on top.
+        let ffmpeg = |args: &[&str], out: &Path| {
+            Command::new("ffmpeg")
+                .args(["-loglevel", "error", "-y"])
+                .args(args)
+                .arg(out)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let made = ffmpeg(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=32x36:r=10:d=1,pad=64:36:0:0:blue",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+            &landscape,
+        ) && ffmpeg(
+            &[
+                "-display_rotation",
+                "-90",
+                "-i",
+                landscape.to_str().unwrap_or_default(),
+                "-c",
+                "copy",
+            ],
+            &path,
+        );
+        if !made {
+            eprintln!("ffmpeg not installed or too old: skipped");
+            return;
+        }
+        let mut reader = AvFoundation.open(&path, 0).expect("opens");
+        let info = reader.info();
+        assert_eq!((info.width, info.height), (36, 64));
+        let frame = reader.next_frame().expect("decodes").expect("a frame");
+        assert_eq!((frame.width, frame.height), (36, 64));
+        let at = |x: usize, y: usize| {
+            let i = (y * 36 + x) * 4;
+            (frame.bgra[i + 2], frame.bgra[i])
+        };
+        let (r, b) = at(18, 10);
+        assert!(r > 200 && b < 60, "red on top: {:?}", (r, b));
+        let (r, b) = at(18, 54);
+        assert!(b > 200 && r < 60, "blue below: {:?}", (r, b));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -213,6 +213,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-45 | Alphabetical order | UI/UX | R (v0.9.0-rc.9) | Elements tab (built-ins first), Audio strips, From Library and pickers in natural A–Z order |
 | FB-46 | ↑/↓ between songs | Lyrics | S (v0.9.0-rc.10) | ↓/↑ next/previous song or passage with its first slide on air; `playlist.next`/`.previous` `show` |
 | FB-47 | Simpler web remote | API & Control | S (v0.9.0-rc.10) | Stream icon instead of Start/Stop; Slideshows tab with slide pictures (`/api/v1/slideshows/{s}/slides/{slide}/thumbnail.jpg`) |
+| FB-48 | Vertical video upright | Inputs & Media | T (v0.9.0-rc.11) | Apply the video track's rotation (`Turn` from `preferredTransform`): upright size and frames |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
