@@ -2,6 +2,8 @@
 //
 // Textures hold sRGB colour with straight (not premultiplied) alpha, so
 // sampling returns linear colour; the output is premultiplied for blending.
+// A canvas the compositor drew (a designed slide) is premultiplied already:
+// `flags.x` is 1 for those.
 
 struct Layer {
     // x, y, width, height in canvas pixels (top-left origin).
@@ -12,6 +14,8 @@ struct Layer {
     tint: vec4<f32>,
     // canvas width, canvas height, rotation (radians, clockwise), opacity.
     canvas_rotation_opacity: vec4<f32>,
+    // x: 1 when the texture is premultiplied; y, z, w unused.
+    flags: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> layer: Layer;
@@ -48,7 +52,13 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOut {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let colour = textureSample(tex, samp, in.uv) * layer.tint;
-    let alpha = colour.a * layer.canvas_rotation_opacity.w;
+    let sampled = textureSample(tex, samp, in.uv);
+    let opacity = layer.canvas_rotation_opacity.w;
+    if (layer.flags.x > 0.5) {
+        let a = layer.tint.a * opacity;
+        return vec4<f32>(sampled.rgb * layer.tint.rgb * a, sampled.a * a);
+    }
+    let colour = sampled * layer.tint;
+    let alpha = colour.a * opacity;
     return vec4<f32>(colour.rgb * alpha, alpha);
 }

@@ -78,6 +78,11 @@ const THUMBNAIL_QUERY: &[(&str, &str)] = &[(
     "Width in pixels, 16–1280 (default 320); never larger than the screen. The height follows the screen's shape.",
 )];
 
+const SLIDE_THUMBNAIL_QUERY: &[(&str, &str)] = &[(
+    "w",
+    "Width in pixels, 16–1280 (default 320). The height follows the slideshow's shape.",
+)];
+
 pub(crate) const ENDPOINTS: &[Endpoint] = &[
     get(
         "/api/v1/status",
@@ -213,6 +218,24 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
             Answer::Other("image/png"),
         )
     },
+    Endpoint {
+        query: SLIDE_THUMBNAIL_QUERY,
+        ..get(
+            "/api/v1/slideshows/{slideshow}/slides/{slide}/thumbnail.jpg",
+            "Slideshows",
+            "A JPEG of one slide of a slideshow, as the remote's Slideshows tab shows it. The picture is kept while the slide stays the same; the status gives each slide a `rev` that changes with it.",
+            Answer::Other("image/jpeg"),
+        )
+    },
+    Endpoint {
+        query: SLIDE_THUMBNAIL_QUERY,
+        ..get(
+            "/api/v1/slideshows/{slideshow}/slides/{slide}/thumbnail.png",
+            "Slideshows",
+            "The same as a PNG.",
+            Answer::Other("image/png"),
+        )
+    },
     post(
         "/api/v1/screens/{screen}/transition",
         "Screens",
@@ -339,6 +362,15 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
         "Messages",
         "Hides the stage message on air (message.hide).",
     ),
+    Endpoint {
+        method: "put",
+        body: Some(("PlainText", "12")),
+        ..post(
+            "/api/v1/text/{element}",
+            "Messages",
+            "A text element shows the body (plain text) instead of its own text, until the next one (text.feed). Send text.feed without text to show its own text again.",
+        )
+    },
     post(
         "/api/v1/undo",
         "Commands",
@@ -506,11 +538,18 @@ fn operation(endpoint: &Endpoint) -> Value {
         }
     });
     if let Some((schema, example)) = endpoint.body {
-        let example: Value = serde_json::from_str(example).unwrap_or(Value::Null);
-        op["requestBody"] = json!({
-            "required": true,
-            "content": {"application/json": {"schema": reference(schema), "example": example}}
-        });
+        op["requestBody"] = if schema == "PlainText" {
+            json!({
+                "required": true,
+                "content": {"text/plain": {"schema": {"type": "string"}, "example": example}}
+            })
+        } else {
+            let example: Value = serde_json::from_str(example).unwrap_or(Value::Null);
+            json!({
+                "required": true,
+                "content": {"application/json": {"schema": reference(schema), "example": example}}
+            })
+        };
     }
     op
 }

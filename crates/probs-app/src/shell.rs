@@ -16,7 +16,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Theme, Window, WindowId};
 
 use probs_api::{ApiConfig, ApiHost, ApiServer};
-use probs_core::ids::{SceneId, ScreenId};
+use probs_core::ids::ScreenId;
 use probs_core::model::Project;
 use probs_core::persist::{self, Recovery};
 use probs_core::{Engine, EngineConfig, EngineHandle, FileOp};
@@ -73,6 +73,9 @@ struct App {
     api_host: Arc<dyn ApiHost>,
     /// The render thread for the API's thumbnails, while the window is open.
     render_slot: crate::api_host::RenderSlot,
+    /// The slides the remote asks pictures of (FB-47), for the media
+    /// thread.
+    wanted_slides: crate::api_host::WantedSlides,
     /// When egui wants the next repaint, if it asked for one in the future.
     next_repaint: Option<Instant>,
     /// An error that stopped the app, returned from [`run`].
@@ -84,6 +87,8 @@ struct ControlWindow {
     window: Arc<Window>,
     /// Keeps the project's images decoded and current.
     media: Option<Media>,
+    /// Fetches text elements' URLs (FB-38).
+    _feeds: Option<crate::feeds::Feeds>,
     /// Draws every screen's canvases; stopped before the engine.
     render: Option<RenderThread>,
     /// The windows of engaged display outputs.
@@ -91,7 +96,10 @@ struct ControlWindow {
     canvases: HashMap<ScreenId, Canvas>,
     editor: Option<EditorCanvas>,
     /// The scene the render thread was last asked to draw for the editor.
-    editor_sent: Option<(ScreenId, SceneId)>,
+    editor_sent: Option<probs_render::thread::EditTarget>,
+    /// The slide tiles' textures (FB-10b), and the slideshow last asked for.
+    slide_tiles: crate::gpu::SlideTiles,
+    slide_tiles_sent: Option<crate::media::SlideTilesFor>,
     gpu: Gpu,
     surface: WindowSurface,
     painter: EguiPainter,
@@ -115,6 +123,9 @@ impl App {
             }
         };
         let bibles = crate::workspace::open_bibles(&support.join("Bibles.sqlite"));
+        let settings = Settings::load();
+        let media_folder: probs_core::engine::MediaFolder =
+            Arc::new(std::sync::RwLock::new(settings.media_folder.clone()));
         let config = EngineConfig {
             recovery_dir: Some(probs_core::engine::recovery_dir(&support)),
             // Which displays show which screens is stored per Mac (ADR-009).
@@ -125,6 +136,7 @@ impl App {
             bibles: bibles
                 .clone()
                 .map(|b| b as Arc<dyn probs_core::bible::BibleLibrary>),
+            media_folder: Arc::clone(&media_folder),
         };
         let (engine, notice) = start_engine(&prefs, config);
         let handle = engine.handle();
@@ -145,17 +157,24 @@ impl App {
                 }
             });
 
-        let settings = Settings::load();
         let render_slot = crate::api_host::RenderSlot::default();
+        let wanted_slides = crate::api_host::WantedSlides::default();
         let api_host: Arc<dyn ApiHost> = Arc::new(crate::api_host::AppHost {
             songs: library.clone(),
             bibles: bibles.clone(),
             render: Arc::clone(&render_slot),
+            slides: Arc::clone(&wanted_slides),
         });
         let mut ui = ui::UiState::new();
+        ui.media_folder = media_folder;
+        let addresses: crate::integrations::SharedAddresses =
+            Arc::new(std::sync::RwLock::new(settings.integrations.clone()));
+        ui.addresses = Arc::clone(&addresses);
         let api = start_api(&handle, &api_host, &settings.api, &mut ui);
         let mut workspace = Workspace::new(handle, prefs, library, bibles);
+        workspace.addresses = addresses;
         workspace.dialog = notice;
+        workspace.check_missing_files();
         ui.workspace = Some(workspace);
         Self {
             proxy,
@@ -165,6 +184,7 @@ impl App {
             api,
             api_host,
             render_slot,
+            wanted_slides,
             ui,
             updates: UpdateController::new(
                 semver::Version::parse(probs_core::VERSION)
@@ -198,6 +218,12 @@ impl App {
             MenuAction::Open => self.file_action(FileAction::Open),
             MenuAction::Save => self.file_action(FileAction::Save),
             MenuAction::SaveAs => self.file_action(FileAction::SaveAs),
+            MenuAction::ReplacePaths => {
+                if let Some(workspace) = &mut self.ui.workspace {
+                    workspace.open_replace_paths();
+                }
+                self.schedule_repaint(Duration::ZERO);
+            }
             MenuAction::ModeStudio | MenuAction::ModeDirect => {
                 let mode = if action == MenuAction::ModeStudio {
                     probs_core::model::Mode::Studio
@@ -236,6 +262,13 @@ impl App {
             MenuAction::About => self.ui.about_open = true,
             MenuAction::Settings => self.ui.settings_open = true,
             MenuAction::CheckForUpdates => self.updates.check_from_menu(),
+            MenuAction::OpenManual => {
+                if let Some(window) = &self.window {
+                    window
+                        .egui_ctx
+                        .open_url(egui::OpenUrl::new_tab(ui::MANUAL_URL));
+                }
+            }
             MenuAction::OpenWebsite => {
                 if let Some(window) = &self.window {
                     window
@@ -302,6 +335,11 @@ impl App {
             Ok(()) => {
                 workspace.prefs.last_project = engine.snapshot().path.clone();
                 workspace.prefs.save();
+                // FB-42: files that aren't on this Mac open the Missing
+                // files window.
+                if action == FileAction::Open {
+                    workspace.check_missing_files();
+                }
             }
             Err(error) => {
                 let key = if matches!(action, FileAction::Open) {
@@ -390,7 +428,18 @@ impl App {
                 .clone();
             w.painter
                 .sync_editor(&w.gpu, editor.as_ref(), &mut w.editor);
-            workspace.editor_canvas = w.editor.map(|e| (e.screen, e.scene, e.texture));
+            workspace.editor_canvas = w.editor.map(|e| (e.target, e.texture));
+            let tiles = render
+                .slide_thumbs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            w.painter
+                .sync_slide_tiles(&w.gpu, tiles.as_ref(), &mut w.slide_tiles);
+            workspace.slide_tiles = w
+                .slide_tiles
+                .source
+                .map(|source| (source, w.slide_tiles.textures.clone()));
             workspace.render_stats = render
                 .stats
                 .lock()
@@ -398,13 +447,17 @@ impl App {
                 .clone();
             if let Some(media) = &w.media {
                 workspace.media_status = media.statuses();
-                workspace.slide_folders = media.slide_folders();
+                if workspace.shapes.is_none() {
+                    workspace.shapes = Some(media.shapes());
+                }
                 workspace.video_status = media.play_statuses();
                 workspace.audio_devices = media.audio_devices();
                 workspace.input_status = media.input_statuses();
                 workspace.ndi_status = media.ndi_statuses();
                 workspace.decklink_status = media.decklink_statuses();
+                workspace.stream_status = media.stream_statuses();
                 workspace.meters.feed(media.take_levels());
+                workspace.source_meters.feed(media.take_source_levels());
                 workspace.input_sound = media.input_sounds();
                 workspace.devices = media.devices();
                 workspace.ndi_installed = probs_ndi_sys::Ndi::installed();
@@ -475,6 +528,17 @@ impl App {
                 w.editor_sent = wanted;
                 let _ = render.sender().send(RenderMessage::Editor(wanted));
             }
+            let tiles = workspace.slide_tiles_target();
+            if tiles != w.slide_tiles_sent {
+                let source = tiles.map(|(source, _)| source);
+                if source != w.slide_tiles_sent.map(|(source, _)| source) {
+                    let _ = render.sender().send(RenderMessage::SlideThumbs(source));
+                }
+                w.slide_tiles_sent = tiles;
+                if let Some(media) = &w.media {
+                    media.set_slide_tiles(tiles);
+                }
+            }
         }
 
         let primitives = w
@@ -521,7 +585,12 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let engine = self.engine.as_ref().map(Engine::handle);
-        match ControlWindow::open(event_loop, self.proxy.clone(), engine) {
+        match ControlWindow::open(
+            event_loop,
+            self.proxy.clone(),
+            engine,
+            Arc::clone(&self.wanted_slides),
+        ) {
             Ok(window) => {
                 self.updates.attach(&window.egui_ctx);
                 *self
@@ -650,6 +719,7 @@ impl ControlWindow {
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<UserEvent>,
         engine: Option<EngineHandle>,
+        wanted_slides: crate::api_host::WantedSlides,
     ) -> Result<Self> {
         let attributes = Window::default_attributes()
             .with_title("ProBS")
@@ -686,8 +756,11 @@ impl ControlWindow {
                     render.sender(),
                     Arc::clone(&render.editor),
                     proxy.clone(),
+                    wanted_slides,
                 )
             });
+
+        let feeds = engine.clone().map(crate::feeds::Feeds::start);
 
         let egui_ctx = egui::Context::default();
         theme::apply(&egui_ctx);
@@ -715,11 +788,14 @@ impl ControlWindow {
         Ok(Self {
             window,
             media,
+            _feeds: feeds,
             render,
             outputs: OutputWindows::default(),
             canvases: HashMap::new(),
             editor: None,
             editor_sent: None,
+            slide_tiles: crate::gpu::SlideTiles::default(),
+            slide_tiles_sent: None,
             gpu,
             surface,
             painter,
@@ -743,7 +819,12 @@ fn start_engine(prefs: &WorkspacePrefs, config: EngineConfig) -> (Engine, Option
         );
     }
     if let Some(path) = prefs.last_project.as_ref().filter(|p| p.exists()) {
-        match persist::load(path) {
+        let folder = config
+            .media_folder
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match persist::load_on_this_mac(path, folder.as_deref()) {
             Ok(project) => return (Engine::start(project, Some(path.clone()), config), None),
             Err(e) => {
                 tracing::warn!("could not open the last project: {e}");

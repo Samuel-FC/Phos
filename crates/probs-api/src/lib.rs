@@ -9,10 +9,11 @@
 //! Implemented: `GET /api/v1/state` and `/status`, the lists, `POST
 //! /api/v1/command`, the shortcuts in [`rest`], `GET /api/v1/ws`, the OpenAPI
 //! document at `/api/openapi.json` with a docs page at `/api/docs`, and the
-//! optional bearer token.
+//! optional bearer token, and an MCP server at `/mcp` ([`mcp`], L-01).
 //!
 //! Design: `docs/ARCHITECTURE.md` §11.
 
+mod mcp;
 mod mdns;
 mod openapi;
 mod remote;
@@ -30,11 +31,11 @@ use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use probs_core::bible::Translation;
-use probs_core::ids::{ScreenId, SongId};
+use probs_core::ids::{ScreenId, SlideId, SongId, SourceId};
 use probs_core::{Command, CommandError, EngineHandle, Event, Origin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,18 @@ pub trait ApiHost: Send + Sync + fmt::Debug {
     /// never larger than the screen, encoded as `format` (M6-03). `None`:
     /// no picture yet (or an unknown screen).
     fn thumbnail(&self, _screen: ScreenId, _width: u32, _format: ImageFormat) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// A slide of a slideshow, drawn `width` pixels wide (FB-47), encoded
+    /// as `format`. `None`: no such slide, or no picture could be made.
+    fn slide_thumbnail(
+        &self,
+        _slideshow: SourceId,
+        _slide: SlideId,
+        _width: u32,
+        _format: ImageFormat,
+    ) -> Option<Vec<u8>> {
         None
     }
 }
@@ -278,6 +291,14 @@ fn router(state: AppState) -> Router {
             get(rest::thumbnail_png),
         )
         .route(
+            "/api/v1/slideshows/{slideshow}/slides/{slide}/thumbnail.jpg",
+            get(rest::slide_thumbnail_jpeg),
+        )
+        .route(
+            "/api/v1/slideshows/{slideshow}/slides/{slide}/thumbnail.png",
+            get(rest::slide_thumbnail_png),
+        )
+        .route(
             "/api/v1/screens/{screen}/panic/{to}",
             post(rest::screen_panic),
         )
@@ -297,9 +318,12 @@ fn router(state: AppState) -> Router {
             "/api/v1/messages/{message}/{action}",
             post(rest::message_action),
         )
+        .route("/api/v1/text/{element}", put(rest::text_feed))
         .route("/api/v1/undo", post(rest::undo))
         .route("/api/v1/redo", post(rest::redo))
         .route("/api/v1/ws", get(websocket))
+        // The MCP server (L-01), behind the same token.
+        .route_service("/mcp", mcp::service(state.engine.clone()))
         .fallback(|| async { rest::not_found("no such API route; see /api/docs") })
         .layer(middleware::from_fn_with_state(state.clone(), authorize));
     // The documentation and the web remote's files hold no secrets, so they

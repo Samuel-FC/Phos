@@ -3,13 +3,19 @@
 //! their files change, and handed to the render thread; their status
 //! (missing, online-only, unreadable) is shown in the UI.
 //!
-//! Slideshow folders (M2-12) are listed and watched; of their slides only
-//! the ones around the slide shown are decoded, so a folder of hundreds of
-//! photos costs a handful of textures.
+//! Slideshow folders (M2-12) are listed and watched; what a followed folder
+//! holds goes to the engine (`slideshow.folder_sync`), which keeps a slide
+//! per image. Of a slideshow's own images only the slides around the one
+//! shown are decoded, so a folder of hundreds of photos costs a handful of
+//! textures.
 //!
 //! Videos (M2-06) get one player per source while a scene with them is on a
-//! program, a preview or fading out; the player follows the video's
-//! position in the live state.
+//! program, a preview or fading out (or a slide with them is shown or next,
+//! FB-10); the player follows the video's position in the live state.
+//!
+//! What only this side knows about slideshows (how long an
+//! until-its-video-ends slide's video plays) is reported to the engine
+//! with `slideshow.facts`.
 //!
 //! Live inputs (M7, [`crate::inputs`]), NDI outputs ([`crate::ndi_out`]) and
 //! DeckLink outputs ([`crate::decklink`])
@@ -20,11 +26,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use probs_core::Snapshot;
 use probs_core::clock;
-use probs_core::ids::{OutputId, ScreenId, SourceId, ThemeId};
-use probs_core::live::LiveState;
+use probs_core::command::Ref;
+use probs_core::ids::{OutputId, ScreenId, SlideId, SourceId, ThemeId};
+use probs_core::live::{LiveState, SlideFacts};
 use probs_core::model::{Project, SourceKind};
+use probs_core::slideshow::{SlideContent, SlideTime};
+use probs_core::{Command, Origin, Snapshot};
+use probs_media::audio::Peaks;
 use probs_media::video::PlayheadFn;
 use probs_media::{Listing, Playhead, SlideFolders, VideoEvent, VideoOpener, VideoPlayer};
 use probs_platform_macos::audio::AudioDevice;
@@ -33,8 +42,10 @@ use crate::decklink::{DeckLinkOutStatus, DeckLinkOutStatuses, DeckLinkOutputs};
 use crate::inputs::{
     DeviceLists, Devices, InputStatus, InputStatuses, Inputs, SoundIn, SoundStatuses,
 };
+use crate::live_sound::LiveSounds;
 use crate::ndi_out::{NdiOutStatus, NdiOutStatuses, NdiOutputs};
 use crate::sound::{Levels, Sound};
+use crate::stream_out::{StreamOutStatus, StreamOutStatuses, Streams};
 
 use crossbeam_channel::Sender;
 use probs_core::EngineHandle;
@@ -59,16 +70,30 @@ pub(crate) enum PlayStatus {
 
 pub(crate) type PlayStatuses = Arc<Mutex<HashMap<SourceId, PlayStatus>>>;
 
+/// Each sounding element's meter, shared with the UI (L-02).
+type SourceMeters = Arc<Mutex<HashMap<SourceId, Arc<dyn Peaks>>>>;
+
 pub(crate) struct Media {
     loader: Arc<ImageLoader>,
-    folders: Arc<SlideFolders>,
+    /// Owns the folder watcher; the follower thread holds it weakly.
+    _folders: Arc<SlideFolders>,
+    shapes: Arc<MediaShapes>,
     videos: PlayStatuses,
     audio_devices: Arc<Mutex<Vec<AudioDevice>>>,
     levels: Levels,
     inputs: InputStatuses,
     input_sounds: SoundStatuses,
+    /// How each Live sound element's input is doing (FB-41).
+    live_sounds: SoundStatuses,
+    /// Each sounding element's meter (L-02): the files playing, the live
+    /// inputs with their sound on, and the Live sound elements.
+    source_meters: SourceMeters,
+    /// The slideshow whose slide tiles show (FB-10b), and the slide being
+    /// edited: their images are decoded too.
+    slide_tiles: Arc<Mutex<Option<SlideTilesFor>>>,
     ndi_outputs: NdiOutStatuses,
     decklink_outputs: DeckLinkOutStatuses,
+    streams: StreamOutStatuses,
     devices: DeviceLists,
 }
 
@@ -78,6 +103,7 @@ impl Media {
         render: Sender<RenderMessage>,
         editor: Editor,
         repaint: EventLoopProxy<UserEvent>,
+        wanted_slides: crate::api_host::WantedSlides,
     ) -> Self {
         let decoder: Arc<dyn ImageDecoder> = Arc::new(probs_platform_macos::image::ImageIo);
         let cameras: Arc<dyn probs_media::Cameras> =
@@ -88,6 +114,7 @@ impl Media {
         let sound_statuses: SoundStatuses = Arc::default();
         let ndi_statuses: NdiOutStatuses = Arc::default();
         let decklink_statuses: DeckLinkOutStatuses = Arc::default();
+        let stream_statuses: StreamOutStatuses = Arc::default();
         let devices = DeviceLists::start(Arc::clone(&cameras), Arc::clone(&screens));
         let mut inputs = Inputs::new(
             cameras,
@@ -97,10 +124,23 @@ impl Media {
             Arc::clone(&input_statuses),
             Arc::clone(&sound_statuses),
         );
+        let live_statuses: SoundStatuses = Arc::default();
+        let source_meters: SourceMeters = Arc::default();
+        let mut live_sounds = LiveSounds::new(Arc::clone(&live_statuses));
+        let shared_meters = Arc::clone(&source_meters);
+        let slide_tiles: Arc<Mutex<Option<SlideTilesFor>>> = Arc::default();
+        let follow_tiles = Arc::clone(&slide_tiles);
         let mut ndi_outputs = NdiOutputs::new(render.clone(), Arc::clone(&ndi_statuses));
         let mut decklink_outputs =
             DeckLinkOutputs::new(render.clone(), Arc::clone(&decklink_statuses));
+        let mut streams =
+            Streams::new(render.clone(), engine.clone(), Arc::clone(&stream_statuses));
         let opener: Arc<dyn VideoOpener> = Arc::new(probs_platform_macos::video::AvFoundation);
+        let shapes = Arc::new(MediaShapes {
+            decoder: Arc::clone(&decoder),
+            opener: Arc::clone(&opener),
+            known: Mutex::default(),
+        });
         let videos: PlayStatuses = Arc::default();
         let audio_devices: Arc<Mutex<Vec<AudioDevice>>> = Arc::default();
         let levels: Levels = Arc::default();
@@ -119,16 +159,9 @@ impl Media {
             repaint: repaint.clone(),
             playing: HashMap::new(),
         };
-        let to_render = render.clone();
-        let folder_repaint = repaint.clone();
         let follow_repaint = repaint.clone();
-        let folders = Arc::new(SlideFolders::start(Box::new(move |folder, files| {
-            let _ = to_render.send(RenderMessage::SlideFolder {
-                folder: folder.to_path_buf(),
-                files,
-            });
-            let _ = folder_repaint.send_event(UserEvent::Repaint(Duration::ZERO));
-        })));
+        // A folder listed anew is synced on the follower's next look.
+        let folders = Arc::new(SlideFolders::start(Box::new(|_, _| {})));
         let loader = Arc::new(ImageLoader::start(
             decoder,
             Box::new(move |update| match update {
@@ -161,6 +194,9 @@ impl Media {
             .spawn(move || {
                 let mut last_images = BTreeSet::new();
                 let mut last_folders = BTreeSet::new();
+                // The length of each video seen, so a slide keeps its time
+                // after its player stops.
+                let mut lengths = HashMap::new();
                 loop {
                     let (Some(loader), Some(folders)) =
                         (weak_loader.upgrade(), weak_folders.upgrade())
@@ -173,21 +209,52 @@ impl Media {
                         folders.set_wanted(wanted_folders.iter().cloned());
                         last_folders = wanted_folders;
                     }
-                    let images = Renderer::wanted_images(
-                        &snap.project,
-                        &snap.live,
-                        &folders.listings(),
-                        clock::now_ms(),
-                    );
+                    sync_folders(&follower, &snap, &folders.listings());
+                    let mut images =
+                        Renderer::wanted_images(&snap.project, &snap.live, clock::now_ms());
+                    // The images of the slides in the slide tiles (FB-10b)
+                    // and of the slide being edited.
+                    let tiles = *follow_tiles.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some((source, editing)) = tiles {
+                        images.extend(Renderer::slide_thumb_images(&snap.project, source));
+                        if let Some(slide) = editing.and_then(|id| {
+                            match snap.project.sources.get(&source).map(|s| &s.kind) {
+                                Some(SourceKind::Slideshow(show)) => show.slide(id),
+                                _ => None,
+                            }
+                        }) {
+                            images.extend(Renderer::slide_images(&snap.project, slide));
+                        }
+                    }
+                    // The slides a remote asked pictures of (FB-47).
+                    images.extend(remote_slide_images(&snap.project, &wanted_slides));
                     if images != last_images {
                         loader.set_wanted(images.iter().cloned());
                         last_images = images;
                     }
                     players.follow(&snap);
+                    report_slide_facts(&follower, &snap, &players, &mut lengths);
                     let changed = inputs.follow(&snap)
+                        | live_sounds.follow(&snap)
                         | ndi_outputs.follow(&snap)
-                        | decklink_outputs.follow(&snap);
-                    sound.follow(&snap, &ndi_outputs.buses(), &inputs.voices());
+                        | decklink_outputs.follow(&snap)
+                        | streams.follow(&snap);
+                    let mut voices = inputs.voices();
+                    voices.extend(
+                        live_sounds
+                            .voices()
+                            .iter()
+                            .map(|(id, voice)| (*id, Arc::clone(voice))),
+                    );
+                    let mut buses = ndi_outputs.buses();
+                    buses.extend(streams.buses());
+                    sound.follow(&snap, &buses, &voices);
+                    let mut meters: HashMap<SourceId, Arc<dyn Peaks>> = voices
+                        .into_iter()
+                        .map(|(id, voice)| (id, voice as Arc<dyn Peaks>))
+                        .collect();
+                    meters.extend(sound.meters());
+                    *shared_meters.lock().unwrap_or_else(PoisonError::into_inner) = meters;
                     if changed {
                         let _ = follow_repaint.send_event(UserEvent::Repaint(Duration::ZERO));
                     }
@@ -202,14 +269,19 @@ impl Media {
             });
         Self {
             loader,
-            folders,
+            _folders: folders,
+            shapes,
             videos,
             audio_devices,
             levels,
             inputs: input_statuses,
             input_sounds: sound_statuses,
+            live_sounds: live_statuses,
+            source_meters,
+            slide_tiles,
             ndi_outputs: ndi_statuses,
             decklink_outputs: decklink_statuses,
+            streams: stream_statuses,
             devices,
         }
     }
@@ -222,17 +294,55 @@ impl Media {
             .clone()
     }
 
-    /// How each camera's sound is doing, while it plays.
+    /// How each camera's sound is doing while it plays, and each Live sound
+    /// element's input.
     pub(crate) fn input_sounds(&self) -> HashMap<SourceId, SoundIn> {
-        self.input_sounds
+        let mut sounds = self
+            .input_sounds
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .clone();
+        sounds.extend(
+            self.live_sounds
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .map(|(id, status)| (*id, status.clone())),
+        );
+        sounds
+    }
+
+    /// Decodes the images of the slides of a slideshow for its slide tiles
+    /// (FB-10b) and of the slide being edited, or stops.
+    pub(crate) fn set_slide_tiles(&self, source: Option<SlideTilesFor>) {
+        *self
+            .slide_tiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = source;
+    }
+
+    /// Each sounding element's peak level (left, right; 0–1, after its
+    /// level) since the last call. One reader: the UI, once a frame.
+    pub(crate) fn take_source_levels(&self) -> HashMap<SourceId, [f32; 2]> {
+        self.source_meters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, voice)| (*id, voice.take_peaks()))
+            .collect()
     }
 
     /// How each engaged NDI output is doing.
     pub(crate) fn ndi_statuses(&self) -> HashMap<OutputId, NdiOutStatus> {
         self.ndi_outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// How each started livestream is doing.
+    pub(crate) fn stream_statuses(&self) -> HashMap<OutputId, StreamOutStatus> {
+        self.streams
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -288,13 +398,62 @@ impl Media {
             .collect()
     }
 
-    /// The images of every slideshow folder, in show order.
-    pub(crate) fn slide_folders(&self) -> HashMap<PathBuf, Listing> {
-        self.folders.listings()
+    /// Reads the shape of images and videos being placed (FB-44).
+    pub(crate) fn shapes(&self) -> Arc<dyn crate::workspace::ShapeReader> {
+        Arc::clone(&self.shapes) as Arc<dyn crate::workspace::ShapeReader>
     }
 
     pub(crate) fn statuses(&self) -> HashMap<PathBuf, MediaStatus> {
         self.loader.statuses()
+    }
+}
+
+/// Reads the shape of image and video files when they are placed (FB-44),
+/// remembered per file until it changes. Online-only files aren't read
+/// (that would download them).
+struct MediaShapes {
+    decoder: Arc<dyn ImageDecoder>,
+    opener: Arc<dyn VideoOpener>,
+    known: Mutex<HashMap<PathBuf, KnownShape>>,
+}
+
+/// A file's shape, with the modification time and length it was read at.
+type KnownShape = (std::time::SystemTime, u64, [u32; 2]);
+
+impl crate::workspace::ShapeReader for MediaShapes {
+    fn shape(&self, kind: &SourceKind) -> Option<[u32; 2]> {
+        let (path, video) = match kind {
+            SourceKind::Image { path } => (path, false),
+            SourceKind::Video { path, .. } => (path, true),
+            _ => return None,
+        };
+        let meta = std::fs::metadata(path).ok()?;
+        let stamp = (meta.modified().ok()?, meta.len());
+        let known = |k: &Self| {
+            k.known
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(path)
+                .filter(|(modified, len, _)| (*modified, *len) == stamp)
+                .map(|(_, _, shape)| *shape)
+        };
+        if let Some(shape) = known(self) {
+            return Some(shape);
+        }
+        if self.decoder.is_online_only(path) {
+            return None;
+        }
+        let shape = if video {
+            let info = self.opener.open(path, 0).ok()?.info();
+            [info.width, info.height]
+        } else {
+            self.decoder.shape(path)?
+        };
+        self.known
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.clone(), (stamp.0, stamp.1, shape));
+        Some(shape)
     }
 }
 
@@ -408,17 +567,146 @@ fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<(SourceId, Them
                     shown.insert((item.source, key), path.clone());
                 }
             }
+            // The videos of the slides shown and the next one (FB-10;
+            // themes change nothing on a slide).
+            for item in probs_core::live::slide_layers(project, live, &instance.items, now, true) {
+                if let Some(SourceKind::Video { path, .. }) =
+                    project.sources.get(&item.source).map(|s| &s.kind)
+                {
+                    shown.insert((item.source, ThemeId::DEFAULT), path.clone());
+                }
+            }
         }
     }
     shown
 }
 
+/// A slideshow whose slide tiles show, and the slide of it being edited.
+pub(crate) type SlideTilesFor = (SourceId, Option<SlideId>);
+
+/// The images of the slides a remote asked pictures of lately (FB-47);
+/// older requests are forgotten.
+fn remote_slide_images(
+    project: &probs_core::model::Project,
+    wanted: &crate::api_host::WantedSlides,
+) -> Vec<PathBuf> {
+    let mut wanted = wanted.lock().unwrap_or_else(PoisonError::into_inner);
+    wanted.retain(|_, asked| asked.elapsed() < crate::api_host::WANTED_SLIDE_KEEP);
+    wanted
+        .keys()
+        .filter_map(
+            |(source, slide)| match project.sources.get(source).map(|s| &s.kind) {
+                Some(SourceKind::Slideshow(show)) => show.slide(*slide),
+                _ => None,
+            },
+        )
+        .flat_map(|slide| Renderer::slide_images(project, slide))
+        .collect()
+}
+
+/// Tells the engine what each followed folder holds now (slideshow
+/// feedback), when it differs from what the slideshow knows. A folder that
+/// isn't there (Dropbox not synced, another Mac) is left alone: its slides
+/// stay.
+fn sync_folders(engine: &EngineHandle, snap: &Snapshot, folders: &HashMap<PathBuf, Listing>) {
+    for source in snap.project.sources.values() {
+        let SourceKind::Slideshow(show) = &source.kind else {
+            continue;
+        };
+        for followed in &show.follows {
+            let Some(listing) = folders.get(&followed.folder) else {
+                continue;
+            };
+            if !followed.folder.is_dir() {
+                continue;
+            }
+            let files: Vec<String> = listing
+                .iter()
+                .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .collect();
+            let same = files.len() == followed.known.len()
+                && files.iter().all(|f| followed.known.contains(f));
+            if !same {
+                engine.send(
+                    Command::SlideshowFolderSync {
+                        source: Ref::from(source.id),
+                        folder: followed.folder.clone(),
+                        files,
+                    },
+                    Origin::Internal,
+                );
+            }
+        }
+    }
+}
+
+/// Tells the engine what changed in what only the media side knows about
+/// each slideshow (FB-10): how long the first video of each
+/// until-its-video-ends slide plays (trimmed).
+fn report_slide_facts(
+    engine: &EngineHandle,
+    snap: &Snapshot,
+    players: &Players,
+    lengths: &mut HashMap<(SourceId, PathBuf), u64>,
+) {
+    let project = &snap.project;
+    {
+        let statuses = players
+            .statuses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for ((id, _), (path, _)) in &players.playing {
+            if let Some(PlayStatus::Ready { duration_ms }) = statuses.get(id) {
+                lengths.insert((*id, path.clone()), *duration_ms);
+            }
+        }
+    }
+    for source in project.sources.values() {
+        let SourceKind::Slideshow(show) = &source.kind else {
+            continue;
+        };
+        let mut facts = SlideFacts::default();
+        for slide in &show.slides {
+            match &slide.content {
+                SlideContent::Designed { items }
+                    if matches!(slide.time, SlideTime::UntilVideoEnds) =>
+                {
+                    let length = items.iter().filter(|i| i.visible).find_map(|item| {
+                        let SourceKind::Video { path, playback, .. } =
+                            &project.sources.get(&item.source)?.kind
+                        else {
+                            return None;
+                        };
+                        let duration = lengths.get(&(item.source, path.clone()))?;
+                        Some(playback.length(*duration))
+                    });
+                    if let Some(ms) = length.filter(|ms| *ms > 0) {
+                        facts.video_ms.insert(slide.id, ms);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let known = snap.live.slide_facts.get(&source.id);
+        if known.unwrap_or(&SlideFacts::default()) != &facts {
+            engine.send(
+                Command::SlideshowFacts {
+                    source: Ref::from(source.id),
+                    facts,
+                },
+                Origin::Internal,
+            );
+        }
+    }
+}
+
 /// Where a video or audio element should be, from the live state: what its
-/// picture and sound players follow.
+/// picture and sound players follow. A video on a slide counts from when
+/// its slide came up (FB-10).
 pub(crate) fn playhead(engine: EngineHandle, id: SourceId) -> PlayheadFn {
     Box::new(move || {
         let snap = engine.snapshot();
-        let state = snap.live.media(id);
+        let state = probs_core::live::media_state(&snap.project, &snap.live, id, clock::now_ms());
         let mut head = Playhead {
             media_ms: state.media_ms(clock::now_ms()),
             playing: state.playing,

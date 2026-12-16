@@ -21,16 +21,36 @@ impl Workspace {
     /// its input yet, chosen afterwards in the Inspector. Returns the
     /// element to make: its name and kind.
     pub(super) fn input_menus(&mut self, ui: &mut egui::Ui) -> Option<(String, SourceKind)> {
-        ui.button(t("kind-live-video"))
+        let video = ui
+            .button(t("kind-live-video"))
             .on_hover_text(t("live-video-element-hint"))
             .clicked()
             .then(|| {
-                ui.close();
                 (
                     t("kind-live-video").to_owned(),
                     SourceKind::NoInput { sound: false },
                 )
-            })
+            });
+        // FB-41: sound from a Mac sound input (Dante Virtual Soundcard).
+        let sound = ui
+            .button(t("kind-live-sound"))
+            .on_hover_text(t("live-sound-element-hint"))
+            .clicked()
+            .then(|| {
+                (
+                    t("kind-live-sound").to_owned(),
+                    SourceKind::LiveSound {
+                        input: String::new(),
+                        name: String::new(),
+                        channels: [0, 1],
+                    },
+                )
+            });
+        let made = video.or(sound);
+        if made.is_some() {
+            ui.close();
+        }
+        made
     }
 
     /// A live video element's input (one picker for every kind), its

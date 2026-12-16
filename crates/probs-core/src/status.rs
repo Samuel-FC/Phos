@@ -10,9 +10,12 @@ use serde::{Deserialize, Serialize};
 use crate::bible::RefStyle;
 use crate::command::Presenting;
 use crate::engine::Snapshot;
-use crate::ids::{EntryId, MessageId, SceneId, ScreenId, SectionId, SongId, ThemeId, TimerId};
+use crate::ids::{
+    EntryId, MessageId, OutputId, SceneId, ScreenId, SectionId, SlideId, SongId, SourceId, ThemeId,
+    TimerId,
+};
 use crate::live::Panic;
-use crate::model::{Mode, SceneSection, Theme, TimerKind};
+use crate::model::{Mode, Project, SceneSection, SourceKind, Theme, TimerKind};
 use crate::props::Rgba;
 use crate::timers::{self, TimeFormat};
 
@@ -42,6 +45,57 @@ pub struct Status {
     /// The theme on air.
     #[serde(default)]
     pub theme: ThemeId,
+    /// The slideshows, by name (FB-10).
+    #[serde(default)]
+    pub slideshows: Vec<SlideshowStatus>,
+    /// This Mac's livestreams (L-03), in output order.
+    #[serde(default)]
+    pub streams: Vec<StreamStatus>,
+}
+
+/// A livestream: whether it runs and how it is doing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamStatus {
+    pub id: OutputId,
+    pub name: String,
+    pub screen: ScreenId,
+    /// Started (`stream.start`) and not stopped.
+    pub streaming: bool,
+    /// How it is doing while it runs (connecting, live since, reconnecting
+    /// and why).
+    #[serde(default)]
+    pub report: Option<crate::outputs::StreamReport>,
+}
+
+/// A slideshow: its slides by name, the one shown and whether it plays.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SlideshowStatus {
+    pub id: SourceId,
+    pub name: String,
+    /// In the slideshow's order.
+    pub slides: Vec<SlideshowSlideStatus>,
+    /// The slide shown (in `slides`); `None` when it shows nothing.
+    pub slide: Option<usize>,
+    /// Moves on by itself.
+    pub playing: bool,
+    /// In a scene on some screen's program.
+    pub on_air: bool,
+    /// Its place among the slideshows used in scenes (FB-47): by scene,
+    /// then screen, then layer from the top; each slideshow once. `None`:
+    /// in no scene.
+    #[serde(default)]
+    pub order: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SlideshowSlideStatus {
+    pub id: SlideId,
+    /// Its own name, else its folder's, its image's or "Slide n".
+    pub name: String,
+    /// Changes when the slide or one of its elements changes, so a remote
+    /// knows to fetch its thumbnail again (FB-47).
+    #[serde(default)]
+    pub rev: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -246,7 +300,108 @@ pub fn status(snapshot: &Snapshot, now_ms: u64, wall_ms: u64) -> Status {
         .chain(project.themes.iter().cloned())
         .collect(),
         theme: live.theme,
+        slideshows: slideshows(snapshot, now_ms),
+        streams: snapshot
+            .outputs
+            .bindings
+            .iter()
+            .filter(|b| matches!(b.target, crate::outputs::OutputTarget::Stream { .. }))
+            .filter(|b| project.screen(b.screen).is_some())
+            .map(|b| StreamStatus {
+                id: b.id,
+                name: b.target.name().to_owned(),
+                screen: b.screen,
+                streaming: live.streaming.contains(&b.id),
+                report: live.stream_states.get(&b.id).cloned(),
+            })
+            .collect(),
     }
+}
+
+fn slideshows(snapshot: &Snapshot, now_ms: u64) -> Vec<SlideshowStatus> {
+    let project = &snapshot.project;
+    let live = &snapshot.live;
+    let order = slideshow_order(project);
+    let mut shows: Vec<SlideshowStatus> = project
+        .sources
+        .values()
+        .filter_map(|source| {
+            let SourceKind::Slideshow(show) = &source.kind else {
+                return None;
+            };
+            let steps = show.timeline(live.slide_facts.get(&source.id));
+            let state = live.slideshow(source.id);
+            let pos = state.at(now_ms, &steps);
+            let on_air = project.screens.iter().any(|screen| {
+                live.screen(screen.id)
+                    .program
+                    .and_then(|scene| screen.instances.get(&scene))
+                    .is_some_and(|i| i.items.iter().any(|i| i.visible && i.source == source.id))
+            });
+            Some(SlideshowStatus {
+                id: source.id,
+                name: source.name.clone(),
+                slides: show
+                    .slides
+                    .iter()
+                    .enumerate()
+                    .map(|(i, slide)| SlideshowSlideStatus {
+                        id: slide.id,
+                        name: slide.label(i),
+                        rev: slide_rev(project, slide),
+                    })
+                    .collect(),
+                slide: crate::live::slide_index(pos.current, steps.len()).map(|i| steps[i].slide),
+                playing: state.playing,
+                on_air,
+                order: order.iter().position(|id| *id == source.id),
+            })
+        })
+        .collect();
+    shows.sort_by_key(|s| s.name.to_lowercase());
+    shows
+}
+
+/// The slideshows used in scenes, in the order the remote lists them
+/// (FB-47): scene by scene, each screen from the left, each scene's layers
+/// from the top.
+fn slideshow_order(project: &Project) -> Vec<SourceId> {
+    let mut order = Vec::new();
+    for scene in &project.scenes {
+        for screen in &project.screens {
+            let Some(instance) = screen.instances.get(&scene.id) else {
+                continue;
+            };
+            for item in instance.items.iter().rev() {
+                let slideshow = matches!(
+                    project.sources.get(&item.source).map(|s| &s.kind),
+                    Some(SourceKind::Slideshow(_))
+                );
+                if slideshow && !order.contains(&item.source) {
+                    order.push(item.source);
+                }
+            }
+        }
+    }
+    order
+}
+
+/// A slide's revision: a hash of the slide and of the elements its layers
+/// show. Stable while nothing about the slide changes.
+pub fn slide_rev(project: &Project, slide: &crate::slideshow::Slide) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(slide)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    for item in slide.items() {
+        if let Some(source) = project.sources.get(&item.source) {
+            serde_json::to_string(source)
+                .unwrap_or_default()
+                .hash(&mut hasher);
+        }
+    }
+    format!("{:016x}", hasher.finish())
 }
 
 fn lyrics(snapshot: &Snapshot) -> LyricsStatus {
@@ -398,5 +553,103 @@ mod tests {
         assert_eq!(status.bible, BibleStatus::default());
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["lyrics"]["song"]["title"], "Morning Light");
+    }
+
+    #[test]
+    fn slideshows_list_their_slides_by_name() {
+        let mut project = crate::model::Project::default();
+        let show = crate::slideshow::Slideshow::new(vec![
+            crate::slideshow::Slide::new(crate::slideshow::SlideContent::Designed {
+                items: Vec::new(),
+            }),
+            crate::slideshow::Slide {
+                image: Some(crate::slideshow::SlideImage {
+                    file: "/Media/Photos/Welcome.jpg".into(),
+                    followed: true,
+                }),
+                ..crate::slideshow::Slide::new(crate::slideshow::SlideContent::Designed {
+                    items: Vec::new(),
+                })
+            },
+        ]);
+        let source = crate::model::Source::new("Announcements", SourceKind::Slideshow(show));
+        let id = source.id;
+        project.sources.insert(id, source);
+        let snapshot = Snapshot {
+            project,
+            ..Snapshot::default()
+        };
+        let status = status(&snapshot, 1_000, 0);
+        let show = &status.slideshows[0];
+        assert_eq!(show.id, id);
+        let names: Vec<&str> = show.slides.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Slide 1", "Welcome"], "an image slide by its file");
+        assert_eq!(show.slide, Some(0));
+        assert!(show.playing && !show.on_air);
+    }
+
+    /// FB-47: the remote lists the slideshows used in scenes by scene, then
+    /// screen, then layer from the top, each once; a slide's revision
+    /// changes with the slide.
+    #[test]
+    fn slideshows_are_ordered_as_the_scenes_use_them() {
+        use crate::slideshow::{Slide, SlideContent, Slideshow};
+        let mut project = crate::model::Project::default();
+        let mut live = crate::live::LiveState::default();
+        for name in ["A", "B", "C", "Unused"] {
+            let slides = vec![Slide::new(SlideContent::Designed { items: Vec::new() })];
+            let source =
+                crate::model::Source::new(name, SourceKind::Slideshow(Slideshow::new(slides)));
+            project.sources.insert(source.id, source);
+        }
+        for json in [
+            r#"{"type":"screen.create","name":"Left"}"#,
+            r#"{"type":"screen.create","name":"Right"}"#,
+            r#"{"type":"scene.create","name":"One"}"#,
+            r#"{"type":"scene.create","name":"Two"}"#,
+            r#"{"type":"item.add","screen":"Right","scene":"One","source":"C"}"#,
+            r#"{"type":"item.add","screen":"Left","scene":"Two","source":"A"}"#,
+            r#"{"type":"item.add","screen":"Left","scene":"One","source":"B"}"#,
+            r#"{"type":"item.add","screen":"Left","scene":"One","source":"A"}"#,
+        ] {
+            let command: crate::command::Command = serde_json::from_str(json).unwrap();
+            crate::apply::apply(&mut project, &mut live, &command).unwrap();
+        }
+        let status_of = |project: &crate::model::Project| {
+            let snapshot = Snapshot {
+                project: project.clone(),
+                ..Snapshot::default()
+            };
+            status(&snapshot, 0, 0).slideshows
+        };
+        let shows = status_of(&project);
+        let order: std::collections::BTreeMap<&str, Option<usize>> =
+            shows.iter().map(|s| (s.name.as_str(), s.order)).collect();
+        assert_eq!(
+            order,
+            std::collections::BTreeMap::from([
+                ("A", Some(0)),
+                ("B", Some(1)),
+                ("C", Some(2)),
+                ("Unused", None)
+            ])
+        );
+
+        let a = shows.iter().find(|s| s.name == "A").unwrap();
+        let rev = a.slides[0].rev.clone();
+        assert_eq!(rev.len(), 16);
+        assert_eq!(
+            status_of(&project)[0].slides[0].rev,
+            shows[0].slides[0].rev,
+            "stable"
+        );
+        if let Some(SourceKind::Slideshow(show)) =
+            project.sources.get_mut(&a.id).map(|s| &mut s.kind)
+        {
+            show.slides[0].name = Some("Renamed".into());
+        }
+        let renamed = status_of(&project);
+        let a = renamed.iter().find(|s| s.name == "A").unwrap();
+        assert_ne!(a.slides[0].rev, rev);
     }
 }

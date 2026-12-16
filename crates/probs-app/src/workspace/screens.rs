@@ -20,16 +20,18 @@ use probs_core::Snapshot;
 use probs_core::command::{Command, Ref};
 use probs_core::ids::{OutputId, ScreenId, SourceId};
 use probs_core::model::{FrameRate, Mode, ModeOverride, Screen, SourceKind};
-use probs_core::outputs::{OutputBinding, OutputTarget};
+use probs_core::outputs::{DeckLinkPlacement, OutputBinding, OutputTarget, YOUTUBE_RTMPS};
 use probs_platform_macos::audio::AudioDevice;
 
 use super::screen_header::OutputState;
 use super::{
-    DisplayChoice, Workspace, inputs, render_stats, screen_update, text_field, transition_editor,
+    DisplayChoice, Workspace, inputs, render_stats, screen_update, text_field, text_field_wide,
+    transition_editor,
 };
 use crate::decklink::{self, DeckLinkOutStatus, Driver};
 use crate::i18n::{t, tf};
 use crate::ndi_out::NdiOutStatus;
+use crate::stream_out::{StreamHealth, StreamOutStatus};
 use crate::theme::palette;
 
 /// The width of the left column (SCREENS and THIS MAC).
@@ -352,6 +354,7 @@ impl Workspace {
             ndi_status: &self.ndi_status,
             decklink: &self.devices.decklink,
             decklink_status: &self.decklink_status,
+            stream_status: &self.stream_status,
         };
         outputs_editor(ui, snap, screen.id, &choices, &mut commands);
         ui.add_space(18.0);
@@ -409,7 +412,7 @@ impl Workspace {
             ui.spacing_mut().item_spacing.x = 20.0;
             field(ui, t("name"), |ui| {
                 let key = egui::Id::unique(("screen-name", screen.id));
-                if let Some(name) = text_field(ui, key, &screen.name)
+                if let Some(name) = text_field(ui, key, &screen.name, false)
                     && let Command::ScreenUpdate { name: n, .. } = &mut update
                 {
                     *n = Some(name);
@@ -652,6 +655,7 @@ struct OutputChoices<'a> {
     ndi_status: &'a HashMap<OutputId, NdiOutStatus>,
     decklink: &'a Driver,
     decklink_status: &'a HashMap<OutputId, DeckLinkOutStatus>,
+    stream_status: &'a HashMap<OutputId, StreamOutStatus>,
 }
 
 /// OUTPUTS: a row per output (or "Placeholder" when there are none), then
@@ -750,7 +754,20 @@ fn output_row(
             None,
             choices.decklink.device(device).is_some(),
         ),
+        OutputTarget::Stream {
+            width,
+            height,
+            video_kbps,
+            ..
+        } => (
+            t("output-kind-stream"),
+            binding.target.name().to_owned(),
+            Some(format!("{width}×{height} · {video_kbps} kbps")),
+            true,
+        ),
     };
+    let stream = matches!(binding.target, OutputTarget::Stream { .. });
+    let streaming = snap.live.streaming.contains(&binding.id);
     egui::Frame::NONE
         .fill(palette::BG_APP)
         .stroke(Stroke::new(1.0, palette::BORDER))
@@ -774,8 +791,31 @@ fn output_row(
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if ui.small_button("×").on_hover_text(t("remove")).clicked() {
+                    if ui
+                        .add_enabled(!streaming, egui::Button::new("×").small())
+                        .on_hover_text(t("remove"))
+                        .on_disabled_hover_text(t("stream-remove-running"))
+                        .clicked()
+                    {
+                        if stream {
+                            probs_platform_macos::keychain::forget_stream_key(
+                                &binding.id.to_string(),
+                            );
+                        }
                         commands.push(Command::OutputRemove { output: binding.id });
+                    }
+                    if stream {
+                        stream_toggle(ui, binding.id, streaming, commands);
+                        stream_state(ui, binding.id, streaming, choices);
+                        if let Some(detail) = &detail {
+                            ui.label(
+                                RichText::new(detail)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(palette::TEXT_DIM),
+                            );
+                        }
+                        return;
                     }
                     let toggle = if engaged {
                         t("output-disengage")
@@ -811,7 +851,274 @@ fn output_row(
                     }
                 });
             });
+            if stream {
+                stream_settings(ui, binding, streaming, commands);
+            }
         });
+}
+
+/// Start stream, or Stop stream behind a confirm (viewers see it end).
+fn stream_toggle(
+    ui: &mut egui::Ui,
+    output: OutputId,
+    streaming: bool,
+    commands: &mut Vec<Command>,
+) {
+    if !streaming {
+        if ui
+            .button(t("stream-start"))
+            .on_hover_text(t("stream-start-hint"))
+            .clicked()
+        {
+            commands.push(Command::StreamStart {
+                screen: None,
+                output: Some(output),
+            });
+        }
+        return;
+    }
+    ui.menu_button(t("stream-stop"), |ui| {
+        ui.label(RichText::new(t("stream-stop-question")).strong());
+        let stop = egui::Button::new(
+            RichText::new(t("stream-stop-confirm"))
+                .color(Color32::WHITE)
+                .strong(),
+        )
+        .fill(palette::LIVE);
+        if ui.add(stop).clicked() {
+            commands.push(Command::StreamStop {
+                screen: None,
+                output: Some(output),
+            });
+            ui.close();
+        }
+    });
+}
+
+/// "Off", "No stream key", "Connecting…", "Live 0:12:34 · 6012 kbps" or
+/// "Reconnecting", right to left, coloured as the screen's stream icon:
+/// green when it streams well, orange on a bad connection, red without one.
+fn stream_state(ui: &mut egui::Ui, output: OutputId, streaming: bool, choices: &OutputChoices<'_>) {
+    if !streaming {
+        state_label(ui, t("output-off"), palette::TEXT_DIM);
+        return;
+    }
+    let status = choices.stream_status.get(&output);
+    let colour = stream_colour(status.map(StreamOutStatus::health));
+    match status {
+        Some(StreamOutStatus::Live { since, kbps, .. }) => {
+            if *kbps > 0 {
+                ui.label(
+                    RichText::new(tf("stream-kbps", &[("kbps", &kbps.to_string())]))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+            }
+            let time = stream_time(since.elapsed().as_secs());
+            let live = tf("stream-live", &[("time", &time)]);
+            state_label(ui, &live, colour);
+            if colour == palette::ORANGE {
+                ui.label(RichText::new(t("stream-poor")).small().color(colour))
+                    .on_hover_text(t("stream-poor-hint"));
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        Some(StreamOutStatus::Reconnecting(why)) => {
+            ui.label(
+                RichText::new(t("stream-reconnecting"))
+                    .size(12.0)
+                    .strong()
+                    .color(colour),
+            )
+            .on_hover_text(why);
+            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 4.0, colour);
+        }
+        Some(StreamOutStatus::NoKey) => state_label(ui, t("stream-no-key"), colour),
+        Some(StreamOutStatus::Failed(why)) => state_label(ui, why, colour),
+        Some(StreamOutStatus::Connecting) | None => {
+            state_label(ui, t("stream-connecting"), colour);
+        }
+    }
+}
+
+/// A started stream's colour by its health; `None` (no news yet) is
+/// connecting.
+pub(super) fn stream_colour(health: Option<StreamHealth>) -> Color32 {
+    match health {
+        Some(StreamHealth::Good) => palette::ON_AIR,
+        Some(StreamHealth::Starting | StreamHealth::Poor) | None => palette::ORANGE,
+        Some(StreamHealth::Down) => palette::ALERT,
+    }
+}
+
+/// "12:34" or "1:02:03".
+pub(super) fn stream_time(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// The sizes a livestream offers.
+const STREAM_SIZES: [(u32, u32); 3] = [(1280, 720), (1920, 1080), (3840, 2160)];
+
+/// A livestream's settings under its row: name, server, key (kept in the
+/// Keychain, never sent as a command), size and bitrates. The server, size
+/// and bitrates are fixed while it runs.
+fn stream_settings(
+    ui: &mut egui::Ui,
+    binding: &OutputBinding,
+    streaming: bool,
+    commands: &mut Vec<Command>,
+) {
+    let OutputTarget::Stream {
+        name,
+        server,
+        width,
+        height,
+        video_kbps,
+        audio_kbps,
+    } = &binding.target
+    else {
+        return;
+    };
+    let update = |target: OutputTarget| Command::OutputUpdate {
+        output: binding.id,
+        target,
+    };
+    let current = binding.target.clone();
+    let dim = |text: &str| RichText::new(text).size(12.0).color(palette::TEXT_DIM);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(dim(t("stream-name")));
+        let id = egui::Id::unique(("stream-name", binding.id));
+        if let Some(new) = text_field(ui, id, name, true) {
+            let mut target = current.clone();
+            if let OutputTarget::Stream { name, .. } = &mut target {
+                *name = new;
+            }
+            commands.push(update(target));
+        }
+        ui.label(dim(t("stream-server")))
+            .on_hover_text(t("stream-server-hint"));
+        ui.add_enabled_ui(!streaming, |ui| {
+            let id = egui::Id::unique(("stream-server", binding.id));
+            if let Some(new) = text_field_wide(ui, id, server, false, 300.0) {
+                let mut target = current.clone();
+                if let OutputTarget::Stream { server, .. } = &mut target {
+                    *server = new.trim().to_owned();
+                }
+                commands.push(update(target));
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(dim(t("stream-key")))
+            .on_hover_text(t("stream-key-hint"));
+        stream_key_field(ui, binding.id);
+        ui.add_space(8.0);
+        ui.add_enabled_ui(!streaming, |ui| {
+            ui.label(dim(t("stream-size")));
+            let mut size = (*width, *height);
+            egui::ComboBox::from_id_salt(("stream-size", binding.id))
+                .width(110.0)
+                .selected_text(format!("{}×{}", size.0, size.1))
+                .show_ui(ui, |ui| {
+                    for choice in STREAM_SIZES {
+                        ui.selectable_value(
+                            &mut size,
+                            choice,
+                            format!("{}×{}", choice.0, choice.1),
+                        );
+                    }
+                });
+            let mut video = *video_kbps;
+            ui.label(dim(t("stream-video")));
+            ui.add(
+                egui::DragValue::new(&mut video)
+                    .range(1000..=51_000)
+                    .speed(50.0)
+                    .suffix(" kbps"),
+            )
+            .on_hover_text(t("stream-video-hint"));
+            let mut audio = *audio_kbps;
+            ui.label(dim(t("stream-audio")));
+            egui::ComboBox::from_id_salt(("stream-audio", binding.id))
+                .width(90.0)
+                .selected_text(format!("{audio} kbps"))
+                .show_ui(ui, |ui| {
+                    for choice in [96, 128, 160, 192, 256, 320] {
+                        ui.selectable_value(&mut audio, choice, format!("{choice} kbps"));
+                    }
+                });
+            if (size, video, audio) != ((*width, *height), *video_kbps, *audio_kbps) {
+                commands.push(update(OutputTarget::Stream {
+                    name: name.clone(),
+                    server: server.clone(),
+                    width: size.0,
+                    height: size.1,
+                    video_kbps: video,
+                    audio_kbps: audio,
+                }));
+            }
+        });
+    });
+}
+
+/// The stream key: a hidden field that saves to the Keychain on Enter or
+/// when it loses focus, and says whether a key is saved. The key never
+/// leaves this Mac's Keychain except to the stream's server.
+fn stream_key_field(ui: &mut egui::Ui, output: OutputId) {
+    let id = egui::Id::unique(("stream-key", output));
+    let saved_id = id.with("saved");
+    let account = output.to_string();
+    // Whether a key is saved, read once (the Keychain is not read every
+    // frame).
+    let saved = ui
+        .data(|d| d.get_temp::<bool>(saved_id))
+        .unwrap_or_else(|| {
+            let saved = probs_platform_macos::keychain::stream_key(&account).is_some();
+            ui.data_mut(|d| d.insert_temp(saved_id, saved));
+            saved
+        });
+    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+    let hint = if saved {
+        t("stream-key-saved")
+    } else {
+        t("stream-key-paste")
+    };
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .password(true)
+            .hint_text(hint)
+            .desired_width(200.0),
+    );
+    let enter = response.lost_focus();
+    if enter && !text.trim().is_empty() {
+        match probs_platform_macos::keychain::set_stream_key(&account, &text) {
+            Ok(()) => {
+                ui.data_mut(|d| d.insert_temp(saved_id, true));
+            }
+            Err(why) => tracing::warn!(%why, "the stream key was not saved"),
+        }
+        text.clear();
+    }
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    if saved {
+        ui.label(RichText::new("✓").color(palette::PREVIEW))
+            .on_hover_text(t("stream-key-saved-hint"));
+    }
 }
 
 /// The state of an output on its row: a dot and "On air" (with an NDI
@@ -859,11 +1166,17 @@ fn output_state(
                     )
                     .on_hover_text(t("decklink-missed-hint"));
                 }
-                state_label(
-                    ui,
-                    &tf("decklink-playing", &[("mode", mode)]),
-                    palette::PREVIEW,
-                );
+                let mut shown = tf("decklink-playing", &[("mode", mode)]);
+                if matches!(
+                    binding.target,
+                    OutputTarget::DeckLink {
+                        placement: DeckLinkPlacement::TopLeft,
+                        ..
+                    }
+                ) {
+                    shown = tf("decklink-playing-top-left", &[("playing", &shown)]);
+                }
+                state_label(ui, &shown, palette::PREVIEW);
             }
             DeckLinkOutStatus::NoDriver(why) | DeckLinkOutStatus::Failed(why) => {
                 state_label(ui, why, palette::WARN);
@@ -905,7 +1218,7 @@ fn state_label(ui: &mut egui::Ui, text: &str, colour: Color32) {
     }
 }
 
-/// + Display, + DeckLink, + NDI and + Sound Output.
+/// + Display, + DeckLink, + NDI, + Stream and + Sound Output.
 fn add_buttons(
     ui: &mut egui::Ui,
     snap: &Snapshot,
@@ -982,6 +1295,7 @@ fn add_buttons(
                             device: connector.id.clone(),
                             name: connector.name.clone(),
                             mode: String::new(),
+                            placement: DeckLinkPlacement::Fit,
                         },
                     });
                     ui.close();
@@ -1003,6 +1317,23 @@ fn add_buttons(
             screen: Ref::from(screen),
             target: OutputTarget::Ndi {
                 name: String::new(),
+            },
+        });
+    }
+    if ui
+        .add(add_button(t("output-add-stream")))
+        .on_hover_text(t("output-add-stream-hint"))
+        .clicked()
+    {
+        commands.push(Command::OutputAdd {
+            screen: Ref::from(screen),
+            target: OutputTarget::Stream {
+                name: "YouTube".to_owned(),
+                server: YOUTUBE_RTMPS.to_owned(),
+                width: 1920,
+                height: 1080,
+                video_kbps: 6000,
+                audio_kbps: 160,
             },
         });
     }
@@ -1037,8 +1368,10 @@ fn add_buttons(
     );
 }
 
-/// A DeckLink output's video mode, on its row: the screen's (the one that
-/// fits its canvas and frame rate), or one the connector offers.
+/// A DeckLink output's video mode and placement, on its row: the screen's
+/// mode (the one that fits its canvas and frame rate, or with Top left the
+/// smallest that holds it) or one the connector offers; the screen scaled
+/// to fit, or 1:1 at the top left (FB-43).
 fn decklink_mode(
     ui: &mut egui::Ui,
     binding: &OutputBinding,
@@ -1046,22 +1379,29 @@ fn decklink_mode(
     screen: &Screen,
     commands: &mut Vec<Command>,
 ) {
-    let OutputTarget::DeckLink { device, name, mode } = &binding.target else {
+    let OutputTarget::DeckLink {
+        device,
+        name,
+        mode,
+        placement,
+    } = &binding.target
+    else {
         return;
     };
     let canvas = [screen.canvas.width, screen.canvas.height];
-    let fitting = decklink::output_mode(connector, "", canvas, screen.fps);
+    let fitting = decklink::output_mode(connector, "", *placement, canvas, screen.fps);
     let fitting = match fitting {
         Some(m) => m.name.as_str(),
         None => t("decklink-mode-none"),
     };
     let screens = tf("decklink-mode-screen", &[("mode", &fitting)]);
+    let playing = decklink::output_mode(connector, mode, *placement, canvas, screen.fps);
     let selected = if mode.is_empty() {
         screens.clone()
     } else {
-        decklink::output_mode(connector, mode, canvas, screen.fps)
-            .map_or_else(|| mode.clone(), |m| m.name.clone())
+        playing.map_or_else(|| mode.clone(), |m| m.name.clone())
     };
+    // Right to left: the placement goes left of the mode.
     let mut chosen: Option<String> = None;
     egui::ComboBox::from_id_salt(("decklink-mode", binding.id))
         .width(150.0)
@@ -1080,15 +1420,47 @@ fn decklink_mode(
         })
         .response
         .on_hover_text(t("decklink-mode-hint"));
-    if let Some(chosen) = chosen
-        && chosen != *mode
+    let mut placed = *placement;
+    let label = |p: DeckLinkPlacement| match p {
+        DeckLinkPlacement::Fit => t("decklink-place-fit"),
+        DeckLinkPlacement::TopLeft => t("decklink-place-top-left"),
+    };
+    egui::ComboBox::from_id_salt(("decklink-place", binding.id))
+        .width(110.0)
+        .selected_text(label(placed))
+        .show_ui(ui, |ui| {
+            for p in [DeckLinkPlacement::Fit, DeckLinkPlacement::TopLeft] {
+                ui.selectable_value(&mut placed, p, label(p));
+            }
+        })
+        .response
+        .on_hover_text(t("decklink-place-hint"));
+    if *placement == DeckLinkPlacement::TopLeft
+        && let Some(m) = playing
+        && (canvas[0] > m.width || canvas[1] > m.height)
     {
+        ui.label(
+            RichText::new(t("decklink-cut-off"))
+                .small()
+                .color(palette::WARN),
+        )
+        .on_hover_text(tf(
+            "decklink-cut-off-hint",
+            &[
+                ("screen", &format!("{}×{}", canvas[0], canvas[1])),
+                ("mode", &m.name),
+            ],
+        ));
+    }
+    let new_mode = chosen.unwrap_or_else(|| mode.clone());
+    if new_mode != *mode || placed != *placement {
         commands.push(Command::OutputUpdate {
             output: binding.id,
             target: OutputTarget::DeckLink {
                 device: device.clone(),
                 name: name.clone(),
-                mode: chosen,
+                mode: new_mode,
+                placement: placed,
             },
         });
     }

@@ -223,6 +223,18 @@ impl UpdateController {
         self.save_settings();
     }
 
+    /// This Mac's media folder (FB-42).
+    pub(crate) fn set_media_folder(&mut self, folder: Option<std::path::PathBuf>) {
+        self.settings.media_folder = folder;
+        self.save_settings();
+    }
+
+    /// Settings → Integrations' addresses (FB-49).
+    pub(crate) fn set_integrations(&mut self, addresses: crate::integrations::Addresses) {
+        self.settings.integrations = addresses;
+        self.save_settings();
+    }
+
     pub(crate) fn set_check_automatically(&mut self, on: bool) {
         self.settings.check_automatically = on;
         self.save_settings();

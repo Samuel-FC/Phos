@@ -14,7 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
-    EntryId, ItemId, MessageId, SceneId, ScreenId, SectionId, SongId, SourceId, ThemeId, TimerId,
+    EntryId, ItemId, MessageId, SceneId, ScreenId, SectionId, SlideId, SongId, SourceId, ThemeId,
+    TimerId,
 };
 use crate::props::{PropValue, PropertyBag, Rgba, keys};
 
@@ -46,6 +47,11 @@ pub struct Project {
     /// The themes besides the default one, in menu order (FB-20).
     #[serde(default)]
     pub themes: Vec<Theme>,
+    /// The media folder of the Mac that saved the file (FB-42): opening it
+    /// on a Mac with another media folder moves the paths under this one
+    /// there ([`crate::persist::load_on_this_mac`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_folder: Option<PathBuf>,
 }
 
 /// A theme (FB-20): a named look, such as "Sermon". Image, video and
@@ -139,6 +145,7 @@ impl Default for Project {
             settings: ProjectSettings::default(),
             playlists: Playlists::default(),
             themes: Vec::new(),
+            media_folder: None,
         }
     }
 }
@@ -228,6 +235,18 @@ impl Project {
         self.merge_builtins();
         self.add_builtins();
         self.order_scenes();
+        // Themes no longer change slideshows (FB-10): a folder per theme
+        // from before is dropped.
+        for source in self.sources.values_mut() {
+            if !source.kind.themeable() {
+                source.theme_files.clear();
+            }
+        }
+        // Folder and images slides become a slide per image (Samuel's
+        // slideshow feedback, 2026-12-16).
+        crate::slideshow::settle(self);
+        crate::slideshow::refresh_slide_images(self);
+        crate::slideshow::drop_unused_slide_images(self);
     }
 
     /// Every built-in element exists from the start (FB-35), so the library
@@ -292,12 +311,71 @@ impl Project {
     }
 
     pub fn item_mut(&mut self, id: ItemId) -> Option<&mut SceneItem> {
-        self.screens.iter_mut().find_map(|screen| {
+        let list = self.item_list_mut(id)?;
+        list.iter_mut().find(|i| i.id == id)
+    }
+
+    /// A layer, in a scene or on a slide, with the size of its canvas.
+    pub fn item_canvas(&self, id: ItemId) -> Option<(Size, &SceneItem)> {
+        if let Some((screen, _, item)) = self.item(id) {
+            return Some((self.screen(screen)?.canvas, item));
+        }
+        let (show, _, item) = self.slide_item(id)?;
+        match &self.sources.get(&show)?.kind {
+            SourceKind::Slideshow(show) => Some((show.size, item)),
+            _ => None,
+        }
+    }
+
+    /// A layer of a designed slide (FB-10): its slideshow, slide and item.
+    pub fn slide_item(&self, id: ItemId) -> Option<(SourceId, SlideId, &SceneItem)> {
+        self.sources.values().find_map(|source| match &source.kind {
+            SourceKind::Slideshow(show) => show.slides.iter().find_map(|slide| {
+                slide
+                    .items()
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|item| (source.id, slide.id, item))
+            }),
+            _ => None,
+        })
+    }
+
+    /// The layers `id` is one of: a scene's on a screen, or a designed
+    /// slide's (FB-10).
+    pub fn item_list_mut(&mut self, id: ItemId) -> Option<&mut Vec<SceneItem>> {
+        let in_scene = self.screens.iter().any(|screen| {
             screen
                 .instances
-                .values_mut()
-                .find_map(|instance| instance.items.iter_mut().find(|i| i.id == id))
-        })
+                .values()
+                .any(|instance| instance.items.iter().any(|i| i.id == id))
+        });
+        if in_scene {
+            return self.screens.iter_mut().find_map(|screen| {
+                screen
+                    .instances
+                    .values_mut()
+                    .map(|instance| &mut instance.items)
+                    .find(|items| items.iter().any(|i| i.id == id))
+            });
+        }
+        self.sources
+            .values_mut()
+            .find_map(|source| match &mut source.kind {
+                SourceKind::Slideshow(show) => {
+                    show.slides
+                        .iter_mut()
+                        .find_map(|slide| match &mut slide.content {
+                            crate::slideshow::SlideContent::Designed { items }
+                                if items.iter().any(|i| i.id == id) =>
+                            {
+                                Some(items)
+                            }
+                            _ => None,
+                        })
+                }
+                _ => None,
+            })
     }
 
     /// The effective properties of an item: its source's defaults with the
@@ -703,6 +781,37 @@ impl Transform {
         }
     }
 
+    /// A box with a picture's shape (`shape`: its width and height, or the
+    /// same proportions), as large as fits a canvas of `size`, centred
+    /// (FB-44: new images and videos).
+    pub fn fitted(shape: [u32; 2], size: Size) -> Self {
+        let (w, h) = (shape[0].max(1) as f32, shape[1].max(1) as f32);
+        let (cw, ch) = (size.width as f32, size.height as f32);
+        let scale = (cw / w).min(ch / h);
+        let (width, height) = (w * scale, h * scale);
+        Self {
+            x: (cw - width) / 2.0,
+            y: (ch - height) / 2.0,
+            width,
+            height,
+            rotation: 0.0,
+            crop: Crop::default(),
+        }
+    }
+
+    /// Reset to Original (FB-44): the picture's own proportions, no rotation
+    /// and no crop, keeping the box's centre and width.
+    pub fn with_shape(&self, shape: [u32; 2]) -> Self {
+        let height = self.width * shape[1].max(1) as f32 / shape[0].max(1) as f32;
+        Self {
+            y: self.y + (self.height - height) / 2.0,
+            height,
+            rotation: 0.0,
+            crop: Crop::default(),
+            ..*self
+        }
+    }
+
     /// This transform moved from a canvas of `from` to one of `to`, keeping its
     /// place and size in proportion ("Copy layers to screen…").
     pub fn scaled(&self, from: Size, to: Size) -> Self {
@@ -753,6 +862,13 @@ pub struct Source {
     /// air ([`ThemeId::DEFAULT`] for the default theme).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub themes: Option<BTreeSet<ThemeId>>,
+    /// Its sound's level, mute and delay (FB-41).
+    #[serde(default, skip_serializing_if = "SourceSound::is_default")]
+    pub sound: SourceSound,
+    /// Made for a slide (the image of a slide made from an image): kept out
+    /// of the Elements library, and dropped once no layer shows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slide_only: bool,
 }
 
 impl Source {
@@ -765,6 +881,8 @@ impl Source {
             props,
             theme_files: BTreeMap::new(),
             themes: None,
+            sound: SourceSound::default(),
+            slide_only: false,
         }
     }
 
@@ -792,7 +910,6 @@ impl Source {
         let mut kind = self.kind.clone();
         match &mut kind {
             SourceKind::Image { path } | SourceKind::Video { path, .. } => *path = file.clone(),
-            SourceKind::Slideshow { folder, .. } => *folder = Some(file.clone()),
             _ => return Cow::Borrowed(&self.kind),
         }
         Cow::Owned(kind)
@@ -808,12 +925,10 @@ impl Source {
 }
 
 impl SourceKind {
-    /// Whether it can have a file per theme (FB-20).
+    /// Whether it can have a file per theme (FB-20). Not slideshows: their
+    /// designed slides follow themes through their own layers (FB-10).
     pub fn themeable(&self) -> bool {
-        matches!(
-            self,
-            Self::Image { .. } | Self::Video { .. } | Self::Slideshow { .. }
-        )
+        matches!(self, Self::Image { .. } | Self::Video { .. })
     }
 }
 
@@ -840,20 +955,9 @@ pub enum SourceKind {
         #[serde(default = "default_true")]
         looping: bool,
     },
-    /// Images one after the other: every image of `folder` in name order
-    /// (files added or removed there join or leave the show by themselves),
-    /// or the `files` listed when there is no folder.
-    Slideshow {
-        #[serde(default)]
-        folder: Option<PathBuf>,
-        #[serde(default)]
-        files: Vec<PathBuf>,
-        /// How long each slide stays.
-        interval_ms: u32,
-        /// The dissolve into the next slide (0: cut).
-        #[serde(default = "default_slide_fade")]
-        fade_ms: u32,
-    },
+    /// Slides one after the other (FB-10): designed slides with their own
+    /// layers, every image of a folder, or a list of images.
+    Slideshow(crate::slideshow::Slideshow),
     Text,
     /// Shows a timer (M3-01); its look is set per placement.
     Timer {
@@ -934,6 +1038,53 @@ pub enum SourceKind {
         #[serde(default)]
         sound: bool,
     },
+    /// Sound from a Mac sound input (FB-41): Dante Virtual Soundcard, a USB
+    /// interface, a microphone. No picture: heard on the screens where a
+    /// scene with it is on air, like a camera's sound.
+    LiveSound {
+        /// The input's CoreAudio UID on this Mac (empty: not chosen yet).
+        #[serde(default)]
+        input: String,
+        /// The input's name, which finds it again on another Mac.
+        #[serde(default)]
+        name: String,
+        /// The input's channels it plays, left and right, counted from 0
+        /// (the same one twice: one channel on both sides).
+        #[serde(default = "first_pair")]
+        channels: [u16; 2],
+    },
+}
+
+fn first_pair() -> [u16; 2] {
+    [0, 1]
+}
+
+/// An element's sound (FB-41, later every sound source with L-02): its
+/// level, mute and a delay that lines it up with the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceSound {
+    /// Gain in dB (0: as it comes in).
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub muted: bool,
+    /// Played this much later (0 to [`SourceSound::MAX_DELAY_MS`]).
+    #[serde(default)]
+    pub delay_ms: u32,
+}
+
+impl SourceSound {
+    pub const MAX_DELAY_MS: u32 = 1000;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The linear gain to multiply samples by, mute left out (the meter
+    /// shows a muted element's level).
+    pub fn level(&self) -> f32 {
+        10f32.powf(self.gain_db.clamp(-96.0, 24.0) / 20.0)
+    }
 }
 
 /// The picture size and frame rate a camera or capture card delivers.
@@ -950,10 +1101,6 @@ pub struct CaptureFormat {
 pub struct CaptureWindow {
     pub app: String,
     pub title: String,
-}
-
-fn default_slide_fade() -> u32 {
-    1000
 }
 
 /// A video's trim points and end (FB-29). Its position on air counts from
@@ -1089,7 +1236,7 @@ impl SourceKind {
     /// always for videos and audio, for a live input when asked.
     pub fn plays_sound(&self) -> bool {
         match self {
-            Self::Video { .. } | Self::Audio { .. } => true,
+            Self::Video { .. } | Self::Audio { .. } | Self::LiveSound { .. } => true,
             Self::Camera { sound, .. }
             | Self::DeckLinkIn { sound, .. }
             | Self::NdiIn { sound, .. }
@@ -1133,6 +1280,7 @@ impl SourceKind {
             Self::NdiIn { .. } => "NDI input",
             Self::ScreenCapture { .. } => "Screen capture",
             Self::NoInput { .. } => "Live video",
+            Self::LiveSound { .. } => "Live sound",
         }
     }
 
@@ -1185,6 +1333,10 @@ impl SourceKind {
                 .with(keys::BOOK_NAMES, PropValue::Text("full".into()))
                 .with(keys::SHOW_TRANSLATION, PropValue::Bool(false)),
             Self::StageMessage | Self::LyricsCurrent | Self::BibleVerse => fading(),
+            // FB-44: a picture keeps its shape in its box.
+            Self::Image { .. } | Self::Video { .. } => {
+                PropertyBag::new().with(keys::FIT, PropValue::Text(keys::FIT_CONTAIN.into()))
+            }
             _ => PropertyBag::new(),
         }
     }
@@ -1223,6 +1375,34 @@ pub struct StageMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FB-44: a portrait photo on a 16:9 canvas is a centred portrait box;
+    /// Reset to Original keeps the centre and width.
+    #[test]
+    fn pictures_keep_their_shape() {
+        let canvas = Size {
+            width: 1920,
+            height: 1080,
+        };
+        let t = Transform::fitted([3024, 4032], canvas);
+        assert_eq!((t.x, t.y, t.width, t.height), (555.0, 0.0, 810.0, 1080.0));
+        let wide = Transform::fitted([4000, 1000], canvas);
+        assert_eq!(
+            (wide.x, wide.y, wide.width, wide.height),
+            (0.0, 300.0, 1920.0, 480.0)
+        );
+        let stretched = Transform {
+            height: 300.0,
+            rotation: 12.0,
+            ..t
+        };
+        let reset = stretched.with_shape([3024, 4032]);
+        assert_eq!(
+            (reset.x, reset.width, reset.height, reset.rotation),
+            (555.0, 810.0, 1080.0, 0.0)
+        );
+        assert_eq!(reset.y + reset.height / 2.0, 150.0, "same centre");
+    }
 
     /// Inputs saved before M7 (only a device or display) still load.
     #[test]

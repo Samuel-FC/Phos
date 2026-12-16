@@ -21,6 +21,7 @@ use probs_core::{Command, EngineHandle, Origin, Snapshot};
 use probs_lyrics::{Library, SongSummary, openlyrics, text};
 
 use super::multi::List;
+use super::screen_header::{Icon, icon_button};
 use super::{Workspace, to_color32};
 use crate::i18n::{t, tf};
 use crate::theme::palette;
@@ -205,7 +206,22 @@ impl Workspace {
             return;
         }
         self.find_missing_songs(snap);
-        super::section(ui, t("playlist"));
+        let mut import = false;
+        ui.horizontal(|ui| {
+            super::section(ui, t("playlist"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                import = icon_button(ui, Icon::Refresh, self.setlist_import.is_some())
+                    .on_hover_text(t("import-voordienst-hint"))
+                    .clicked();
+            });
+        });
+        if import {
+            if self.setlist_import.is_some() {
+                self.setlist_import = None;
+            } else {
+                self.open_setlist_import(ui.ctx());
+            }
+        }
         let entries = &snap.project.playlists.songs;
         let current = snap.live.lyrics.entry;
         let list_height = (ui.available_height() - 30.0).max(40.0);
@@ -699,42 +715,51 @@ impl Workspace {
         });
     }
 
-    /// Arrow keys, space and page keys step through the lyrics or the Bible
-    /// passage, whichever was picked or shown last (Samuel, 2026-12-13),
-    /// anywhere in the workspace: not while typing, in the canvas editor, or
-    /// while a widget has keyboard focus (from Tab), where they press it or
-    /// move focus. Esc clears the focus.
+    /// → ← (and space, the page keys) step through the lyrics or the Bible
+    /// passage, whichever was picked or shown last (Samuel, 2026-12-13);
+    /// ↓ ↑ go to the next or previous song or passage of its playlist with
+    /// its first slide on air (FB-46). Anywhere in the workspace: not while
+    /// typing, in the canvas editor, or while a widget has keyboard focus
+    /// (from Tab), where they press it or move focus. Esc clears the focus.
     pub(super) fn slide_keys(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         use egui::Key;
+        use probs_core::model::PlaylistKind;
         let (lyrics, bible) = (&snap.live.lyrics, &snap.live.bible);
-        let (ready, forward, back) = match snap.live.presenting {
+        let (ready, forward, back, list) = match snap.live.presenting {
             Presenting::Lyrics => (
                 lyrics.selected.is_some() || lyrics.shown.is_some(),
                 Command::LyricsNext,
                 Command::LyricsPrevious,
+                PlaylistKind::Songs,
             ),
             Presenting::Bible => (
                 bible.selected.is_some() || bible.shown.is_some(),
                 Command::BibleNext,
                 Command::BiblePrevious,
+                PlaylistKind::Passages,
             ),
         };
         let focused = ctx.memory(|m| m.focused().is_some());
-        if focused || self.canvas_editor.is_some() || !ready {
+        if focused || self.canvas_editor.is_some() {
             return;
         }
-        let (next, previous) = ctx.input(|i| {
-            let any = |keys: &[Key]| keys.iter().any(|k| i.key_pressed(*k));
-            (
-                any(&[Key::ArrowRight, Key::ArrowDown, Key::Space, Key::PageDown]),
-                any(&[Key::ArrowLeft, Key::ArrowUp, Key::PageUp]),
-            )
-        });
-        if next {
-            self.run(forward);
-        } else if previous {
-            self.run(back);
-        }
+        let pressed = |keys: &[Key]| ctx.input(|i| keys.iter().any(|k| i.key_pressed(*k)));
+        let playlist = match list {
+            PlaylistKind::Songs => snap.project.playlists.songs.len(),
+            PlaylistKind::Passages => snap.project.playlists.passages.len(),
+        };
+        let command = if playlist > 0 && pressed(&[Key::ArrowDown]) {
+            Command::PlaylistNext { list, show: true }
+        } else if playlist > 0 && pressed(&[Key::ArrowUp]) {
+            Command::PlaylistPrevious { list, show: true }
+        } else if ready && pressed(&[Key::ArrowRight, Key::Space, Key::PageDown]) {
+            forward
+        } else if ready && pressed(&[Key::ArrowLeft, Key::PageUp]) {
+            back
+        } else {
+            return;
+        };
+        self.run(command);
     }
 
     fn edit_song(&mut self, id: SongId) {

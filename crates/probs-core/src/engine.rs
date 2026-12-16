@@ -95,7 +95,13 @@ pub struct EngineConfig {
     pub library: Option<Arc<dyn SongLibrary>>,
     /// This Mac's Bible library. `None`: no translations.
     pub bibles: Option<Arc<dyn BibleLibrary>>,
+    /// This Mac's media folder (FB-42), set in Settings: recorded in saved
+    /// files, and paths under another Mac's move here on open.
+    pub media_folder: MediaFolder,
 }
+
+/// This Mac's media folder, shared with the app's Settings.
+pub type MediaFolder = Arc<std::sync::RwLock<Option<PathBuf>>>;
 
 enum Message {
     Command {
@@ -383,8 +389,8 @@ impl State {
                             replies.push(self.edit(&mut project, &mut live, command)?);
                         }
                         Reply {
-                            created: None,
                             replies,
+                            ..Reply::default()
                         }
                     }
                     _ => self.edit(&mut project, &mut live, command)?,
@@ -439,6 +445,14 @@ impl State {
         Ok(reply)
     }
 
+    fn media_folder(&self) -> Option<PathBuf> {
+        self.config
+            .media_folder
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     fn mark_edited(&mut self) {
         self.edited = true;
         self.autosave_due = true;
@@ -451,7 +465,9 @@ impl State {
                 Ok(None)
             }
             FileOp::Open(path) => {
-                let project = persist::load(&path).map_err(|e| e.to_string())?;
+                let folder = self.media_folder();
+                let project = persist::load_on_this_mac(&path, folder.as_deref())
+                    .map_err(|e| e.to_string())?;
                 self.replace(project, Some(path));
                 Ok(None)
             }
@@ -459,7 +475,9 @@ impl State {
                 let path = path
                     .or_else(|| self.path.clone())
                     .ok_or("choose where to save the project first")?;
-                persist::save(&path, &self.project).map_err(|e| e.to_string())?;
+                let folder = self.media_folder();
+                persist::save_on_this_mac(&path, &self.project, folder.as_deref())
+                    .map_err(|e| e.to_string())?;
                 self.path = Some(path.clone());
                 self.edited = false;
                 self.autosave_due = false;
@@ -514,7 +532,7 @@ impl State {
 
 /// `probs-core` has no logging dependency; failures of the background
 /// autosave go to stderr, which the app's log captures.
-fn tracing_free_log(message: &str) {
+pub(crate) fn tracing_free_log(message: &str) {
     eprintln!("probs-engine: {message}");
 }
 
@@ -527,6 +545,7 @@ fn merge_key(command: &Command) -> Option<String> {
             Some(format!("source.prop {} {key}", source.0))
         }
         Command::ScreenUpdate { screen, .. } => Some(format!("screen.update {}", screen.0)),
+        Command::SourceSetSound { source, .. } => Some(format!("source.sound {}", source.0)),
         Command::ProjectUpdate { .. } => Some("project.update".into()),
         // Dragging several layers at once (FB-18) merges like one.
         Command::Batch { commands } if !commands.is_empty() => commands
@@ -899,6 +918,7 @@ mod tests {
             outputs_file: None,
             library: None,
             bibles: None,
+            media_folder: MediaFolder::default(),
         };
         let path = dir.join("Sunday.probs");
         {

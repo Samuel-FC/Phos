@@ -184,7 +184,7 @@ impl Workspace {
         let now = clock::now_ms();
         let wall = clock::wall_ms();
         let mut next_repaint: Option<u64> = None;
-        for timer in snap.project.timers.values() {
+        for timer in super::timers_by_name(&snap.project) {
             let reading = timers::read(timer, &snap.live.timer(timer.id), now, wall);
             if let Some(wait) = reading.next_change_in_ms() {
                 next_repaint = Some(next_repaint.map_or(wait, |n| n.min(wait)));
@@ -483,7 +483,9 @@ impl Workspace {
                 }
             });
         });
-        for message in snap.project.messages.values() {
+        let mut messages: Vec<_> = snap.project.messages.values().collect();
+        messages.sort_by(|a, b| super::by_name(&a.name, &b.name));
+        for message in messages {
             let id: MessageId = message.id;
             let on_air = *shown == Some(MessageContent::Saved { message: id });
             ui.horizontal(|ui| {
@@ -492,9 +494,12 @@ impl Workspace {
                 } else {
                     palette::TEXT
                 }));
-                if let Some(text) =
-                    text_field(ui, egui::Id::unique(("message-text", id)), &message.text)
-                {
+                if let Some(text) = text_field(
+                    ui,
+                    egui::Id::unique(("message-text", id)),
+                    &message.text,
+                    false,
+                ) {
                     self.run(Command::MessageUpdate {
                         message: Ref::from(id),
                         name: None,

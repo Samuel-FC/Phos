@@ -23,6 +23,7 @@ Requirements:
 - Optional: Blackmagic **Desktop Video** (for DeckLink) and the **NDI runtime/Tools** (for NDI).
 
 ## Development
+- **User manual:** [`docs/manual/`](docs/manual/README.md): the setup guide, the operator guide and troubleshooting (also under Help → ProBS Manual in the app).
 - Setup: [`docs/DEV_SETUP.md`](docs/DEV_SETUP.md) (Rust via rustup with the pinned toolchain, plus cargo-nextest, minisign, cargo-about and actionlint).
 - Branches: `dev` (development) → `test` (release candidates `vX.Y.Z-rc.N`) → `main` (releases `vX.Y.Z`). Details are in [`docs/RELEASING.md`](docs/RELEASING.md).
 - Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md).

@@ -133,7 +133,7 @@ impl Workspace {
     }
 
     /// The translation the tab works in: the one on air or used last.
-    fn translation(&self, snap: &Snapshot) -> Option<String> {
+    pub(super) fn translation(&self, snap: &Snapshot) -> Option<String> {
         let known = |a: &String| self.bible.translations.iter().any(|t| t.abbrev == *a);
         snap.live
             .bible
@@ -152,6 +152,7 @@ impl Workspace {
             return;
         }
         let translation = self.translation(snap).unwrap_or_default();
+        let mut import = false;
         ui.horizontal(|ui| {
             super::section(ui, t("playlist"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -161,10 +162,20 @@ impl Workspace {
                 {
                     self.bible.settings_open = !self.bible.settings_open;
                 }
+                import = icon_button(ui, Icon::Refresh, self.sermon_import.is_some())
+                    .on_hover_text(t("import-vertaling-hint"))
+                    .clicked();
                 ui.label(RichText::new(&translation).small().color(palette::TEXT_DIM))
                     .on_hover_text(t("bible-translation"));
             });
         });
+        if import {
+            if self.sermon_import.is_some() {
+                self.sermon_import = None;
+            } else {
+                self.open_sermon_import(ui.ctx());
+            }
+        }
         let entries = &snap.project.playlists.passages;
         let current = snap.live.bible.entry;
         let translations: Vec<(String, String)> = self

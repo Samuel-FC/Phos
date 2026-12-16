@@ -116,7 +116,10 @@ fn every_documented_route_answers() {
         json!({"type": "scene.create", "name": "Worship"}),
         json!({"type": "timer.create", "name": "Walk-in", "kind": {"type": "countdown", "seconds": 300}}),
         json!({"type": "message.create", "name": "Car", "text": "Car AB-12"}),
+        json!({"type": "source.create", "name": "Nursery", "kind": {"type": "text"}}),
         json!({"type": "song.create", "song": {"title": "Morning", "sections": [{"label": "Verse 1", "slides": ["One", "Two"]}]}}),
+        json!({"type": "source.create", "name": "Photos", "kind": {"type": "slideshow"}}),
+        json!({"type": "slideshow.slide_add", "source": "Photos"}),
     ] {
         let (status, reply) = post(addr, "/api/v1/command", &command);
         assert_eq!(status, 200, "{command}: {reply}");
@@ -152,10 +155,24 @@ fn every_documented_route_answers() {
             .replace("{timer}", "walk-in")
             .replace("{message}", "Car")
             .replace("{song}", "Morning")
-            .replace("{position}", "0");
+            .replace("{position}", "0")
+            .replace("{element}", "Nursery")
+            .replace("{slideshow}", "Photos")
+            .replace("{slide}", "Slide%201");
         for (method, op) in item.as_object().unwrap() {
             let (status, reply) = if method == "get" {
                 get(addr, &concrete, None)
+            } else if method == "put" {
+                let text = op["requestBody"]["content"]["text/plain"]["example"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let mut response = agent()
+                    .put(&format!("http://{addr}{concrete}"))
+                    .send(text)
+                    .unwrap();
+                let status = response.status().as_u16();
+                (status, response.body_mut().read_json().unwrap())
             } else {
                 let body = op["requestBody"]["content"]["application/json"]["example"].clone();
                 let body = if body.is_null() { json!({}) } else { body };
@@ -408,4 +425,115 @@ fn thumbnails_are_shared_between_requests() {
     );
     assert_eq!(made(), 3);
     assert_eq!(fetch("/api/v1/screens/nope/thumbnail.jpg").0, 404);
+}
+
+/// One MCP JSON-RPC request to `/mcp` (L-01): the status and the reply
+/// (a JSON body, or the data of a one-event stream).
+fn mcp(
+    addr: SocketAddr,
+    token: Option<&str>,
+    id: u64,
+    method: &str,
+    params: &Value,
+) -> (u16, Value) {
+    let mut request = agent()
+        .post(&format!("http://{addr}/mcp"))
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2025-06-18");
+    if let Some(token) = token {
+        request = request.header("Authorization", &format!("Bearer {token}"));
+    }
+    let mut response = request
+        .send_json(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+        .unwrap();
+    let status = response.status().as_u16();
+    let text = response.body_mut().read_to_string().unwrap();
+    let body = text
+        .lines()
+        .find_map(|l| l.strip_prefix("data:"))
+        .map_or(text.as_str(), str::trim);
+    (
+        status,
+        serde_json::from_str(body).unwrap_or(Value::String(text.clone())),
+    )
+}
+
+/// L-01: an MCP client starts, lists a tool per command, reads the status
+/// and runs commands; the token guards it like the rest of the API.
+#[test]
+fn mcp_clients_list_and_call_tools() {
+    let (_engine, server) = start(Some("s3cret"));
+    let addr = server.addr();
+    let token = Some("s3cret");
+    let (status, _) = mcp(addr, None, 1, "tools/list", &json!({}));
+    assert_eq!(status, 401, "the token is needed");
+
+    let (status, reply) = mcp(
+        addr,
+        token,
+        1,
+        "initialize",
+        &json!({"protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"}}),
+    );
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["result"]["serverInfo"]["name"], "ProBS", "{reply}");
+    assert!(reply["result"]["capabilities"]["tools"].is_object());
+
+    let (_, reply) = mcp(addr, token, 2, "tools/list", &json!({}));
+    let tools = reply["result"]["tools"].as_array().expect("tools");
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    for wanted in ["get_status", "scene_take", "screen_create", "lyrics_next"] {
+        assert!(names.contains(&wanted), "{wanted} in {names:?}");
+    }
+
+    let call = |id, name: &str, arguments: Value| {
+        mcp(
+            addr,
+            token,
+            id,
+            "tools/call",
+            &json!({"name": name, "arguments": arguments}),
+        )
+        .1
+    };
+    let reply = call(3, "screen_create", json!({"name": "Wall"}));
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+    let reply = call(4, "scene_create", json!({"name": "Welcome"}));
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+    let reply = call(5, "scene_take", json!({"scene": "Welcome"}));
+    assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
+    let reply = call(6, "get_status", json!({}));
+    let text = reply["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    let status: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(status["scenes"][0]["name"], "Welcome", "{status}");
+    assert_eq!(
+        status["screens"][0]["program"], status["scenes"][0]["id"],
+        "{status}"
+    );
+
+    // A command that fails is a tool error the model can read.
+    let reply = call(7, "scene_take", json!({"scene": "Nope"}));
+    assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Nope"))
+    );
+
+    let (_, reply) = mcp(
+        addr,
+        token,
+        8,
+        "resources/read",
+        &json!({"uri": "probs://status"}),
+    );
+    assert!(
+        reply["result"]["contents"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("Welcome")),
+        "{reply}"
+    );
 }

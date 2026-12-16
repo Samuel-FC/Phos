@@ -248,3 +248,53 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - Before the church test, check the bindings against a stand-in driver compiled from the SDK headers on the development Mac (kept out of the repo), which checks every call it gets and calls the Rust callbacks as C++ does.
 - **Consequences:** No SDK, C++ compiler or Xcode is needed to build, and CI is unchanged. A binding mistake is a crash, not a compile error, so each slot is checked against the headers and the stand-in, and the ignored driver tests can run on a Mac with a card. Newer API features (the v15+ video buffers, HDR metadata) are out of reach until the minimum Desktop Video version is raised.
 
+## ADR-025: Livestreams through an own RTMP(S) publisher and the Mac's hardware encoders; the key in the Keychain
+- **Date:** 2026-12-16 · **Status:** Accepted
+- **Context:** L-03: the church streams the service to YouTube. Samuel chose a Stream output with its own Start and Stop (REQUIREMENTS 2026-12-16). Options were ffmpeg (a large LGPL/GPL binary to bundle and sign, with a codec licence question), GStreamer (larger still), or the Mac's own encoders with a small RTMP client.
+- **Decision:**
+  - Encode on the Mac: H.264 through VideoToolbox (hardware, High profile, no B-frames, a keyframe at least every 2 s, the average and a 1.5× peak bitrate, BT.709) and AAC-LC through AudioToolbox (48 kHz stereo), in `probs-platform-macos::encode`.
+  - Publish with `probs-stream`, an RTMP client in plain Rust: handshake, chunking, AMF0 commands, FLV tags; RTMPS through rustls with the Mac's trust store (`rustls-platform-verifier`). A `Session` reconnects by itself (1 s up to 10 s), and after a connect or a drop waits for a keyframe with its SPS and PPS; each connection's timestamps start at that keyframe.
+  - A stream is an output (`OutputTarget::Stream`) that runs from `stream.start` to `stream.stop`, apart from engaging: turning the projectors off never ends the stream. A running stream counts as on air, so no update installs.
+  - *Amended 2026-12-16 (Samuel's feedback):* the screen's on-air dot in the UI sends `stream.start` with `output.engage`, and turning it off while streaming asks first, then sends `stream.stop` with `output.disengage`. The commands themselves are unchanged: `output.engage` / `output.disengage` (the API, Companion, ⌘.) still leave streams alone.
+  - The stream key lives in the Keychain (service "ProBS stream key", the output's id), written by the UI only: never in `outputs.json`, a command, the API or a log.
+- **Consequences:** Nothing to bundle, no codec licence question, and the encoder costs little CPU on Apple Silicon. Only RTMP(S) for now (no SRT or HLS), one bitrate per stream, H.264 only. The RTMP client is ours to maintain; it is tested against a fake server in its tests and against ffmpeg as a real RTMP server (`stream_out::tests`).
+
+## ADR-026: Project paths stay absolute; files record the saving Mac's media folder
+- **Date:** 2026-12-16 · **Status:** Accepted
+- **Context:** FB-42: Samuel builds a service at home (his Dropbox under `/Users/samuel/Dropbox`) and plays it at church (the church Mac's Dropbox elsewhere). He chose both a media folder per Mac and a replace dialog (REQUIREMENTS 2026-12-16).
+- **Decision:**
+  - The model keeps absolute paths everywhere (the renderer, the media thread and the watchers need them). A saved file also records the saving Mac's media folder (`media_folder`), instead of storing paths relative to it: the file stays readable by older versions, and a Mac without a media folder still opens it as saved.
+  - Opening on a Mac with another media folder replaces that prefix by this Mac's, by whole path components.
+  - One command, `project.replace_paths`, does every bulk change (also from the API), in one undo step. The Missing files dialog widens a located folder to the part that differs, but only moves files it then finds, so a guess never breaks a path that works.
+- **Consequences:** Media is still never copied. Paths outside the media folder (a file on a desktop) need Locate… or Replace File Paths…. Missing files are looked for once, when a project opens, on the UI thread (`Path::exists` per file).
+
+## ADR-027: The MCP server is Streamable HTTP on the API's port, a tool per Command
+- **Date:** 2026-12-16 · **Status:** Accepted (Claude, while Samuel was away; L-01)
+- **Context:** L-01 asks for an MCP server with tools generated from the Command schema. ProBS is a GUI app that already runs an HTTP API on the LAN with an optional token; an AI assistant may run on the same Mac or another one.
+- **Decision:**
+  - Serve MCP with the official Rust SDK (rmcp) over **Streamable HTTP at `/mcp`** on the API's port, behind the API's bearer token. No stdio transport: an app with a window is not started by the assistant, and HTTP works from other Macs too.
+  - **Stateless** (no sessions) with JSON responses: every call stands alone, like the REST API, and nothing is kept per client.
+  - **One tool per `Command` variant**, generated at start from the JSON Schema (so a new command is a new tool with no extra code), plus `get_status`. The state is two resources (`probs://status`, `probs://state`).
+- **Consequences:** About 127 tools: clients that load every tool up front spend context on them; Claude's clients defer large tool sets. Commands run live in the room, so the server's instructions tell the assistant to take scenes only when asked. The Host header check is off (as for the rest of the API); the token is the guard on shared networks.
+
+## ADR-028: Every slide is a mini scene; images become slides, and the engine keeps followed folders in step
+- **Date:** 2026-12-16 · **Status:** Accepted (Samuel chose "Keep following" and "Mini scene with the image"; inbox card "Slideshow bugs & fixes")
+- **Context:** FB-10 kept folder and images slides as one slide that stepped through its images, so they couldn't be edited and didn't show as tiles. Samuel wants every image to be its own slide, every slide editable like a scene, and a folder to keep adding its new images.
+- **Decision:**
+  - A slide is always designed (`SlideContent::Designed`). An image becomes a slide with one layer: a slide-only Image element (`Source.slide_only`, `fit = "contain"`), filling the slide. `Slide.image` remembers its file and whether it came from a followed folder.
+  - `SlideContent::Folder` and `Images` stay in the command and file formats only as input: `slideshow::settle` (run at the end of every `apply` and in `Project::tidy`) turns picked images into a slide each and a folder into a `FollowedFolder { folder, known, after }`.
+  - The media side lists followed folders and sends what each holds with `slideshow.folder_sync` (a live command: no undo step, the project isn't marked edited). The engine adds slides for names it doesn't know yet and removes the slides of names that went, unless layers were added to them. `known` makes it heal after an undo and keeps slides deleted by hand from coming back. A folder that isn't there is never synced, so a missing Dropbox can't empty a slideshow.
+  - Slide-only images stay out of the library, the + menu and name lookups (`resolve_source` finds them by id only); `drop_unused_slide_images` removes them with their last slide. The renderer loads them only for the slides around the one shown, the tiles and the slide being edited, and holds the last whole slide up to 2 s while the next one's images load.
+- **Consequences:** A folder of 300 photos is 300 slides and 300 small elements in the project file. Per-slide time and transition apply per image. A slide's image element can be restyled like any element, but it isn't shared with other slideshows. `slideshow.facts` no longer counts folder images.
+
+## ADR-029: Voordienst and Vertaling fill the playlists through `playlist.import`; their keys live in the Keychain
+- **Date:** 2026-12-16 · **Status:** Accepted (Samuel's answers on inbox card FB-49)
+- **Context:** Samuel plans services in his own apps: Voordienst holds the song setlists, and Vertaling reads each sermon and lists its Bible references. Both have a read-only HTTP API behind a bearer token. He wants a button next to each playlist that fetches them.
+- **Decision:**
+  - The app (`probs-app::integrations`) calls the APIs with `ureq` on a thread per call (`Job`), never on the UI thread. Vertaling answers 202 while it reads a sermon; ProBS asks again after `Retry-After` for up to 3 minutes, and stops when the window closes.
+  - The **addresses** are this Mac's settings (`settings.json`, prefilled, editable for test servers). The **keys** go into the Keychain (service "ProBS integration token", accounts `voordienst` and `vertaling`), like stream keys, so they are never in a file or the API.
+  - What comes back becomes a playlist only through one new command, **`playlist.import`** (list, items, replace): one undo step, all or nothing, and reachable from the API, MCP and Companion like every command. The window resolves songs to ids before sending, so the command stays strict.
+  - Songs are matched to this Mac's library by title, then by Voordienst's original title, with case, accents, punctuation and spacing ignored. Failing that, the closest title is taken if it is at least 0.6 alike (the best of edit-distance similarity, Dice on words, and 0.9 when one title holds the other) and shown in amber; anything less is listed and skipped. The operator can pick any song by hand, or none (Samuel, after testing rc.12). References become language-neutral specs ("LUK 15:11-15:20") and are read in the translation in use, like + Passage.
+  - The import windows ask the apps only when opened. Nothing is fetched in the background, and nothing syncs later.
+- **Consequences:** The integration needs the network only while a window is open; a service runs fine offline once the playlists are filled. Voordienst's ProPresenter UUIDs aren't used, because ProBS songs don't keep them. An HTTP API in the core is avoided: `probs-core` still has no network or OS code.
+

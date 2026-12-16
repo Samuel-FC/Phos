@@ -72,6 +72,12 @@ input {
 }
 
 header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* Livestream lights (L-03, FB-47): the colours of the Mac's stream icon. */
+.stream-light { display: inline-flex; color: var(--muted); }
+.stream-light.live { color: #3fbf6f; }
+.stream-light.trying { color: #f3a53b; }
+.stream-light.down { color: #e5484d; }
 h1 { margin: 0; font-size: 20px; font-weight: 700; }
 .link { font-size: 12px; font-weight: 600; text-align: right; }
 .link.ok { color: #6fdc9f; }
@@ -217,3 +223,16 @@ h3 { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-weight: 600; }
     font-size: 14px;
     box-shadow: 0 6px 24px rgb(0 0 0 / 50%);
 }
+
+/* Slideshows tab (FB-47): the one on air in red, the picked one in the
+   accent colour; each slide a picture with its name. */
+.playlist button.on-air { border: 2px solid var(--live); background: var(--live-bg); color: var(--live-text); }
+.playlist button.selected.on-air { outline: 2px solid var(--accent); outline-offset: 1px; }
+.slideshows .row button { flex: 1; min-height: 44px; }
+.slideshows button.running { border-color: var(--cued); background: var(--cued-bg); color: var(--cued-text); }
+.thumbs button { flex-direction: row; align-items: center; gap: 12px; padding: 6px; }
+.thumbs img { flex: none; display: block; width: min(45%, 200px); aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: 6px; }
+.thumbs .head { flex: 1; align-self: center; min-width: 0; }
+.thumbs .label { font-size: 14px; font-weight: 600; letter-spacing: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thumbs button.current { border: 2px solid var(--accent); }
+.thumbs button.on-air { border: 2px solid var(--live); background: var(--live-bg); }

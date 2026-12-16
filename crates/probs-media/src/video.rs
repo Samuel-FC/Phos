@@ -29,6 +29,81 @@ pub struct VideoFrame {
     pub bgra: Arc<Vec<u8>>,
 }
 
+/// How a video's frames are turned to stand upright (FB-48). Phones store
+/// portrait video as landscape frames with a rotation in the track; a
+/// reader turns each frame so the rest of ProBS sees it upright.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Turn {
+    #[default]
+    None,
+    /// A quarter turn clockwise.
+    Right,
+    Half,
+    /// A quarter turn anticlockwise.
+    Left,
+}
+
+impl Turn {
+    /// From the track's display transform (`a b c d` of an affine
+    /// transform, y down). Mirrored or skewed transforms count as none.
+    pub fn from_matrix(a: f64, b: f64, c: f64, d: f64) -> Self {
+        let round = |v: f64| v.round() as i32;
+        match (round(a), round(b), round(c), round(d)) {
+            (0, 1, -1, 0) => Self::Right,
+            (-1, 0, 0, -1) => Self::Half,
+            (0, -1, 1, 0) => Self::Left,
+            _ => Self::None,
+        }
+    }
+
+    /// The upright size of a `width` × `height` stored picture.
+    pub fn size(self, width: u32, height: u32) -> (u32, u32) {
+        match self {
+            Self::Right | Self::Left => (height, width),
+            Self::None | Self::Half => (width, height),
+        }
+    }
+
+    /// The frame turned upright.
+    pub fn frame(self, frame: VideoFrame) -> VideoFrame {
+        if self == Self::None {
+            return frame;
+        }
+        let (w, h) = (frame.width as usize, frame.height as usize);
+        let (dw, dh) = self.size(frame.width, frame.height);
+        let src = frame.bgra.as_slice();
+        if src.len() != w * h * 4 {
+            return frame;
+        }
+        let mut out = vec![0u8; src.len()];
+        // In tiles, so reads and writes both stay in the cache.
+        const TILE: usize = 32;
+        for ty in (0..h).step_by(TILE) {
+            for tx in (0..w).step_by(TILE) {
+                for y in ty..(ty + TILE).min(h) {
+                    for x in tx..(tx + TILE).min(w) {
+                        let (dx, dy) = match self {
+                            Self::Right => (h - 1 - y, x),
+                            Self::Half => (w - 1 - x, h - 1 - y),
+                            Self::Left => (y, w - 1 - x),
+                            Self::None => (x, y),
+                        };
+                        let from = (y * w + x) * 4;
+                        let to = (dy * dw as usize + dx) * 4;
+                        out[to..to + 4].copy_from_slice(&src[from..from + 4]);
+                    }
+                }
+            }
+        }
+        VideoFrame {
+            pts_ms: frame.pts_ms,
+            width: dw,
+            height: dh,
+            bgra: Arc::new(out),
+        }
+    }
+}
+
 /// Reads frames in presentation order. Used on one thread only.
 pub trait VideoReader {
     fn info(&self) -> VideoInfo;
@@ -326,6 +401,43 @@ mod tests {
             file_time(past, 1000),
             300,
             "a cut-off past the end is the end"
+        );
+    }
+
+    /// FB-48: a portrait phone video, stored as a landscape frame turned a
+    /// quarter right, comes out upright; the other turns too.
+    #[test]
+    fn frames_are_turned_upright() {
+        // 3 × 2: the top row A B C, the bottom row D E F.
+        let frame = VideoFrame {
+            pts_ms: 7,
+            width: 3,
+            height: 2,
+            bgra: Arc::new(b"AAAABBBBCCCCDDDDEEEEFFFF".to_vec()),
+        };
+        let rows = |f: &VideoFrame| {
+            f.bgra
+                .chunks(4)
+                .map(|p| p[0] as char)
+                .collect::<Vec<_>>()
+                .chunks(f.width as usize)
+                .map(|r| r.iter().collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let right = Turn::from_matrix(0.0, 1.0, -1.0, 0.0);
+        assert_eq!(right, Turn::Right);
+        assert_eq!(right.size(1024, 576), (576, 1024));
+        let up = right.frame(frame.clone());
+        assert_eq!((up.width, up.height, up.pts_ms), (2, 3, 7));
+        assert_eq!(rows(&up), ["DA", "EB", "FC"]);
+        assert_eq!(rows(&Turn::Half.frame(frame.clone())), ["FED", "CBA"]);
+        assert_eq!(rows(&Turn::Left.frame(frame.clone())), ["CF", "BE", "AD"]);
+        assert_eq!(rows(&Turn::None.frame(frame)), ["ABC", "DEF"]);
+        assert_eq!(Turn::from_matrix(1.0, 0.0, 0.0, 1.0), Turn::None);
+        assert_eq!(
+            Turn::from_matrix(-1.0, 0.0, 0.0, 1.0),
+            Turn::None,
+            "a mirror"
         );
     }
 }

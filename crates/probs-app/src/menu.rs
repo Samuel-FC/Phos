@@ -25,6 +25,8 @@ pub(crate) enum MenuAction {
     Open,
     Save,
     SaveAs,
+    /// File → Replace File Paths… (FB-42).
+    ReplacePaths,
     /// View → Studio / Direct: the project's mode (FB-12).
     ModeStudio,
     ModeDirect,
@@ -33,17 +35,20 @@ pub(crate) enum MenuAction {
     About,
     Settings,
     CheckForUpdates,
+    /// Help → ProBS Manual (M8-04).
+    OpenManual,
     OpenWebsite,
     RevealLogs,
     Quit,
 }
 
 impl MenuAction {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::New,
         Self::Open,
         Self::Save,
         Self::SaveAs,
+        Self::ReplacePaths,
         Self::ModeStudio,
         Self::ModeDirect,
         Self::EngageOutputs,
@@ -51,6 +56,7 @@ impl MenuAction {
         Self::About,
         Self::Settings,
         Self::CheckForUpdates,
+        Self::OpenManual,
         Self::OpenWebsite,
         Self::RevealLogs,
         Self::Quit,
@@ -63,6 +69,7 @@ impl MenuAction {
             Self::Open => "probs.open",
             Self::Save => "probs.save",
             Self::SaveAs => "probs.save-as",
+            Self::ReplacePaths => "probs.replace-paths",
             Self::ModeStudio => "probs.mode-studio",
             Self::ModeDirect => "probs.mode-direct",
             Self::EngageOutputs => "probs.engage-outputs",
@@ -70,6 +77,7 @@ impl MenuAction {
             Self::About => "probs.about",
             Self::Settings => "probs.settings",
             Self::CheckForUpdates => "probs.check-for-updates",
+            Self::OpenManual => "probs.open-manual",
             Self::OpenWebsite => "probs.open-website",
             Self::RevealLogs => "probs.reveal-logs",
             Self::Quit => "probs.quit",
@@ -152,6 +160,8 @@ impl AppMenu {
                         Code::KeyS,
                     )),
                 ),
+                &separator(),
+                &MenuAction::ReplacePaths.item("Replace File Paths…", None),
             ],
         )?;
 
@@ -189,6 +199,7 @@ impl AppMenu {
             "Help",
             true,
             &[
+                &MenuAction::OpenManual.item("ProBS Manual", None),
                 &MenuAction::OpenWebsite.item("ProBS on GitHub", None),
                 &separator(),
                 &MenuAction::RevealLogs.item("Reveal Logs in Finder", None),

@@ -12,14 +12,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::bible::{BibleText, Split};
-use crate::ids::{EntryId, ItemId, OutputId};
-use crate::live::Panic;
+use crate::ids::{EntryId, ItemId, OutputId, SlideId};
+use crate::live::{Panic, SlideFacts};
 use crate::model::{
-    BlendMode, FrameRate, HideAfter, Mode, ModeOverride, PlaylistKind, SceneAction, SourceKind,
-    TimerKind, Transform, TransitionSpec,
+    BlendMode, FrameRate, HideAfter, Mode, ModeOverride, PlaylistKind, SceneAction, Size,
+    SourceKind, TimerKind, Transform, TransitionSpec,
 };
 use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
+use crate::slideshow::{SlideContent, SlideTime};
 use crate::songs::Song;
 
 /// An id or a unique name.
@@ -37,6 +38,17 @@ impl<T: ToString> From<T> for Ref {
 #[serde(tag = "type")]
 pub enum Command {
     // ── Project ────────────────────────────────────────────────────────
+    /// Moves every file path under `from` to the same place under `to`
+    /// (FB-42), in one undo step: for a project made on another Mac. With
+    /// `only_found`, only paths whose file is missing and is found at the
+    /// new place change. The reply's `changed` says how many did.
+    #[serde(rename = "project.replace_paths")]
+    ProjectReplacePaths {
+        from: std::path::PathBuf,
+        to: std::path::PathBuf,
+        #[serde(default)]
+        only_found: bool,
+    },
     /// The mode of screens without their own, and the default transition.
     #[serde(rename = "project.update")]
     ProjectUpdate {
@@ -303,15 +315,118 @@ pub enum Command {
     SlideshowNext { source: Ref },
     #[serde(rename = "slideshow.previous")]
     SlideshowPrevious { source: Ref },
-    /// Shows slide `slide` (counted from 0, in the slideshow's order).
+    /// Shows slide `slide`, counted from 0 in the order shown (each image
+    /// of a folder or images slide counts as one); or, with `name`, the
+    /// first image of the slide with that name or id (FB-10).
     #[serde(rename = "slideshow.go_to")]
-    SlideshowGoTo { source: Ref, slide: usize },
+    SlideshowGoTo {
+        source: Ref,
+        #[serde(default)]
+        slide: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Moves on by itself every interval (the default).
     #[serde(rename = "slideshow.play")]
     SlideshowPlay { source: Ref },
     /// Stays on the slide shown until next, previous, go to or play.
     #[serde(rename = "slideshow.pause")]
     SlideshowPause { source: Ref },
+    /// What the media side knows about a slideshow: the video length of
+    /// each until-its-video-ends slide (FB-10). The app sends it; the slide
+    /// shown stays.
+    #[serde(rename = "slideshow.facts")]
+    SlideshowFacts { source: Ref, facts: SlideFacts },
+    /// What a folder the slideshow follows holds now: its images' file
+    /// names, in name order. The app lists the folder and sends it. New
+    /// images join as slides after the folder's slides; the slides of
+    /// images that went go too, unless layers were added to them. Not an
+    /// edit to undo: the folder decides. The slide shown stays.
+    #[serde(rename = "slideshow.folder_sync")]
+    SlideshowFolderSync {
+        source: Ref,
+        folder: PathBuf,
+        files: Vec<String>,
+    },
+    /// Stops following a folder: its slides stay, as slides of their own.
+    #[serde(rename = "slideshow.unfollow")]
+    SlideshowUnfollow { source: Ref, folder: PathBuf },
+    /// A slideshow's slide size, interval and transition (FB-10).
+    #[serde(rename = "slideshow.update")]
+    SlideshowUpdate {
+        source: Ref,
+        #[serde(default)]
+        size: Option<Size>,
+        #[serde(default)]
+        interval_ms: Option<u32>,
+        #[serde(default)]
+        transition: Option<TransitionSpec>,
+    },
+    /// Adds a slide (an empty designed one by default) at `at` (default:
+    /// the end). Replies with its id.
+    #[serde(rename = "slideshow.slide_add")]
+    SlideshowSlideAdd {
+        source: Ref,
+        #[serde(default)]
+        content: Option<SlideContent>,
+        #[serde(default)]
+        at: Option<usize>,
+    },
+    /// Changes a slide: its name ("" takes it away), time, transition
+    /// (`show_transition`: the slideshow's again) or content.
+    #[serde(rename = "slideshow.slide_update")]
+    SlideshowSlideUpdate {
+        source: Ref,
+        slide: SlideId,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        time: Option<SlideTime>,
+        #[serde(default)]
+        transition: Option<TransitionSpec>,
+        #[serde(default)]
+        show_transition: bool,
+        #[serde(default)]
+        content: Option<SlideContent>,
+    },
+    #[serde(rename = "slideshow.slide_move")]
+    SlideshowSlideMove {
+        source: Ref,
+        slide: SlideId,
+        to: usize,
+    },
+    /// A copy of a slide right after it, its layers sharing their
+    /// elements. Replies with its id.
+    #[serde(rename = "slideshow.slide_duplicate")]
+    SlideshowSlideDuplicate { source: Ref, slide: SlideId },
+    #[serde(rename = "slideshow.slide_remove")]
+    SlideshowSlideRemove { source: Ref, slide: SlideId },
+    /// A layer showing `element` on a designed slide (by default filling
+    /// it). Replies with its id; the item commands change it from there.
+    #[serde(rename = "slideshow.item_add")]
+    SlideshowItemAdd {
+        source: Ref,
+        slide: SlideId,
+        element: Ref,
+        #[serde(default)]
+        transform: Option<Transform>,
+    },
+    /// Makes a new element of `kind` and places it on top of a designed
+    /// slide (the + in a slide's layers), like `item.create` does in a
+    /// scene. A built-in kind places the one built-in element. Replies with
+    /// the new layer's id.
+    #[serde(rename = "slideshow.item_create")]
+    SlideshowItemCreate {
+        source: Ref,
+        slide: SlideId,
+        kind: SourceKind,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        props: Option<PropertyBag>,
+        #[serde(default)]
+        transform: Option<Transform>,
+    },
     /// Plays a video on from where it is (videos start by themselves when
     /// they go on air).
     #[serde(rename = "media.play")]
@@ -388,6 +503,15 @@ pub enum Command {
     MessageShowText { text: String },
     #[serde(rename = "message.hide")]
     MessageHide,
+    /// A text element shows this text from outside (FB-38) instead of its
+    /// own, until the next one; not saved. Its URL fetches send this too.
+    /// Without `text` it shows its own text again.
+    #[serde(rename = "text.feed")]
+    TextFeed {
+        source: Ref,
+        #[serde(default)]
+        text: Option<String>,
+    },
     /// Sends a screen to a display, a sound device, NDI or a DeckLink
     /// connector on this Mac. Replies with the new output's id. Outputs
     /// start disengaged.
@@ -418,6 +542,30 @@ pub enum Command {
         screen: Option<Ref>,
         #[serde(default)]
         output: Option<OutputId>,
+    },
+    /// Starts livestreams (L-03): one `output`, every livestream of a
+    /// `screen`, or all of them. They run apart from engaging.
+    #[serde(rename = "stream.start")]
+    StreamStart {
+        #[serde(default)]
+        screen: Option<Ref>,
+        #[serde(default)]
+        output: Option<OutputId>,
+    },
+    #[serde(rename = "stream.stop")]
+    StreamStop {
+        #[serde(default)]
+        screen: Option<Ref>,
+        #[serde(default)]
+        output: Option<OutputId>,
+    },
+    /// How a running livestream is doing (sent by the app; `null`: not
+    /// started yet).
+    #[serde(rename = "stream.report")]
+    StreamReport {
+        output: OutputId,
+        #[serde(default)]
+        report: Option<crate::outputs::StreamReport>,
     },
     /// A screen's audio: gain in dB and mute (only the fields given).
     #[serde(rename = "screen.set_audio")]
@@ -452,6 +600,18 @@ pub enum Command {
         name: Option<String>,
         #[serde(default)]
         kind: Option<SourceKind>,
+    },
+    /// An element's sound (FB-41): level in dB, mute and a delay in ms that
+    /// lines it up with the picture (only the fields given).
+    #[serde(rename = "source.set_sound")]
+    SourceSetSound {
+        source: Ref,
+        #[serde(default)]
+        gain_db: Option<f32>,
+        #[serde(default)]
+        muted: Option<bool>,
+        #[serde(default)]
+        delay_ms: Option<u32>,
     },
     /// Sets a global default: every item without an override follows.
     #[serde(rename = "source.set_prop")]
@@ -622,6 +782,20 @@ pub enum Command {
         #[serde(default)]
         index: Option<usize>,
     },
+    /// Fills a playlist at once (FB-49: a Voordienst setlist, a sermon's
+    /// references from Vertaling): songs of this Mac's library (ids or
+    /// titles) or passages ("JHN 3:16-18"), in order, at the end or, with
+    /// `replace`, in place of everything the playlist holds. One undo step;
+    /// nothing changes when one of them cannot be found. Replies with the
+    /// new entries' ids, in `replies`.
+    #[serde(rename = "playlist.import")]
+    PlaylistImport {
+        #[serde(default)]
+        list: PlaylistKind,
+        items: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
+    },
     /// Takes an entry out of its playlist; the song stays in the library.
     #[serde(rename = "playlist.remove")]
     PlaylistRemove { entry: EntryId },
@@ -649,17 +823,25 @@ pub enum Command {
     #[serde(rename = "playlist.select")]
     PlaylistSelect { entry: EntryId },
     /// Selects the next song or passage of a playlist (Next Song), or its
-    /// first when none of it is selected. Nothing changes on screen.
+    /// first when none of it is selected. Nothing changes on screen, unless
+    /// `show`: then its first slide goes on air (↓ in the app, FB-46). At
+    /// the end of the playlist nothing changes either way.
     #[serde(rename = "playlist.next")]
     PlaylistNext {
         #[serde(default)]
         list: PlaylistKind,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        show: bool,
     },
-    /// Selects the previous song or passage of a playlist (Previous Song).
+    /// Selects the previous song or passage of a playlist (Previous Song),
+    /// or its last when none of it is selected; with `show`, its first
+    /// slide goes on air (↑ in the app).
     #[serde(rename = "playlist.previous")]
     PlaylistPrevious {
         #[serde(default)]
         list: PlaylistKind,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        show: bool,
     },
 
     // ── Bible (M5) ─────────────────────────────────────────────────────
@@ -748,6 +930,8 @@ impl Command {
             | Self::SlideshowGoTo { .. }
             | Self::SlideshowPlay { .. }
             | Self::SlideshowPause { .. }
+            | Self::SlideshowFacts { .. }
+            | Self::SlideshowFolderSync { .. }
             | Self::MediaPlay { .. }
             | Self::MediaPause { .. }
             | Self::MediaRestart { .. }
@@ -760,6 +944,7 @@ impl Command {
             | Self::MessageShow { .. }
             | Self::MessageShowText { .. }
             | Self::MessageHide
+            | Self::TextFeed { .. }
             | Self::LyricsSelectSong { .. }
             | Self::LyricsSetArrangement { .. }
             | Self::LyricsShowSlide { .. }
@@ -789,7 +974,10 @@ impl Command {
             | Self::OutputUpdate { .. }
             | Self::OutputRemove { .. }
             | Self::OutputEngage { .. }
-            | Self::OutputDisengage { .. } => Effect::Outputs,
+            | Self::OutputDisengage { .. }
+            | Self::StreamStart { .. }
+            | Self::StreamStop { .. }
+            | Self::StreamReport { .. } => Effect::Outputs,
             _ => Effect::Document,
         }
     }
@@ -837,6 +1025,7 @@ impl Command {
             self,
             Self::PlaylistAddSong { .. }
                 | Self::PlaylistAddPassage { .. }
+                | Self::PlaylistImport { .. }
                 | Self::PlaylistRemove { .. }
                 | Self::PlaylistMove { .. }
                 | Self::PlaylistSetArrangement { .. }

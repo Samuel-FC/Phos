@@ -239,6 +239,7 @@ fn notes(ui: &mut egui::Ui, markdown: &str) {
         let line = line.trim();
         if let Some(title) = line.strip_prefix("### ") {
             section = match title {
+                "Highlights" => ("TOP", colors::NEW),
                 "New" => ("NEW", colors::NEW),
                 "Fixes" => ("FIX", colors::FIX),
                 "Performance" => ("PERF", colors::PERF),

@@ -48,7 +48,7 @@ pub(super) fn style_value(kind: &SourceKind, props: &PropertyBag, key: &str) -> 
 }
 
 /// The keys this section edits; the generic property list leaves them out.
-pub(super) const STYLE_KEYS: [&str; 25] = [
+pub(super) const STYLE_KEYS: [&str; 30] = [
     keys::FONT_FAMILY,
     keys::FONT_SIZE,
     keys::COLOR,
@@ -74,6 +74,19 @@ pub(super) const STYLE_KEYS: [&str; 25] = [
     keys::LINES,
     keys::BOOK_NAMES,
     keys::SHOW_TRANSLATION,
+    keys::PADDING,
+    keys::PADDING_LEFT,
+    keys::PADDING_RIGHT,
+    keys::PADDING_TOP,
+    keys::PADDING_BOTTOM,
+];
+
+/// The padding of each side (FB-38), shown under "Each side".
+const SIDES: [&str; 4] = [
+    keys::PADDING_LEFT,
+    keys::PADDING_RIGHT,
+    keys::PADDING_TOP,
+    keys::PADDING_BOTTOM,
 ];
 
 /// What the edits change.
@@ -170,6 +183,11 @@ fn groups(kind: &SourceKind) -> Vec<(&'static str, bool, Vec<Row>)> {
                     },
                 ),
                 row(keys::AUTO_FIT, "style-auto-fit", Editor::Plain),
+                row(keys::PADDING, "style-text-padding", px(2000.0)),
+                row(keys::PADDING_LEFT, "style-padding-left", px(2000.0)),
+                row(keys::PADDING_RIGHT, "style-padding-right", px(2000.0)),
+                row(keys::PADDING_TOP, "style-padding-top", px(2000.0)),
+                row(keys::PADDING_BOTTOM, "style-padding-bottom", px(2000.0)),
             ],
         ),
         (
@@ -428,14 +446,72 @@ pub(super) fn editor(
                     .num_columns(4)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
+                        let sides = each_side(ui, salt, defaults, overrides);
                         for row in rows {
+                            if SIDES.contains(&row.key) && !sides {
+                                continue;
+                            }
                             style_row(ui, &row, kind, defaults, overrides, target, &mut out);
                             ui.end_row();
+                            if row.key == keys::PADDING {
+                                sides_switch(ui, salt, sides, overrides, target, &mut out);
+                                ui.end_row();
+                            }
                         }
                     });
             });
     }
     out
+}
+
+/// Whether the padding rows of each side show (FB-38): switched on, or a
+/// side has its own padding on this layer or element.
+fn each_side(
+    ui: &egui::Ui,
+    salt: egui::Id,
+    defaults: &PropertyBag,
+    overrides: Option<&PropertyBag>,
+) -> bool {
+    let set = |bag: Option<&PropertyBag>| bag.is_some_and(|b| SIDES.iter().any(|k| b.contains(k)));
+    set(Some(defaults))
+        || set(overrides)
+        || ui.data(|d| d.get_temp(salt.with("sides")).unwrap_or(false))
+}
+
+/// "Each side" under Padding: on shows a row per side; off takes this
+/// layer's or element's own side paddings away again.
+fn sides_switch(
+    ui: &mut egui::Ui,
+    salt: egui::Id,
+    sides: bool,
+    overrides: Option<&PropertyBag>,
+    target: Target,
+    out: &mut Vec<Command>,
+) {
+    ui.label("");
+    ui.label("");
+    let mut on = sides;
+    if ui.checkbox(&mut on, t("style-padding-sides")).changed() {
+        ui.data_mut(|d| d.insert_temp(salt.with("sides"), on));
+        if !on {
+            for key in SIDES {
+                out.push(match target {
+                    Target::Item { item, .. } if overrides.is_some_and(|o| o.contains(key)) => {
+                        Command::ItemResetOverride {
+                            item,
+                            key: key.to_owned(),
+                        }
+                    }
+                    Target::Item { .. } => continue,
+                    Target::Source(source) => Command::SourceRemoveProp {
+                        source: Ref::from(source),
+                        key: key.to_owned(),
+                    },
+                });
+            }
+        }
+    }
+    ui.label("");
 }
 
 fn style_row(
@@ -455,6 +531,16 @@ fn style_row(
         },
         None => (defaults.get(key).cloned(), defaults.contains(key)),
     };
+    // A side without its own padding shows the padding of all sides.
+    let value = value.or_else(|| {
+        SIDES.contains(&key).then(|| {
+            overrides
+                .and_then(|o| o.get(keys::PADDING))
+                .or_else(|| defaults.get(keys::PADDING))
+                .cloned()
+                .unwrap_or(PropValue::Number(0.0))
+        })
+    });
     let Some(value) = value.or_else(|| built_in(kind, key)) else {
         return;
     };
@@ -765,8 +851,9 @@ mod tests {
                         "{} is not a style key",
                         row.key
                     );
+                    // A side's padding falls back to all sides' (FB-38).
                     assert!(
-                        built_in(kind, row.key).is_some(),
+                        built_in(kind, row.key).is_some() || SIDES.contains(&row.key),
                         "{} has no default",
                         row.key
                     );

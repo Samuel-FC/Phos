@@ -27,7 +27,7 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use input::{Input, InputMode, OnSound, OnVideo, VideoIn};
-pub use modes::{DisplayMode, fourcc, parse_fourcc, pick};
+pub use modes::{DisplayMode, fourcc, parse_fourcc, pick, pick_holding};
 pub use output::{Fill, FrameMut, Output};
 use raw::{AttributesVtbl, Com, DeckLinkVtbl, DisplayModeVtbl, HResult, IteratorVtbl, This};
 

@@ -49,6 +49,12 @@ pub trait ImageDecoder: Send + Sync + 'static {
     fn is_online_only(&self, _path: &Path) -> bool {
         false
     }
+
+    /// The image's shape as shown (orientation applied): its width and
+    /// height, or a smaller size with the same proportions (FB-44).
+    fn shape(&self, path: &Path) -> Option<[u32; 2]> {
+        self.decode(path).ok().map(|d| [d.width, d.height])
+    }
 }
 
 /// What the operator should know about an image file.

@@ -8,12 +8,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock;
 use crate::command::{Command, Ref};
-use crate::ids::{ItemId, MessageId, SceneId, ScreenId, SectionId, SourceId, ThemeId, TimerId};
+use crate::ids::{
+    ItemId, MessageId, SceneId, ScreenId, SectionId, SlideId, SourceId, ThemeId, TimerId,
+};
 use crate::live::{LiveState, Transition};
 use crate::model::{
     Mode, Project, SceneAction, SceneDef, SceneInstance, SceneItem, SceneSection, Screen, Size,
     Source, SourceKind, StageMessage, Theme, TimerDef, TimerKind, TimerOp, Transform,
 };
+use crate::slideshow::{Slide, SlideContent, Slideshow};
 use crate::timers::{self, MessageContent, TimerAction};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
@@ -51,13 +54,16 @@ pub struct Reply {
     /// A `batch`'s replies, one per command (FB-18).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<Reply>,
+    /// How many things a command changed (`project.replace_paths`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<usize>,
 }
 
 impl Reply {
     pub(crate) fn created(id: impl ToString) -> Self {
         Self {
             created: Some(id.to_string()),
-            replies: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -69,8 +75,26 @@ pub fn apply(
     live: &mut LiveState,
     command: &Command,
 ) -> Result<Reply, CommandError> {
-    let media_before = crate::live::media_on_air(project, live);
+    let media_before = crate::live::scene_media_on_air(project, live);
     let reply = match command {
+        Command::ProjectReplacePaths {
+            from,
+            to,
+            only_found,
+        } => {
+            if !from.is_absolute() || !to.is_absolute() {
+                return Err(CommandError::invalid(
+                    "from and to must be whole paths, starting with /",
+                ));
+            }
+            let changed = project.replace_paths(from, to, |old, new| {
+                !*only_found || (!old.exists() && new.exists())
+            });
+            Reply {
+                changed: Some(changed),
+                ..Reply::default()
+            }
+        }
         Command::ProjectUpdate { mode, transition } => {
             if let Some(mode) = mode {
                 project.settings.mode = *mode;
@@ -679,25 +703,34 @@ pub fn apply(
         | Command::SlideshowPlay { source }
         | Command::SlideshowPause { source } => {
             let id = resolve_source(project, source)?;
-            let Some(SourceKind::Slideshow { interval_ms, .. }) =
-                project.sources.get(&id).map(|s| &s.kind)
-            else {
-                return Err(CommandError::invalid(format!(
-                    "{} is not a slideshow",
-                    project.sources.get(&id).map_or("the element", |s| &s.name)
-                )));
-            };
+            let steps = slideshow_mut(project, source)?.timeline(live.slide_facts.get(&id));
             let now = clock::now_ms();
             let state = live.slideshow(id);
-            let shown = state.at(now, *interval_ms, 0).current;
+            let shown = state.at(now, &steps).current;
             let next = match command {
-                Command::SlideshowNext { .. } => state.jump(shown + 1, now, *interval_ms),
-                Command::SlideshowPrevious { .. } => state.jump(shown - 1, now, *interval_ms),
-                Command::SlideshowGoTo { slide, .. } => {
-                    state.jump(i64::try_from(*slide).unwrap_or(0), now, *interval_ms)
+                Command::SlideshowNext { .. } => state.jump(shown + 1, now, &steps),
+                Command::SlideshowPrevious { .. } => state.jump(shown - 1, now, &steps),
+                Command::SlideshowGoTo { slide, name, .. } => {
+                    let slide = match name {
+                        Some(name) => {
+                            let show = slideshow_mut(project, source)?;
+                            show.find(name)
+                                .and_then(|i| show.first_step(i, live.slide_facts.get(&id)))
+                                .ok_or_else(|| CommandError::not_found("slide", name))?
+                        }
+                        None => *slide,
+                    };
+                    // The same round of slides as the one shown, so the
+                    // change goes the short way.
+                    let target = i64::try_from(slide).unwrap_or(0);
+                    let target = match i64::try_from(steps.len()) {
+                        Ok(count) if count > 0 => shown.div_euclid(count) * count + target,
+                        _ => target,
+                    };
+                    state.jump(target, now, &steps)
                 }
-                Command::SlideshowPlay { .. } => state.set_playing(true, now, *interval_ms),
-                _ => state.set_playing(false, now, *interval_ms),
+                Command::SlideshowPlay { .. } => state.set_playing(true, now, &steps),
+                _ => state.set_playing(false, now, &steps),
             };
             live.slideshows.insert(id, next);
             Reply::default()
@@ -855,6 +888,22 @@ pub fn apply(
             live.message.change(None, clock::now_ms());
             Reply::default()
         }
+        Command::TextFeed { source, text } => {
+            let id = resolve_source(project, source)?;
+            if !matches!(
+                project.sources.get(&id).map(|s| &s.kind),
+                Some(SourceKind::Text)
+            ) {
+                return Err(CommandError::invalid(
+                    "only a text element takes text from outside",
+                ));
+            }
+            match text {
+                Some(text) => live.feeds.insert(id, text.clone()),
+                None => live.feeds.remove(&id),
+            };
+            Reply::default()
+        }
         Command::ScreenSetAudio {
             screen,
             gain_db,
@@ -941,6 +990,37 @@ pub fn apply(
             }
             Reply::default()
         }
+        Command::SourceSetSound {
+            source,
+            gain_db,
+            muted,
+            delay_ms,
+        } => {
+            let id = resolve_source(project, source)?;
+            let source = project
+                .sources
+                .get_mut(&id)
+                .ok_or_else(|| CommandError::not_found("element", id))?;
+            if !source.kind.plays_sound() {
+                return Err(CommandError::invalid(format!(
+                    "{} has no sound",
+                    source.name
+                )));
+            }
+            if let Some(gain) = gain_db {
+                if !gain.is_finite() {
+                    return Err(CommandError::invalid("the gain must be a number"));
+                }
+                source.sound.gain_db = gain.clamp(-96.0, 24.0);
+            }
+            if let Some(muted) = muted {
+                source.sound.muted = *muted;
+            }
+            if let Some(delay) = delay_ms {
+                source.sound.delay_ms = (*delay).min(crate::model::SourceSound::MAX_DELAY_MS);
+            }
+            Reply::default()
+        }
         Command::SourceSetProp { source, key, value } => {
             let id = resolve_source(project, source)?;
             source_mut(project, id)?
@@ -968,6 +1048,16 @@ pub fn apply(
             for screen in &mut project.screens {
                 for instance in screen.instances.values_mut() {
                     instance.items.retain(|i| i.source != id);
+                }
+            }
+            // And its layers on slides (FB-10).
+            for element in project.sources.values_mut() {
+                if let SourceKind::Slideshow(show) = &mut element.kind {
+                    for slide in &mut show.slides {
+                        if let SlideContent::Designed { items } = &mut slide.content {
+                            items.retain(|i| i.source != id);
+                        }
+                    }
                 }
             }
             Reply::default()
@@ -1057,11 +1147,11 @@ pub fn apply(
             scene,
             independent,
         } => {
-            let (from, _, original) = project
-                .item(*item)
+            let (from_size, original) = project
+                .item_canvas(*item)
                 .ok_or_else(|| CommandError::not_found("item", item))?;
             let original = original.clone();
-            let from_size = project.screen(from).map(|s| s.canvas);
+            let from_size = Some(from_size);
             let screen = resolve_screen(project, screen)?;
             let scene = resolve_scene(project, scene)?;
             let mut copy = SceneItem {
@@ -1124,29 +1214,230 @@ pub fn apply(
             }
             Reply::default()
         }
+        // A scene's layers on a screen, or a designed slide's (FB-10).
         Command::ItemMove { item, index } => {
-            let (screen, scene, _) = project
-                .item(*item)
+            let items = project
+                .item_list_mut(*item)
                 .ok_or_else(|| CommandError::not_found("item", item))?;
-            let items = &mut screen_mut(project, screen)?
-                .instances
-                .entry(scene)
-                .or_default()
-                .items;
             move_to(items, |i| i.id == *item, *index);
             Reply::default()
         }
         Command::ItemRemove { item } => {
-            let (screen, scene, _) = project
-                .item(*item)
-                .ok_or_else(|| CommandError::not_found("item", item))?;
-            screen_mut(project, screen)?
-                .instances
-                .entry(scene)
-                .or_default()
-                .items
+            project
+                .item_list_mut(*item)
+                .ok_or_else(|| CommandError::not_found("item", item))?
                 .retain(|i| i.id != *item);
             Reply::default()
+        }
+        Command::SlideshowFacts { source, facts } => {
+            let id = resolve_source(project, source)?;
+            let show = slideshow_mut(project, source)?;
+            let old = show.timeline(live.slide_facts.get(&id));
+            let new = show.timeline(Some(facts));
+            if old != new {
+                let rebased = live.slideshow(id).rebase(clock::now_ms(), &old);
+                live.slideshows.insert(id, rebased);
+            }
+            live.slide_facts.insert(id, facts.clone());
+            Reply::default()
+        }
+        Command::SlideshowFolderSync {
+            source,
+            folder,
+            files,
+        } => {
+            let id = resolve_source(project, source)?;
+            let before = slideshow_mut(project, source)?.clone();
+            if crate::slideshow::sync_folder(project, id, folder, files) {
+                keep_slide_shown(project, live, id, &before);
+            }
+            Reply::default()
+        }
+        Command::SlideshowUnfollow { source, folder } => {
+            if !crate::slideshow::unfollow(slideshow_mut(project, source)?, folder) {
+                return Err(CommandError::invalid(format!(
+                    "the slideshow doesn't follow {}",
+                    folder.display()
+                )));
+            }
+            Reply::default()
+        }
+        Command::SlideshowUpdate {
+            source,
+            size,
+            interval_ms,
+            transition,
+        } => {
+            if size.is_some_and(|s| s.width == 0 || s.height == 0) {
+                return Err(CommandError::invalid("a slide needs a width and a height"));
+            }
+            let show = slideshow_mut(project, source)?;
+            if let Some(size) = size {
+                show.size = *size;
+            }
+            if let Some(ms) = interval_ms {
+                show.interval_ms = (*ms).max(crate::live::MIN_SLIDE_MS);
+            }
+            if let Some(transition) = transition {
+                show.transition = *transition;
+            }
+            Reply::default()
+        }
+        Command::SlideshowSlideAdd {
+            source,
+            content,
+            at,
+        } => {
+            let content = match content {
+                Some(content) => fresh_slide_content(project, content)?,
+                None => SlideContent::Designed { items: Vec::new() },
+            };
+            let show = slideshow_mut(project, source)?;
+            let slide = Slide::new(content);
+            let id = slide.id;
+            let at = at.unwrap_or(show.slides.len()).min(show.slides.len());
+            show.slides.insert(at, slide);
+            Reply::created(id)
+        }
+        Command::SlideshowSlideUpdate {
+            source,
+            slide,
+            name,
+            time,
+            transition,
+            show_transition,
+            content,
+        } => {
+            let content = content
+                .as_ref()
+                .map(|c| fresh_slide_content(project, c))
+                .transpose()?;
+            let s = slide_mut(project, source, *slide)?;
+            if let Some(name) = name {
+                let name = name.trim();
+                s.name = (!name.is_empty()).then(|| name.to_owned());
+            }
+            if let Some(time) = time {
+                s.time = *time;
+            }
+            if *show_transition {
+                s.transition = None;
+            } else if let Some(transition) = transition {
+                s.transition = Some(*transition);
+            }
+            if let Some(content) = content {
+                s.content = content;
+            }
+            Reply::default()
+        }
+        Command::SlideshowSlideMove { source, slide, to } => {
+            slide_mut(project, source, *slide)?;
+            let show = slideshow_mut(project, source)?;
+            move_to(&mut show.slides, |s| s.id == *slide, *to);
+            Reply::default()
+        }
+        Command::SlideshowSlideDuplicate { source, slide } => {
+            let original = slide_mut(project, source, *slide)?.clone();
+            let mut copy = Slide {
+                id: SlideId::new(),
+                ..original
+            };
+            // A copy is the user's own: it doesn't come and go with the
+            // folder.
+            if let Some(image) = &mut copy.image {
+                image.followed = false;
+            }
+            if let SlideContent::Designed { items } = &mut copy.content {
+                for item in items {
+                    item.id = ItemId::new();
+                }
+            }
+            let id = copy.id;
+            let show = slideshow_mut(project, source)?;
+            let at = show
+                .slides
+                .iter()
+                .position(|s| s.id == *slide)
+                .map_or(show.slides.len(), |i| i + 1);
+            show.slides.insert(at, copy);
+            Reply::created(id)
+        }
+        Command::SlideshowSlideRemove { source, slide } => {
+            slide_mut(project, source, *slide)?;
+            slideshow_mut(project, source)?
+                .slides
+                .retain(|s| s.id != *slide);
+            Reply::default()
+        }
+        Command::SlideshowItemAdd {
+            source,
+            slide,
+            element,
+            transform,
+        } => {
+            let element = resolve_source(project, element)?;
+            if matches!(
+                project.sources.get(&element).map(|s| &s.kind),
+                Some(SourceKind::Slideshow(_))
+            ) {
+                return Err(CommandError::invalid("a slideshow cannot go on a slide"));
+            }
+            let size = slideshow_mut(project, source)?.size;
+            let s = slide_mut(project, source, *slide)?;
+            let SlideContent::Designed { items } = &mut s.content else {
+                return Err(CommandError::invalid(
+                    "only a designed slide has layers; this one shows images",
+                ));
+            };
+            let item = SceneItem::new(element, transform.unwrap_or(Transform::fill(size)));
+            let id = item.id;
+            items.push(item);
+            Reply::created(id)
+        }
+        Command::SlideshowItemCreate {
+            source,
+            slide,
+            kind,
+            name,
+            props,
+            transform,
+        } => {
+            if matches!(kind, SourceKind::Slideshow(_)) {
+                return Err(CommandError::invalid("a slideshow cannot go on a slide"));
+            }
+            let name = name.as_deref().map(non_empty).transpose()?;
+            check_kind(project, kind)?;
+            let size = slideshow_mut(project, source)?.size;
+            if !matches!(
+                slide_mut(project, source, *slide)?.content,
+                SlideContent::Designed { .. }
+            ) {
+                return Err(CommandError::invalid(
+                    "only a designed slide has layers; this one shows images",
+                ));
+            }
+            let element = if kind.is_builtin() {
+                builtin(project, kind, None)
+            } else {
+                let mut element = Source::new(
+                    name.unwrap_or_else(|| kind.label().to_owned()),
+                    kind.clone(),
+                );
+                if let Some(props) = props {
+                    element.props = element.props.merged(props);
+                }
+                let id = element.id;
+                project.sources.insert(id, element);
+                id
+            };
+            let item = SceneItem::new(element, transform.unwrap_or(Transform::fill(size)));
+            let id = item.id;
+            if let SlideContent::Designed { items } =
+                &mut slide_mut(project, source, *slide)?.content
+            {
+                items.push(item);
+            }
+            Reply::created(id)
         }
         Command::ItemSetOverride { item, key, value } => {
             let key = non_empty(key)?;
@@ -1194,7 +1485,10 @@ pub fn apply(
         | Command::OutputUpdate { .. }
         | Command::OutputRemove { .. }
         | Command::OutputEngage { .. }
-        | Command::OutputDisengage { .. } => {
+        | Command::OutputDisengage { .. }
+        | Command::StreamStart { .. }
+        | Command::StreamStop { .. }
+        | Command::StreamReport { .. } => {
             return Err(CommandError::invalid(
                 "output commands are applied by the engine",
             ));
@@ -1226,6 +1520,7 @@ pub fn apply(
         | Command::BibleDeleteTranslation { .. }
         | Command::PlaylistAddSong { .. }
         | Command::PlaylistAddPassage { .. }
+        | Command::PlaylistImport { .. }
         | Command::PlaylistRemove { .. }
         | Command::PlaylistMove { .. }
         | Command::PlaylistSetArrangement { .. }
@@ -1239,11 +1534,36 @@ pub fn apply(
         }
     };
     project.order_scenes();
-    let media_after = crate::live::media_on_air(project, live);
+    // Folder and images slides become a slide per image (slideshow
+    // feedback), and the images of slides that went are dropped.
+    crate::slideshow::settle(project);
+    crate::slideshow::refresh_slide_images(project);
+    crate::slideshow::drop_unused_slide_images(project);
+    let media_after = crate::live::scene_media_on_air(project, live);
     if media_after != media_before {
         live.follow_media(&media_before, &media_after);
     }
     Ok(reply)
+}
+
+/// Keeps the slide shown by slideshow `id` on screen after its slides
+/// changed (from `before`): its playhead moves to where that slide is now.
+fn keep_slide_shown(project: &Project, live: &mut LiveState, id: SourceId, before: &Slideshow) {
+    let Some(SourceKind::Slideshow(after)) = project.sources.get(&id).map(|s| &s.kind) else {
+        return;
+    };
+    let now = clock::now_ms();
+    let facts = live.slide_facts.get(&id);
+    let old = before.timeline(facts);
+    let state = live.slideshow(id);
+    let shown = crate::live::slide_index(state.at(now, &old).current, old.len())
+        .map(|i| before.slides[old[i].slide].id);
+    let mut rebased = state.rebase(now, &old);
+    if let Some(index) = shown.and_then(|s| after.slides.iter().position(|x| x.id == s)) {
+        rebased.slide = i64::try_from(index).unwrap_or(0);
+    }
+    rebased.from = None;
+    live.slideshows.insert(id, rebased);
 }
 
 /// The screens a live command acts on: the given one (plus, if it is linked,
@@ -1342,10 +1662,24 @@ fn builtin(project: &mut Project, kind: &SourceKind, name: Option<&str>) -> Sour
 }
 
 pub fn resolve_source(project: &Project, r: &Ref) -> Result<SourceId, CommandError> {
+    let wanted = r.0.trim();
+    if let Some(source) = project
+        .sources
+        .values()
+        .find(|s| s.id.to_string() == wanted)
+    {
+        return Ok(source.id);
+    }
+    // A slide's own images go by id only: they aren't in the library, and
+    // their file names would clash with its elements' names.
     resolve(
         "source",
         r,
-        project.sources.values().map(|s| (s.id, s.name.clone())),
+        project
+            .sources
+            .values()
+            .filter(|s| !s.slide_only)
+            .map(|s| (s.id, s.name.clone())),
     )
 }
 
@@ -1394,6 +1728,50 @@ fn item_mut(project: &mut Project, id: ItemId) -> Result<&mut SceneItem, Command
     project
         .item_mut(id)
         .ok_or_else(|| CommandError::not_found("item", id))
+}
+
+/// The slideshow `r` names (FB-10).
+fn slideshow_mut<'a>(project: &'a mut Project, r: &Ref) -> Result<&'a mut Slideshow, CommandError> {
+    let id = resolve_source(project, r)?;
+    let name = project.sources.get(&id).map(|s| s.name.clone());
+    match project.sources.get_mut(&id).map(|s| &mut s.kind) {
+        Some(SourceKind::Slideshow(show)) => Ok(show),
+        _ => Err(CommandError::invalid(format!(
+            "{} is not a slideshow",
+            name.as_deref().unwrap_or("the element")
+        ))),
+    }
+}
+
+fn slide_mut<'a>(
+    project: &'a mut Project,
+    r: &Ref,
+    slide: SlideId,
+) -> Result<&'a mut Slide, CommandError> {
+    slideshow_mut(project, r)?
+        .slide_mut(slide)
+        .ok_or_else(|| CommandError::not_found("slide", slide))
+}
+
+/// A slide's content from outside: its layers get new ids and must show
+/// elements that exist (and no slideshow).
+fn fresh_slide_content(
+    project: &Project,
+    content: &SlideContent,
+) -> Result<SlideContent, CommandError> {
+    let mut content = content.clone();
+    if let SlideContent::Designed { items } = &mut content {
+        for item in items {
+            match project.sources.get(&item.source).map(|s| &s.kind) {
+                None => return Err(CommandError::not_found("element", item.source)),
+                Some(SourceKind::Slideshow(_)) => {
+                    return Err(CommandError::invalid("a slideshow cannot go on a slide"));
+                }
+                Some(_) => item.id = ItemId::new(),
+            }
+        }
+    }
+    Ok(content)
 }
 
 fn scene_mut(project: &mut Project, id: SceneId) -> Result<&mut SceneDef, CommandError> {
@@ -2464,33 +2842,72 @@ mod tests {
 
     #[test]
     fn slideshows_advance_by_time_and_jump_on_commands() {
-        use crate::live::{SlideshowLive, slide_index};
+        use crate::live::{SlideStep, SlideshowLive, slide_index};
+        let steps = |times: &[(u64, u64)]| -> Vec<SlideStep> {
+            times
+                .iter()
+                .enumerate()
+                .map(|(slide, &(time_ms, fade_ms))| SlideStep {
+                    slide,
+                    time_ms,
+                    fade_ms,
+                })
+                .collect()
+        };
         // Playing from slide 0 at t=0, 5 s per slide, 1 s dissolve.
+        let even = steps(&[(5_000, 1_000); 3]);
         let s = SlideshowLive::default();
-        let p = s.at(2_000, 5_000, 1_000);
+        let p = s.at(2_000, &even);
         assert_eq!((p.current, p.previous, p.fade), (0, None, 1.0));
         assert_eq!(p.next_change_ms, 5_000);
         // Half way through the dissolve into slide 1.
-        let p = s.at(5_500, 5_000, 1_000);
+        let p = s.at(5_500, &even);
         assert_eq!((p.current, p.previous, p.fade), (1, Some(0), 0.5));
         assert_eq!(p.next_change_ms, 5_500, "animating");
-        let p = s.at(12_000, 5_000, 1_000);
-        assert_eq!((p.current, p.previous), (2, None));
+        let p = s.at(12_000, &even);
+        assert_eq!((p.current, p.previous, p.since_ms), (2, None, 10_000));
         // Slide numbers wrap around the slides there are, both ways.
         assert_eq!(slide_index(7, 3), Some(1));
         assert_eq!(slide_index(-1, 3), Some(2));
         assert_eq!(slide_index(4, 0), None);
-        // A jump dissolves from what was shown and restarts the interval.
-        let j = s.jump(5, 12_000, 5_000);
-        let p = j.at(12_250, 5_000, 1_000);
+        // A jump dissolves from what was shown and restarts the slide's time.
+        let j = s.jump(5, 12_000, &even);
+        let p = j.at(12_250, &even);
         assert_eq!((p.current, p.previous, p.fade), (5, Some(2), 0.25));
-        assert_eq!(j.at(17_000, 5_000, 1_000).current, 6);
+        assert_eq!(j.at(17_000, &even).current, 6);
         // Paused: stays.
-        let paused = j.set_playing(false, 13_000, 5_000);
-        assert_eq!(paused.at(60_000, 5_000, 1_000).current, 5);
-        assert_eq!(paused.at(60_000, 5_000, 1_000).next_change_ms, u64::MAX);
+        let paused = j.set_playing(false, 13_000, &even);
+        assert_eq!(paused.at(60_000, &even).current, 5);
+        assert_eq!(paused.at(60_000, &even).next_change_ms, u64::MAX);
         // Never faster than the minimum.
-        assert_eq!(s.at(1_000, 10, 0).current, 2);
+        assert_eq!(s.at(1_000, &steps(&[(10, 0); 3])).current, 2);
+        // Each slide its own time and change (FB-10): 8 s, then a cut to
+        // 5 s, then a 600 ms change into 3 s; 16 s a round.
+        let mixed = steps(&[(8_000, 1_000), (5_000, 0), (3_000, 600)]);
+        assert_eq!(s.at(7_999, &mixed).current, 0);
+        let p = s.at(8_000, &mixed);
+        assert_eq!((p.current, p.previous, p.fade), (1, None, 1.0), "a cut");
+        let p = s.at(13_300, &mixed);
+        assert_eq!((p.current, p.previous, p.fade), (2, Some(1), 0.5));
+        // Ten rounds on, slide 30 (the first again) comes in with its own
+        // 1 s change from slide 29, then stays its 8 s.
+        let p = s.at(160_100, &mixed);
+        assert_eq!(
+            (p.current, p.previous, p.next_change_ms),
+            (30, Some(29), 160_100)
+        );
+        let p = s.at(161_500, &mixed);
+        assert_eq!(
+            (p.current, p.since_ms, p.next_change_ms),
+            (30, 160_000, 160_000 + 8_000)
+        );
+        // New steps (a folder gained images): the slide shown stays, with
+        // its time so far.
+        let rebased = s.rebase(10_000, &mixed);
+        assert_eq!((rebased.slide, rebased.since_ms), (1, 8_000));
+        assert_eq!(rebased.at(10_000, &steps(&[(20_000, 0); 4])).current, 1);
+        // Nothing to show: stays put.
+        assert_eq!(s.at(99_000, &[]).next_change_ms, u64::MAX);
 
         // The commands.
         let mut f = Fixture::new();
@@ -2521,6 +2938,339 @@ mod tests {
         f.ok(r#"{"type":"source.delete","source":"Announcements"}"#);
         f.live.retain_valid(&f.project);
         assert!(f.live.slideshows.is_empty());
+    }
+
+    /// FB-10: slides with their own layers, times and transitions, all by
+    /// command (so undoable and in the API).
+    /// FB-41: a Live sound element plays the channels it names, with its
+    /// own level, mute and delay, on the screens where it is on air.
+    #[test]
+    fn live_sound_has_channels_a_level_and_a_delay() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Stream"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Service"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Break"}"#);
+        let dante: SourceId = f
+            .ok(r#"{"type":"source.create","name":"Dante","kind":{"type":"live_sound","input":"dvs","name":"Dante Virtual Soundcard","channels":[2,3]}}"#)
+            .expect("created")
+            .parse()
+            .expect("id");
+        let empty: SourceId = f
+            .ok(r#"{"type":"source.create","name":"Mic","kind":{"type":"live_sound"}}"#)
+            .expect("created")
+            .parse()
+            .expect("id");
+        assert!(matches!(
+            &f.project.sources[&empty].kind,
+            SourceKind::LiveSound { input, channels: [0, 1], .. } if input.is_empty()
+        ));
+        f.ok(r#"{"type":"source.set_sound","source":"Dante","gain_db":-6,"delay_ms":120}"#);
+        f.ok(r#"{"type":"source.set_sound","source":"Dante","muted":true,"delay_ms":5000}"#);
+        let sound = f.project.sources[&dante].sound;
+        assert_eq!(
+            (sound.gain_db, sound.muted, sound.delay_ms),
+            (-6.0, true, 1000)
+        );
+        assert!((sound.level() - 0.501).abs() < 0.01, "{}", sound.level());
+        f.ok(r#"{"type":"source.create","name":"Red","kind":{"type":"color"}}"#);
+        assert!(
+            f.run(
+                serde_json::from_str(r#"{"type":"source.set_sound","source":"Red","gain_db":-6}"#)
+                    .expect("json")
+            )
+            .is_err(),
+            "a colour has no sound"
+        );
+        // Written out only when set.
+        let json = serde_json::to_string(&f.project.sources[&empty]).expect("json");
+        assert!(!json.contains("\"sound\""), "{json}");
+        // On air with its scene only.
+        f.ok(r#"{"type":"item.add","screen":"Stream","scene":"Service","source":"Dante"}"#);
+        f.ok(r#"{"type":"scene.take","scene":"Service"}"#);
+        let stream = f.project.screens[0].id;
+        let on_air = crate::live::sound_on_air_by_screen(&f.project, &f.live);
+        assert!(on_air[&stream].contains(&dante));
+        f.ok(r#"{"type":"scene.take","scene":"Break"}"#);
+        if let Some(slot) = f.live.screens.get_mut(&stream) {
+            slot.transition = None;
+        }
+        let on_air = crate::live::sound_on_air_by_screen(&f.project, &f.live);
+        assert!(!on_air.get(&stream).is_some_and(|s| s.contains(&dante)));
+    }
+
+    #[test]
+    fn slides_are_built_by_commands() {
+        use crate::slideshow::SlideTime;
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Wall","width":3840,"height":2160}"#);
+        f.ok(r#"{"type":"scene.create","name":"A"}"#);
+        let show: SourceId = f
+            .ok(r#"{"type":"source.create","name":"Show","kind":{"type":"slideshow"}}"#)
+            .expect("created")
+            .parse()
+            .expect("id");
+        f.ok(r#"{"type":"source.create","name":"Red","kind":{"type":"color"}}"#);
+        f.ok(
+            r#"{"type":"source.create","name":"Clip","kind":{"type":"video","path":"/clip.mp4"}}"#,
+        );
+        let slideshow = |f: &Fixture| match &f.project.sources[&show].kind {
+            SourceKind::Slideshow(s) => s.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(slideshow(&f).slides.len(), 0, "a new slideshow is empty");
+        let a = f
+            .ok(r#"{"type":"slideshow.slide_add","source":"Show"}"#)
+            .expect("a");
+        let b = f
+            .ok(r#"{"type":"slideshow.slide_add","source":"Show","content":{"type":"images","files":["/1.png","/2.png"]}}"#)
+            .expect("b");
+        let c = f
+            .ok(r#"{"type":"slideshow.slide_add","source":"Show","at":0}"#)
+            .expect("c");
+        let order = |f: &Fixture| -> Vec<String> {
+            slideshow(f)
+                .slides
+                .iter()
+                .map(|s| s.id.to_string())
+                .collect()
+        };
+        // Two images: a slide each, the first with the reply's id.
+        let b2 = order(&f)[3].clone();
+        assert_eq!(order(&f), [c.clone(), a.clone(), b.clone(), b2.clone()]);
+        let image = &slideshow(&f).slides[2];
+        assert_eq!(image.label(2), "1");
+        // Its image element goes by id only: the name "1" is free.
+        f.ok(r#"{"type":"source.create","name":"1","kind":{"type":"color"}}"#);
+        f.ok(r#"{"type":"source.update","source":"1","name":"One"}"#);
+        assert!(
+            image
+                .items()
+                .iter()
+                .all(|i| f.project.sources[&i.source].slide_only)
+        );
+
+        // Layers: they fill the slide, and the item commands work on them.
+        let red: ItemId = f
+            .ok(&format!(
+                r#"{{"type":"slideshow.item_add","source":"Show","slide":"{a}","element":"Red"}}"#
+            ))
+            .expect("layer")
+            .parse()
+            .expect("id");
+        let clip: ItemId = f
+            .ok(&format!(
+                r#"{{"type":"slideshow.item_add","source":"Show","slide":"{a}","element":"Clip"}}"#
+            ))
+            .expect("layer")
+            .parse()
+            .expect("id");
+        // A new element made on the slide (one step).
+        let text: ItemId = f
+            .ok(&format!(r#"{{"type":"slideshow.item_create","source":"Show","slide":"{a}","kind":{{"type":"text"}},"name":"Caption"}}"#))
+            .expect("made")
+            .parse()
+            .expect("id");
+        let caption = f.project.slide_item(text).expect("on the slide").2.source;
+        assert_eq!(f.project.sources[&caption].name, "Caption");
+        f.ok(&format!(r#"{{"type":"item.remove","item":"{text}"}}"#));
+        assert!(
+            f.project.slide_item(text).is_none(),
+            "item commands remove slide layers"
+        );
+        let (_, slide, layer) = f.project.slide_item(red).expect("on the slide");
+        assert_eq!(slide.to_string(), a);
+        assert_eq!(
+            (layer.transform.width, layer.transform.height),
+            (1920.0, 1080.0)
+        );
+        f.ok(&format!(
+            r#"{{"type":"item.update","item":"{red}","opacity":0.5}}"#
+        ));
+        f.ok(&format!(
+            r#"{{"type":"item.move","item":"{red}","index":9}}"#
+        ));
+        let items = slideshow(&f).slides[1].items().to_vec();
+        assert_eq!(
+            (items[1].id, items[1].opacity),
+            (red, 0.5),
+            "moved to the top"
+        );
+        for (bad, why) in [
+            (
+                format!(
+                    r#"{{"type":"slideshow.item_add","source":"Show","slide":"{a}","element":"Show"}}"#
+                ),
+                "a slideshow on a slide",
+            ),
+            (
+                r#"{"type":"slideshow.slide_add","source":"Red"}"#.to_owned(),
+                "slides on a colour",
+            ),
+        ] {
+            let command: Command = serde_json::from_str(&bad).expect("json");
+            assert!(f.run(command).is_err(), "{why}");
+        }
+
+        // Times, transitions and names; the slideshow's defaults.
+        f.ok(&format!(r#"{{"type":"slideshow.slide_update","source":"Show","slide":"{a}","name":" Welcome ","time":{{"ms":8000}},"transition":{{"kind":"dip","duration_ms":600}}}}"#));
+        let welcome = slideshow(&f).slides[1].clone();
+        assert_eq!(welcome.name.as_deref(), Some("Welcome"));
+        assert_eq!(welcome.time, SlideTime::Ms(8000));
+        assert_eq!(welcome.transition.map(|t| t.duration_ms), Some(600));
+        f.ok(&format!(r#"{{"type":"slideshow.slide_update","source":"Show","slide":"{a}","name":"","show_transition":true,"time":"until_video_ends"}}"#));
+        let welcome = slideshow(&f).slides[1].clone();
+        assert_eq!(
+            (welcome.name, welcome.transition, welcome.time),
+            (None, None, SlideTime::UntilVideoEnds)
+        );
+        f.ok(r#"{"type":"slideshow.update","source":"Show","size":{"width":1280,"height":720},"interval_ms":100,"transition":{"kind":"cut","duration_ms":0}}"#);
+        let s = slideshow(&f);
+        assert_eq!(
+            (s.size.width, s.interval_ms, s.transition.kind),
+            (1280, 500, crate::model::TransitionKind::Cut)
+        );
+
+        // Move, duplicate (new layers, same elements), remove.
+        f.ok(&format!(
+            r#"{{"type":"slideshow.slide_move","source":"Show","slide":"{a}","to":0}}"#
+        ));
+        assert_eq!(order(&f), [a.clone(), c.clone(), b.clone(), b2.clone()]);
+        let d = f
+            .ok(&format!(
+                r#"{{"type":"slideshow.slide_duplicate","source":"Show","slide":"{a}"}}"#
+            ))
+            .expect("copy");
+        assert_eq!(
+            order(&f),
+            [a.clone(), d.clone(), c.clone(), b.clone(), b2.clone()]
+        );
+        let copy = slideshow(&f).slides[1].items().to_vec();
+        assert_eq!(copy.len(), 2);
+        assert!(copy.iter().all(|i| i.id != red && i.id != clip));
+        assert_eq!(copy[1].source, items[1].source);
+        f.ok(&format!(
+            r#"{{"type":"slideshow.slide_remove","source":"Show","slide":"{c}"}}"#
+        ));
+        assert_eq!(order(&f), [a.clone(), d.clone(), b.clone(), b2.clone()]);
+
+        // A slide layer pasted into a scene, scaled from the slide's size.
+        // Like a screen's canvas, a new slide size leaves the layers as they
+        // are: Red is still 1920 wide on the 1280×720 slide, so on the
+        // 3840-wide Wall it becomes three times that.
+        let pasted: ItemId = f
+            .ok(&format!(
+                r#"{{"type":"item.copy","item":"{red}","screen":"Wall","scene":"A"}}"#
+            ))
+            .expect("pasted")
+            .parse()
+            .expect("id");
+        assert_eq!(
+            f.project
+                .item(pasted)
+                .expect("in the scene")
+                .2
+                .transform
+                .width,
+            1920.0 * 3840.0 / 1280.0
+        );
+
+        // The show on air: the layers of the slide shown are on air too.
+        f.ok(r#"{"type":"item.add","screen":"Wall","scene":"A","source":"Show"}"#);
+        f.ok(r#"{"type":"scene.take","scene":"A","screen":"Wall"}"#);
+        let clip_id = f
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Clip")
+            .expect("clip")
+            .id;
+        assert!(crate::live::media_on_air(&f.project, &f.live).contains(&clip_id));
+        f.ok(r#"{"type":"slideshow.next","source":"Show"}"#);
+        f.ok(r#"{"type":"slideshow.next","source":"Show"}"#);
+        assert!(
+            !crate::live::media_on_air(&f.project, &f.live).contains(&clip_id),
+            "the images slide is shown (a cut)"
+        );
+
+        // An element deleted leaves the slides; undo brings it back.
+        f.ok(r#"{"type":"source.delete","source":"Red"}"#);
+        assert_eq!(slideshow(&f).slides[0].items().len(), 1);
+    }
+
+    /// Slideshow feedback: a followed folder's images are a slide each;
+    /// what the app lists there joins or leaves, and the slide shown stays
+    /// on screen when slides join before it.
+    #[test]
+    fn a_followed_folders_images_are_slides() {
+        let mut f = Fixture::new();
+        let show: SourceId = f
+            .ok(r#"{"type":"source.create","name":"Photos","kind":{"type":"slideshow","folder":"/Photos","interval_ms":60000}}"#)
+            .expect("created")
+            .parse()
+            .expect("id");
+        let labels = |f: &Fixture| match &f.project.sources[&show].kind {
+            SourceKind::Slideshow(s) => s
+                .slides
+                .iter()
+                .enumerate()
+                .map(|(i, slide)| slide.label(i))
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert!(labels(&f).is_empty(), "nothing listed yet");
+        f.ok(r#"{"type":"slideshow.folder_sync","source":"Photos","folder":"/Photos","files":["1.jpg","2.jpg","3.jpg"]}"#);
+        assert_eq!(labels(&f), ["1", "2", "3"]);
+        f.ok(r#"{"type":"slideshow.go_to","source":"Photos","slide":2}"#);
+        f.ok(r#"{"type":"slideshow.next","source":"Photos"}"#);
+        let state = f.live.slideshow(show);
+        assert_eq!(crate::live::slide_index(state.slide, 3), Some(0), "wrapped");
+
+        // A designed slide after the folder's, on air; an image joins
+        // before it: it stays on screen.
+        let welcome = f
+            .ok(r#"{"type":"slideshow.slide_add","source":"Photos"}"#)
+            .expect("added");
+        f.ok(&format!(
+            r#"{{"type":"slideshow.slide_update","source":"Photos","slide":"{welcome}","name":"Welcome"}}"#
+        ));
+        f.ok(r#"{"type":"slideshow.go_to","source":"Photos","name":" welcome "}"#);
+        assert_eq!(
+            crate::live::slide_index(f.live.slideshow(show).slide, 4),
+            Some(3)
+        );
+        f.ok(r#"{"type":"slideshow.folder_sync","source":"Photos","folder":"/Photos","files":["1.jpg","2.jpg","3.jpg","4.jpg"]}"#);
+        assert_eq!(labels(&f), ["1", "2", "3", "4", "Welcome"]);
+        assert_eq!(
+            crate::live::slide_index(f.live.slideshow(show).slide, 5),
+            Some(4),
+            "Welcome stays on screen"
+        );
+        f.ok(r#"{"type":"slideshow.go_to","source":"Photos","name":"2"}"#);
+        assert_eq!(
+            crate::live::slide_index(f.live.slideshow(show).slide, 5),
+            Some(1)
+        );
+        let missing: Command =
+            serde_json::from_str(r#"{"type":"slideshow.go_to","source":"Photos","name":"Coffee"}"#)
+                .expect("valid");
+        assert!(f.run(missing).is_err());
+
+        // The image elements stay out of the way, and go with their slides.
+        let images = |f: &Fixture| f.project.sources.values().filter(|s| s.slide_only).count();
+        assert_eq!(images(&f), 4);
+        f.ok(r#"{"type":"slideshow.folder_sync","source":"Photos","folder":"/Photos","files":["4.jpg"]}"#);
+        assert_eq!(labels(&f), ["4", "Welcome"]);
+        assert_eq!(images(&f), 1);
+
+        // Unfollowed: nothing changes any more.
+        f.ok(r#"{"type":"slideshow.unfollow","source":"Photos","folder":"/Photos"}"#);
+        f.ok(r#"{"type":"slideshow.folder_sync","source":"Photos","folder":"/Photos","files":[]}"#);
+        assert_eq!(labels(&f), ["4", "Welcome"]);
+        let again: Command = serde_json::from_str(
+            r#"{"type":"slideshow.unfollow","source":"Photos","folder":"/Photos"}"#,
+        )
+        .expect("valid");
+        assert!(f.run(again).is_err());
     }
 
     #[test]
@@ -2662,6 +3412,39 @@ mod tests {
             serde_json::from_str(r#"{"type":"video","path":"/a.mp4","looping":true}"#)
                 .expect("json");
         assert!(matches!(old, SourceKind::Video { playback, .. } if playback.is_default()));
+    }
+
+    /// FB-38: text from outside shows instead of the element's own, only
+    /// for text elements, and goes away again without text.
+    #[test]
+    fn text_elements_take_text_from_outside() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"source.create","name":"Nursery","kind":{"type":"text"}}"#);
+        f.ok(r#"{"type":"source.create","name":"Clock","kind":{"type":"clock"}}"#);
+        let nursery = f
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Nursery")
+            .expect("element")
+            .id;
+        f.ok(r#"{"type":"text.feed","source":"Nursery","text":"12"}"#);
+        assert_eq!(f.live.feeds.get(&nursery).map(String::as_str), Some("12"));
+        assert!(
+            f.run(
+                serde_json::from_str(r#"{"type":"text.feed","source":"Clock","text":"1"}"#)
+                    .expect("json")
+            )
+            .is_err()
+        );
+        f.ok(r#"{"type":"text.feed","source":"Nursery"}"#);
+        assert!(f.live.feeds.is_empty());
+        assert_eq!(
+            serde_json::from_str::<Command>(r#"{"type":"text.feed","source":"x","text":""}"#)
+                .expect("json")
+                .effect(),
+            crate::command::Effect::Live
+        );
     }
 
     /// FB-29: a video countdown for "any video on air" counts down every

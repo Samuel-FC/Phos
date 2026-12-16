@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use probs_core::ids::{SceneId, ScreenId};
-use probs_render::thread::{EditorView, MonitorViews};
+use probs_core::ids::{ScreenId, SlideId, SourceId};
+use probs_render::thread::{EditTarget, EditorView, MonitorViews, SlideThumbs};
 
 use anyhow::{Context as _, Result, anyhow};
 use winit::dpi::PhysicalSize;
@@ -187,12 +187,19 @@ pub(crate) struct Canvas {
     pub(crate) preview: egui::TextureId,
 }
 
+/// The slide tiles' pictures, as egui sees them (FB-10b).
+#[derive(Default)]
+pub(crate) struct SlideTiles {
+    generation: u64,
+    pub(crate) source: Option<SourceId>,
+    pub(crate) textures: HashMap<SlideId, egui::TextureId>,
+}
+
 /// The canvas editor's texture, as egui sees it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EditorCanvas {
     generation: u64,
-    pub(crate) screen: ScreenId,
-    pub(crate) scene: SceneId,
+    pub(crate) target: EditTarget,
     pub(crate) texture: egui::TextureId,
 }
 
@@ -274,6 +281,37 @@ impl EguiPainter {
         }
     }
 
+    /// Keeps the slide tiles' egui textures in step with the render thread.
+    pub(crate) fn sync_slide_tiles(
+        &mut self,
+        gpu: &Gpu,
+        view: Option<&SlideThumbs>,
+        tiles: &mut SlideTiles,
+    ) {
+        if let Some(view) = view
+            && tiles.source == Some(view.source)
+            && tiles.generation == view.generation
+        {
+            return;
+        }
+        for (_, texture) in tiles.textures.drain() {
+            self.renderer.free_texture(&texture);
+        }
+        *tiles = SlideTiles::default();
+        if let Some(view) = view {
+            tiles.source = Some(view.source);
+            tiles.generation = view.generation;
+            for (slide, texture) in &view.slides {
+                let id = self.renderer.register_native_texture(
+                    &gpu.device,
+                    texture,
+                    wgpu::FilterMode::Linear,
+                );
+                tiles.textures.insert(*slide, id);
+            }
+        }
+    }
+
     /// Keeps the canvas editor's egui texture in step with the render thread.
     pub(crate) fn sync_editor(
         &mut self,
@@ -297,14 +335,12 @@ impl EguiPainter {
                     old.texture,
                 );
                 old.generation = view.generation;
-                old.screen = view.screen;
-                old.scene = view.scene;
+                old.target = view.target;
             }
             (Some(view), None) => {
                 *canvas = Some(EditorCanvas {
                     generation: view.generation,
-                    screen: view.screen,
-                    scene: view.scene,
+                    target: view.target,
                     texture: self
                         .renderer
                         .register_native_texture(&gpu.device, &view.view, filter),
@@ -915,9 +951,9 @@ mod tests {
         }
         render
             .sender()
-            .send(probs_render::thread::RenderMessage::Editor(Some((
-                side.id, welcome,
-            ))))
+            .send(probs_render::thread::RenderMessage::Editor(Some(
+                probs_render::thread::EditTarget::Scene(side.id, welcome),
+            )))
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while render.editor.lock().unwrap().is_none() && std::time::Instant::now() < deadline {
@@ -931,7 +967,7 @@ mod tests {
             .borrow_mut()
             .sync_editor(&gpu, view.as_ref(), &mut editor);
         if let Some(w) = workspace.workspace.as_mut() {
-            w.editor_canvas = editor.map(|e| (e.screen, e.scene, e.texture));
+            w.editor_canvas = editor.map(|e| (e.target, e.texture));
             w.edit_for_test(side.id, welcome, logo_item);
         }
         show(&mut workspace, &mut new_updates(), "canvas-editor");
@@ -1046,6 +1082,124 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "slideshow");
 
+        // FB-10: a designed slide first, with a colour and a text layer, its
+        // own name and time, selected in the list; then in the slide editor.
+        let created = |json: serde_json::Value| -> String {
+            let command: probs_core::Command = serde_json::from_value(json).unwrap();
+            h.execute(command, probs_core::Origin::Ui)
+                .unwrap()
+                .created
+                .unwrap_or_default()
+        };
+        let source = show_id.to_string();
+        let slide: probs_core::ids::SlideId = created(serde_json::json!({
+            "type":"slideshow.slide_add","source":source,"at":0}))
+        .parse()
+        .unwrap();
+        created(
+            serde_json::json!({"type":"slideshow.item_create","source":source,
+            "slide":slide,"kind":{"type":"color"},"name":"Backdrop",
+            "props":{"color":{"color":"#203050"}}}),
+        );
+        let text_layer: probs_core::ids::ItemId = created(
+            serde_json::json!({"type":"slideshow.item_create","source":source,
+            "slide":slide,"kind":{"type":"text"},"name":"Welcome text",
+            "props":{"text":{"text":"Welcome home"}}}),
+        )
+        .parse()
+        .unwrap();
+        created(
+            serde_json::json!({"type":"slideshow.slide_update","source":source,
+            "slide":slide,"name":"Welcome","time":{"ms":10000}}),
+        );
+        // FB-10b: the slides as tiles, drawn by the render thread.
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::SlideThumbs(Some(
+                show_id,
+            )))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while render
+            .slide_thumbs
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|t| t.slides.len() < 3)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Text arrives from the text thread and redraws the tiles.
+        std::thread::sleep(Duration::from_millis(700));
+        let tiles = render.slide_thumbs.lock().unwrap().clone();
+        assert_eq!(
+            tiles.as_ref().map(|t| t.slides.len()),
+            Some(3),
+            "a tile per slide: the designed one and one per image"
+        );
+        let mut slide_tiles = super::SlideTiles::default();
+        painter
+            .borrow_mut()
+            .sync_slide_tiles(&gpu, tiles.as_ref(), &mut slide_tiles);
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_slide_for_test(show_id, slide);
+            w.slide_tiles = slide_tiles
+                .source
+                .map(|source| (source, slide_tiles.textures.clone()));
+        }
+        show(&mut workspace, &mut new_updates(), "slideshow-slides");
+        // The slideshow editor: its slides in a column below the layers.
+        let edited = probs_render::thread::EditTarget::Slide(show_id, slide);
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::Editor(Some(edited)))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while render
+            .editor
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|v| v.target != edited)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let view = render.editor.lock().unwrap().clone();
+        assert!(
+            view.as_ref().is_some_and(|v| v.target == edited),
+            "the slide is drawn for the editor"
+        );
+        painter
+            .borrow_mut()
+            .sync_editor(&gpu, view.as_ref(), &mut editor);
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.editor_canvas = editor.map(|e| (e.target, e.texture));
+            w.edit_slide_for_test(show_id, slide, text_layer);
+        }
+        show(&mut workspace, &mut new_updates(), "slide-editor");
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::SlideThumbs(None))
+            .unwrap();
+        // A slide's layer selected keeps the Inspector open, showing it.
+        assert!(
+            workspace
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.inspector_shown()),
+            "the Inspector shows the slide's layer"
+        );
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::Editor(None))
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(show_id);
+        }
+
         // Timers & Messages, with a running countdown, a stopwatch, a saved
         // message on air, and a timer element selected (its Text style).
         for json in [
@@ -1128,6 +1282,29 @@ mod tests {
             w.select_source_for_test(countdown);
         }
         show(&mut workspace, &mut new_updates(), "video-countdown");
+
+        // FB-38: a text element with a URL and padding (own top padding,
+        // so the sides show).
+        let nursery: probs_core::ids::SourceId = h
+            .execute(
+                serde_json::from_value(serde_json::json!({"type":"source.create","name":"Nursery",
+                    "kind":{"type":"text"},
+                    "props":{"text":{"text":""},
+                        "text_url":{"text":"http://nursery.local/api/now"},
+                        "text_url_path":{"text":"number"},
+                        "padding":{"number":40.0},"padding_top":{"number":24.0}}}))
+                .unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(nursery);
+        }
+        show(&mut workspace, &mut new_updates(), "text-url");
 
         // Themes (FB-20): two themes, the logo with a Sermon file, the
         // Worship scene setting Sermon and starting the walk-in countdown.
@@ -1241,6 +1418,20 @@ mod tests {
             w.open_bible_windows_for_test("Ps 23");
         }
         show(&mut workspace, &mut new_updates(), "bible-windows");
+        // FB-49: a sermon's references from Vertaling.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.close_bible_windows_for_test();
+            w.open_sermon_import_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "import-vertaling");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.open_setlist_import_for_test();
+            w.show_tab_for_test(crate::workspace::Tab::Lyrics);
+        }
+        show(&mut workspace, &mut new_updates(), "import-voordienst");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.close_imports_for_test();
+        }
         if let Some(w) = workspace.workspace.as_mut() {
             w.open_song_library_for_test();
             w.show_tab_for_test(crate::workspace::Tab::Lyrics);
@@ -1289,6 +1480,10 @@ mod tests {
             serde_json::json!({"type":"output.add","screen":"LED wall","target":{
                 "type":"decklink","device":"1234ABCD-0","name":"DeckLink 8K Pro (1)"}}),
             serde_json::json!({"type":"output.engage","screen":"LED wall"}),
+            // L-03: a livestream on air for 12 minutes.
+            serde_json::json!({"type":"output.add","screen":"LED wall","target":{
+                "type":"stream","name":"YouTube","server":"rtmps://a.rtmps.youtube.com:443/live2"}}),
+            serde_json::json!({"type":"stream.start"}),
         ] {
             let command: probs_core::Command = serde_json::from_value(command).unwrap();
             h.execute(command, probs_core::Origin::Ui).unwrap();
@@ -1331,7 +1526,23 @@ mod tests {
             input_modes: modes.clone(),
             detects_input_format: true,
         };
+        let stream_output = h
+            .snapshot()
+            .outputs
+            .bindings
+            .iter()
+            .find(|b| matches!(b.target, probs_core::outputs::OutputTarget::Stream { .. }))
+            .unwrap()
+            .id;
         if let Some(w) = &mut workspace.workspace {
+            w.stream_status.insert(
+                stream_output,
+                crate::stream_out::StreamOutStatus::Live {
+                    since: std::time::Instant::now() - std::time::Duration::from_secs(754),
+                    kbps: 6120,
+                    dropped: None,
+                },
+            );
             w.ndi_installed = true;
             w.ndi_status.insert(
                 ndi_output,
@@ -1354,6 +1565,44 @@ mod tests {
             w.open_screen_settings_for_test(led);
         }
         show(&mut workspace, &mut new_updates(), "screen-settings");
+        // L-03 (Samuel's feedback): the stream icon in the LED wall's header,
+        // green with its popup open; then orange on a bad connection; then
+        // the dot asking before it stops both.
+        if let Some(w) = &mut workspace.workspace {
+            w.open_stream_popup_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "stream-header");
+        if let Some(w) = &mut workspace.workspace {
+            w.stream_status.insert(
+                stream_output,
+                crate::stream_out::StreamOutStatus::Live {
+                    since: std::time::Instant::now() - std::time::Duration::from_secs(754),
+                    kbps: 2210,
+                    dropped: Some(std::time::Instant::now()),
+                },
+            );
+            w.open_stream_popup_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "stream-header-poor");
+        if let Some(w) = &mut workspace.workspace {
+            w.ask_stop_both_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "stream-stop-both");
+        let streaming = &h.snapshot().live.streaming;
+        assert!(
+            streaming.contains(&stream_output),
+            "showing the question stops nothing"
+        );
+        if let Some(w) = &mut workspace.workspace {
+            w.stream_status.insert(
+                stream_output,
+                crate::stream_out::StreamOutStatus::Live {
+                    since: std::time::Instant::now() - std::time::Duration::from_secs(754),
+                    kbps: 6120,
+                    dropped: None,
+                },
+            );
+        }
         // A screen without outputs: the placeholder row (M7-09 follow-up).
         let stage = h
             .snapshot()
@@ -1388,7 +1637,12 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Elements);
         }
         let mut updates = new_updates();
+        // FB-45: built-ins first, then A–Z.
         show(&mut workspace, &mut updates, "elements");
+        if let Some(w) = &mut workspace.workspace {
+            w.search_elements_for_test("logo");
+        }
+        show(&mut workspace, &mut updates, "elements-search");
         let logo_id = h
             .snapshot()
             .project
@@ -1466,10 +1720,18 @@ mod tests {
                 }],
                 windows: None,
                 ndi_sources: None,
-                sound_inputs: vec![probs_platform_macos::audio::AudioDevice {
-                    uid: "studio-audio".into(),
-                    name: "Studio camera".into(),
-                }],
+                sound_inputs: vec![
+                    probs_platform_macos::audio::AudioDevice {
+                        uid: "studio-audio".into(),
+                        name: "Studio camera".into(),
+                        channels: 2,
+                    },
+                    probs_platform_macos::audio::AudioDevice {
+                        uid: "dvs".into(),
+                        name: "Dante Virtual Soundcard".into(),
+                        channels: 64,
+                    },
+                ],
                 decklink: crate::decklink::Driver::default(),
             });
             w.input_status.insert(
@@ -1497,11 +1759,45 @@ mod tests {
         if let Some(w) = &mut workspace.workspace {
             w.input_status
                 .insert(live, crate::inputs::InputStatus::NoInput);
+            w.search_elements_for_test("");
             w.select_source_for_test(live);
             w.filter_live_video_for_test();
             w.show_tab_for_test(crate::workspace::Tab::Elements);
         }
         show(&mut workspace, &mut new_updates(), "live-video");
+
+        // Live sound (FB-41): channels 3–4 of a Dante Virtual Soundcard, at
+        // -6 dB with 120 ms of delay, its meter moving.
+        for json in [
+            serde_json::json!({"type":"source.create","name":"Band (Dante)","kind":{
+                "type":"live_sound","input":"dvs","name":"Dante Virtual Soundcard","channels":[2,3]}}),
+            serde_json::json!({"type":"source.set_sound","source":"Band (Dante)","gain_db":-6,"delay_ms":120}),
+        ] {
+            h.execute(
+                serde_json::from_value(json).unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap();
+        }
+        let band = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Band (Dante)")
+            .unwrap()
+            .id;
+        if let Some(w) = &mut workspace.workspace {
+            w.input_sound.insert(
+                band,
+                crate::inputs::SoundIn::Recording("Dante Virtual Soundcard".into()),
+            );
+            w.source_meters
+                .feed(std::collections::HashMap::from([(band, [0.5, 0.3])]));
+            w.select_source_for_test(band);
+            w.show_tab_for_test(crate::workspace::Tab::Elements);
+        }
+        show(&mut workspace, &mut new_updates(), "live-sound");
 
         // Multi-select (FB-18): two scenes picked in the first column, and
         // three text elements sharing one style editor.
@@ -1540,14 +1836,69 @@ mod tests {
             probs_core::Origin::Ui,
         )
         .unwrap();
+        // L-02: a strip per element with sound beside them, one playing
+        // and one muted.
+        let mut sounding = snap
+            .project
+            .sources
+            .values()
+            .filter(|s| s.kind.plays_sound())
+            .map(|s| s.id);
+        let (playing, muted) = (sounding.next(), sounding.next());
+        if let Some(muted) = muted {
+            h.execute(
+                probs_core::Command::SourceSetSound {
+                    source: probs_core::command::Ref::from(muted),
+                    gain_db: Some(-6.0),
+                    muted: Some(true),
+                    delay_ms: None,
+                },
+                probs_core::Origin::Ui,
+            )
+            .unwrap();
+        }
         if let Some(w) = &mut workspace.workspace {
             w.meters.feed(std::collections::HashMap::from([
                 (side, [0.5, 0.35]),
                 (snap.project.screens[0].id, [0.9, 0.95]),
             ]));
+            w.source_meters.feed(
+                playing
+                    .into_iter()
+                    .chain(muted)
+                    .map(|id| (id, [0.6, 0.45]))
+                    .collect(),
+            );
             w.show_tab_for_test(crate::workspace::Tab::Audio);
         }
         show(&mut workspace, &mut new_updates(), "audio");
+
+        // FB-42: a project from another Mac, its files missing here; then
+        // File → Replace File Paths….
+        if let Some(w) = &mut workspace.workspace {
+            w.show_missing_for_test(vec![
+                probs_core::paths::MissingFolder {
+                    folder: "/Users/samuel/Dropbox/Kerk/Media/Achtergronden".into(),
+                    missing: 12,
+                },
+                probs_core::paths::MissingFolder {
+                    folder: "/Users/samuel/Dropbox/Kerk/Media/Videos".into(),
+                    missing: 3,
+                },
+                probs_core::paths::MissingFolder {
+                    folder: "/Users/samuel/Pictures/Logos".into(),
+                    missing: 1,
+                },
+            ]);
+        }
+        show(&mut workspace, &mut new_updates(), "missing-files");
+        if let Some(w) = &mut workspace.workspace {
+            w.show_replace_paths_for_test(
+                "/Users/samuel/Dropbox",
+                "/Users/kerk/Library/CloudStorage/Dropbox",
+            );
+        }
+        show(&mut workspace, &mut new_updates(), "replace-paths");
 
         let mut settings = ui::UiState {
             settings_open: true,
@@ -1557,10 +1908,14 @@ mod tests {
         let mut checked = new_updates();
         checked.settings.api.require_token = true;
         checked.settings.api.token = "5f0c2e9a8b7d4c13a6e1f0b2d3c4e5f6".into();
+        checked.settings.media_folder =
+            Some("/Users/kerk/Library/CloudStorage/Dropbox-Kerk/Media".into());
         checked.phase = Phase::UpToDate;
         checked.last_checked = std::time::Instant::now().checked_sub(Duration::from_secs(180));
         for (tab, name) in [
             (ui::SettingsTab::RemoteControl, "settings-remote"),
+            (ui::SettingsTab::Media, "settings-media"),
+            (ui::SettingsTab::Integrations, "settings-integrations"),
             (ui::SettingsTab::Updates, "settings-updates"),
             (ui::SettingsTab::Permissions, "settings-permissions"),
         ] {

@@ -1,7 +1,8 @@
-//! The remote's page: scenes and Transition All, themes, Lyrics and Bible
-//! as two tabs (each with its playlist and slides to tap), timers and stage
-//! messages. On an iPad two columns: scenes, timers and messages left, the
-//! tabs right. On a phone one, with the tabs before timers (`style.css`).
+//! The remote's page: a light per livestream in the header, scenes and
+//! Transition All, themes, Lyrics, Bible and Slideshows as three tabs (each
+//! with its playlist and slides to tap), timers and stage messages. On an
+//! iPad two columns: scenes, timers and messages left, the tabs right. On a
+//! phone one, with the tabs before timers (`style.css`).
 
 use leptos::prelude::*;
 use serde_json::json;
@@ -58,11 +59,45 @@ fn Header() -> impl IntoView {
     };
     view! {
         <header>
-            <h1>"ProBS Remote"</h1>
+            <div class="brand">
+                <StreamLights/>
+                <h1>"ProBS Remote"</h1>
+            </div>
             <span class=move || format!("link {}", state().0)>{move || state().1}</span>
         </header>
     }
 }
+
+/// A light per livestream (L-03, FB-47): green while live, orange while it
+/// connects, red while it reconnects, grey when off. Its name and state on
+/// hover; starting and stopping happen on the Mac.
+#[component]
+fn StreamLights() -> impl IntoView {
+    let link = link();
+    let streams = Memo::new(move |_| link.status.with(|s| s.streams.clone()));
+    view! {
+        <For
+            each=move || streams.get()
+            key=|s| (s.id.clone(), s.name.clone(), s.state())
+            let:stream
+        >
+            {
+                let (state, light) = stream.state();
+                let label = format!("{}: {state}", stream.name);
+                view! {
+                    <span class=format!("stream-light {light}") role="img" title=label.clone() aria-label=label>
+                        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                            <path fill="currentColor" d=BROADCAST/>
+                        </svg>
+                    </span>
+                }
+            }
+        </For>
+    }
+}
+
+/// A dot with two waves either side.
+const BROADCAST: &str = "M12 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM7.76 7.76l1.42 1.42a4 4 0 0 0 0 5.64l-1.42 1.42a6 6 0 0 1 0-8.48zm8.48 0a6 6 0 0 1 0 8.48l-1.42-1.42a4 4 0 0 0 0-5.64l1.42-1.42zM4.93 4.93l1.41 1.41a8 8 0 0 0 0 11.32l-1.41 1.41a10 10 0 0 1 0-14.14zm14.14 0a10 10 0 0 1 0 14.14l-1.41-1.41a8 8 0 0 0 0-11.32l1.41-1.41z";
 
 #[component]
 fn TokenPrompt() -> impl IntoView {
@@ -147,12 +182,14 @@ fn SceneButton(scene: Scene) -> impl IntoView {
     }
 }
 
-/// Lyrics or Bible: the remote stays on the tab tapped; until one is, it
-/// shows what the Mac presents. A red dot marks a tab that is on air.
+/// Lyrics, Bible or Slideshows: the remote stays on the tab tapped; until
+/// one is, it shows what the Mac presents (lyrics or the Bible). A red dot
+/// marks a tab that is on air.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
     Lyrics,
     Bible,
+    Slideshows,
 }
 
 #[component]
@@ -175,6 +212,7 @@ fn Texts() -> impl IntoView {
         link.status.with(|s| match p {
             Pane::Lyrics => s.lyrics.current.is_some(),
             Pane::Bible => s.bible.current.is_some(),
+            Pane::Slideshows => s.slideshows.iter().any(|s| s.on_air && s.order.is_some()),
         })
     };
     let tab = move |p: Pane, label: &'static str, icon: &'static str| {
@@ -200,10 +238,13 @@ fn Texts() -> impl IntoView {
             <div class="tabs" role="tablist">
                 {tab(Pane::Lyrics, "Lyrics", MUSIC_NOTE)}
                 {tab(Pane::Bible, "Bible", BOOK)}
+                {tab(Pane::Slideshows, "Slideshows", PICTURES)}
             </div>
-            <Show when=move || pane() == Pane::Lyrics fallback=|| view! { <Bible/> }>
-                <Lyrics/>
-            </Show>
+            {move || match pane() {
+                Pane::Lyrics => view! { <Lyrics/> }.into_any(),
+                Pane::Bible => view! { <Bible/> }.into_any(),
+                Pane::Slideshows => view! { <Slideshows/> }.into_any(),
+            }}
         </section>
     }
 }
@@ -212,6 +253,8 @@ fn Texts() -> impl IntoView {
 const MUSIC_NOTE: &str = "M9 18.5a3 3 0 1 1-2-2.83V5l11-2v11.5a3 3 0 1 1-2-2.83V7.2l-7 1.27v10.03z";
 /// A closed book with a cross.
 const BOOK: &str = "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm5 3v3H8v2h3v7h2v-7h3V8h-3V5h-2z";
+/// A framed picture: a sun over hills.
+const PICTURES: &str = "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v9.6l4.3-4.3a1 1 0 0 1 1.4 0l3.3 3.3 2.3-2.3a1 1 0 0 1 1.4 0L20 15.6V6H4zm12 1.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4z";
 
 /// A playlist (FB-13): the entries to tap; the selected one is marked.
 /// Selecting shows nothing yet. A passage in its own translation shows it.
@@ -429,6 +472,151 @@ fn Themes() -> impl IntoView {
                 </div>
             </section>
         </Show>
+    }
+}
+
+/// The slideshows used in scenes (FB-47), in scene, screen and layer
+/// order, as a playlist: the one on air in red. The one picked (on this
+/// remote; until then the one on air, else the first) shows Prev,
+/// Play/Pause and Next and its slides from top to bottom, to tap.
+#[component]
+fn Slideshows() -> impl IntoView {
+    let link = link();
+    let shows = Memo::new(move |_| link.status.with(|s| s.slideshows_in_scenes()));
+    let chosen = RwSignal::new(None::<String>);
+    let selected = Memo::new(move |_| {
+        shows.with(|shows| {
+            chosen
+                .get()
+                .and_then(|id| shows.iter().find(|s| s.id == id))
+                .or_else(|| shows.iter().find(|s| s.on_air))
+                .or_else(|| shows.first())
+                .cloned()
+        })
+    });
+    let selected_id = Memo::new(move |_| selected.with(|s| s.as_ref().map(|s| s.id.clone())));
+    let heading = move || {
+        selected.with(|s| {
+            let mut h = "SLIDESHOWS".to_owned();
+            if let Some(show) = s {
+                h.push_str(" · ");
+                h.push_str(&show.name);
+                let at = position(show.slide, show.slides.len());
+                if !at.is_empty() {
+                    h.push_str(" · ");
+                    h.push_str(&at);
+                }
+            }
+            h
+        })
+    };
+    view! {
+        <section class="slideshows">
+            <h2>{heading}</h2>
+            <Show
+                when=move || !shows.with(Vec::is_empty)
+                fallback=|| view! { <p class="empty">"No slideshow in a scene yet."</p> }
+            >
+                <ol class="playlist">
+                    <For each=move || shows.get() key=|s| (s.id.clone(), s.name.clone(), s.slides.len()) let:show>
+                        {
+                            let (mine, lit, pick) = (show.id.clone(), show.id.clone(), show.id.clone());
+                            view! {
+                                <li>
+                                    <button
+                                        class:selected=move || selected_id.with(|s| s.as_deref() == Some(mine.as_str()))
+                                        class:on-air=move || shows.with(|all| all.iter().any(|s| s.id == lit && s.on_air))
+                                        on:click=move |_| chosen.set(Some(pick.clone()))
+                                    >
+                                        <span>{show.name}</span>
+                                        <span class="abbrev">{show.slides.len()}</span>
+                                    </button>
+                                </li>
+                            }
+                        }
+                    </For>
+                </ol>
+                <SlideshowControls selected/>
+                <SlideThumbs selected/>
+            </Show>
+        </section>
+    }
+}
+
+/// Prev, Play/Pause and Next for the picked slideshow only.
+#[component]
+fn SlideshowControls(selected: Memo<Option<crate::status::Slideshow>>) -> impl IntoView {
+    let id = move || selected.with(|s| s.as_ref().map(|s| s.id.clone()).unwrap_or_default());
+    let playing = move || selected.with(|s| s.as_ref().is_some_and(|s| s.playing));
+    view! {
+        <div class="row stepper">
+            <button on:click=move |_| link::send(json!({"type": "slideshow.previous", "source": id()}))>"◀ Prev"</button>
+            <button class:running=playing on:click=move |_| {
+                let kind = if playing() { "slideshow.pause" } else { "slideshow.play" };
+                link::send(json!({"type": kind, "source": id()}));
+            }>{move || if playing() { "Pause" } else { "Play" }}</button>
+            <button class="next" on:click=move |_| link::send(json!({"type": "slideshow.next", "source": id()}))>"Next ▶"</button>
+        </div>
+    }
+}
+
+/// The picked slideshow's slides, top to bottom: a picture of each with its
+/// name. The one shown is marked, red while the slideshow is on air; a tap
+/// goes to it. Pictures load again only when their slide changes.
+#[component]
+fn SlideThumbs(selected: Memo<Option<crate::status::Slideshow>>) -> impl IntoView {
+    let slides = Memo::new(move |_| {
+        selected.with(|s| {
+            s.as_ref()
+                .map(|s| {
+                    s.slides
+                        .iter()
+                        .enumerate()
+                        .map(|(i, slide)| (s.id.clone(), i, slide.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    });
+    let token = link::token();
+    view! {
+        <ol class="slides thumbs">
+            <For
+                each=move || slides.get()
+                key=|(show, i, slide)| (show.clone(), *i, slide.id.clone(), slide.rev.clone(), slide.name.clone())
+                let:entry
+            >
+                {
+                    let (show, i, slide) = entry;
+                    let mut src = format!(
+                        "/api/v1/slideshows/{show}/slides/{}/thumbnail.jpg?w=480&v={}",
+                        slide.id, slide.rev
+                    );
+                    if !token.is_empty() {
+                        src.push_str("&token=");
+                        src.push_str(&String::from(js_sys::encode_uri_component(&token)));
+                    }
+                    let shown = move || selected.with(|s| s.as_ref().is_some_and(|s| s.slide == Some(i)));
+                    let on_air = move || selected.with(|s| s.as_ref().is_some_and(|s| s.on_air && s.slide == Some(i)));
+                    let (source, target) = (show.clone(), slide.id.clone());
+                    view! {
+                        <li>
+                            <button
+                                class:current=shown
+                                class:on-air=on_air
+                                on:click=move |_| link::send(json!({"type": "slideshow.go_to", "source": source, "name": target}))
+                            >
+                                <img src=src alt="" loading="lazy" decoding="async"/>
+                                <span class="head">
+                                    <span class="label">{slide.name}</span>
+                                    <span class="number">{i + 1}</span>
+                                </span>
+                            </button>
+                        </li>
+                    }
+                }
+            </For>
+        </ol>
     }
 }
 

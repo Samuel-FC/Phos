@@ -133,8 +133,12 @@ impl Workspace {
                 match renaming {
                     Some((_, name)) => {
                         let edit = ui.add(egui::TextEdit::singleline(name).desired_width(180.0));
-                        edit.request_focus();
-                        if edit.lost_focus() {
+                        // FB-39: Return saves (as does clicking elsewhere).
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if !enter && !edit.lost_focus() {
+                            edit.request_focus();
+                        }
+                        if enter || edit.lost_focus() {
                             let name = name.clone();
                             self.themes.renaming = None;
                             if name.trim() != theme.name {
@@ -383,7 +387,7 @@ impl Workspace {
             if project.timers.is_empty() {
                 ui.label(RichText::new(t("actions-no-timers")).color(palette::TEXT_DIM));
             }
-            for timer in project.timers.values() {
+            for timer in super::timers_by_name(project) {
                 ui.menu_button(&timer.name, |ui| {
                     for op in [TimerOp::Start, TimerOp::Stop, TimerOp::Reset, TimerOp::Set] {
                         if ui.button(op_label(op)).clicked() {
@@ -451,7 +455,7 @@ fn action_row(
                 .width((room - chrome - spacing_x(ui)) * 0.55)
                 .truncate()
                 .show_ui(ui, |ui| {
-                    for def in project.timers.values() {
+                    for def in super::timers_by_name(project) {
                         ui.selectable_value(timer, def.id, &def.name);
                     }
                 });
@@ -483,10 +487,8 @@ fn spacing_x(ui: &egui::Ui) -> f32 {
     ui.spacing().item_spacing.x
 }
 
-/// A file (or for a slideshow, a folder) for a theme.
+/// A file for a theme (images and videos only: themes change nothing on a
+/// slideshow, FB-10).
 fn pick_theme_file(kind: &SourceKind) -> Option<std::path::PathBuf> {
-    match kind {
-        SourceKind::Slideshow { .. } => rfd::FileDialog::new().pick_folder(),
-        _ => FileKind::of(kind).and_then(|(_, kind)| pick_media(kind)),
-    }
+    FileKind::of(kind).and_then(|(_, kind)| pick_media(kind))
 }

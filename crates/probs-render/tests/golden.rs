@@ -12,7 +12,7 @@ use probs_core::apply::apply;
 use probs_core::command::Command;
 use probs_core::ids::ThemeId;
 use probs_core::live::LiveState;
-use probs_core::model::Project;
+use probs_core::model::{Project, SourceKind};
 use probs_render::{Blend, Layer, Renderer, linear};
 
 fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -572,15 +572,277 @@ fn slideshows_dissolve_fit_and_wake_for_the_next_slide() {
     let (rgba, _) = draw(&mut r, &live, 16_000);
     assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
     // Slides around the current one are wanted; the others are not.
-    let wanted = Renderer::wanted_images(&project, &live, &Default::default(), 2_000);
+    let wanted = Renderer::wanted_images(&project, &live, 2_000);
     assert!(
         files.iter().all(|f| wanted.contains(f)),
         "3 slides: all near"
     );
-    // A slide that is not loaded yet keeps the last one up.
+    // A slide whose image is not loaded yet keeps the last one up (and
+    // looks again every frame), for a moment.
     r.remove_image(&files[1]);
-    let (rgba, _) = draw(&mut r, &live, 7_000);
+    let (rgba, wake) = draw(&mut r, &live, 6_500);
     assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
+    assert_eq!(wake, 6_516, "held");
+    let (_, wake) = draw(&mut r, &live, 7_500);
+    assert_eq!(wake, 10_000, "given up holding");
+}
+
+/// FB-10b: a slide tile is the slide drawn small: its layers scaled into
+/// the tile; an image slide's image fits inside (black bars).
+#[test]
+fn slide_tiles_draw_each_slide_small() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    let dir = std::path::PathBuf::from("/tiles");
+    let files = ["1.png", "2.png"].map(|n| dir.join(n));
+    r.set_image(&files[0], 8, 16, &[0u8, 0, 255, 255].repeat(8 * 16));
+    let json = serde_json::json!({"type":"source.create","name":"Show","kind":{
+        "type":"slideshow","files":files,"interval_ms":5000,"fade_ms":0}});
+    let show: probs_core::ids::SourceId = apply(
+        &mut project,
+        &mut live,
+        &serde_json::from_value(json).unwrap(),
+    )
+    .unwrap()
+    .created
+    .unwrap()
+    .parse()
+    .unwrap();
+    let created = |project: &mut Project, live: &mut LiveState, json: serde_json::Value| {
+        let command: Command = serde_json::from_value(json).unwrap();
+        apply(project, live, &command).unwrap().created.unwrap()
+    };
+    // A designed slide first: green over its right half (1920×1080).
+    let designed: probs_core::ids::SlideId = created(
+        &mut project,
+        &mut live,
+        serde_json::json!({"type":"slideshow.slide_add","source":show.to_string(),"at":0}),
+    )
+    .parse()
+    .unwrap();
+    created(
+        &mut project,
+        &mut live,
+        serde_json::json!({"type":"slideshow.item_create","source":show.to_string(),
+            "slide":designed,"kind":{"type":"color"},
+            "props":{"color":{"color":"#00ff00"}},
+            "transform":{"x":960.0,"y":0.0,"width":960.0,"height":1080.0}}),
+    );
+    let SourceKind::Slideshow(slideshow) = &project.sources[&show].kind else {
+        panic!("a slideshow");
+    };
+    let images = slideshow.slides[1].id;
+    let tile = |r: &mut Renderer, slide| {
+        r.set_live(0, &live);
+        let target = r.compositor.render_target(64, 36);
+        let mut encoder = r
+            .compositor
+            .device()
+            .create_command_encoder(&Default::default());
+        r.render_slide_thumb(&mut encoder, target, &project, show, slide);
+        r.compositor.queue().submit([encoder.finish()]);
+        r.compositor.read_rgba(target).unwrap()
+    };
+    let rgba = tile(&mut r, designed);
+    assert!(
+        near(pixel(&rgba, 64, 48, 18), [0, 255, 0, 255], 2),
+        "green right"
+    );
+    assert!(
+        near(pixel(&rgba, 64, 12, 18), [0, 0, 0, 255], 2),
+        "black left"
+    );
+    // The tall blue image fitted in the middle: 18×36 of 64×36.
+    let rgba = tile(&mut r, images);
+    assert!(
+        near(pixel(&rgba, 64, 32, 18), [0, 0, 255, 255], 2),
+        "blue middle"
+    );
+    assert!(
+        near(pixel(&rgba, 64, 4, 18), [0, 0, 0, 255], 2),
+        "black bars"
+    );
+    // Each image is a slide; the tiles want their images.
+    assert_eq!(slideshow.slides.len(), 3);
+    assert_eq!(
+        Renderer::slide_thumb_images(&project, show),
+        vec![files[0].clone(), files[1].clone()]
+    );
+}
+
+/// FB-10: a designed slide is drawn at the slideshow's size and fitted into
+/// the layer; where it has nothing, the scene under it shows through (its
+/// half-transparent parts blend once, not twice). A slide with its own time
+/// and a dip to black, then a cut back to the first.
+#[test]
+fn designed_slides_have_their_own_layers_times_and_dips() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    let created = |project: &mut Project, live: &mut LiveState, json: String| {
+        let command: Command = serde_json::from_str(&json).unwrap();
+        apply(project, live, &command).unwrap().created.unwrap()
+    };
+    for json in [
+        r##"{"type":"source.create","name":"G","kind":{"type":"color"},"props":{"color":{"color":"#00ff00"}}}"##,
+        r##"{"type":"source.create","name":"W","kind":{"type":"color"},"props":{"color":{"color":"#ffffff"}}}"##,
+        r#"{"type":"source.create","name":"Show","kind":{"type":"slideshow","slides":[],"size":{"width":32,"height":18},"interval_ms":4000,"transition":{"kind":"cut","duration_ms":0}}}"#,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"Show"}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    // Slide A (32×18): blue on the left half, white at half opacity on the
+    // right half, a green square top left.
+    let a = created(
+        &mut project,
+        &mut live,
+        r#"{"type":"slideshow.slide_add","source":"Show"}"#.into(),
+    );
+    for (element, [x, y, w, h], opacity) in [
+        ("B", [0, 0, 16, 18], 1.0),
+        ("W", [16, 0, 16, 18], 0.5),
+        ("G", [0, 0, 4, 4], 1.0),
+    ] {
+        let item = created(
+            &mut project,
+            &mut live,
+            format!(
+                r#"{{"type":"slideshow.item_add","source":"Show","slide":"{a}","element":"{element}","transform":{{"x":{x},"y":{y},"width":{w},"height":{h}}}}}"#
+            ),
+        );
+        run(
+            &mut project,
+            &mut live,
+            &format!(r#"{{"type":"item.update","item":"{item}","opacity":{opacity}}}"#),
+        );
+    }
+    // Slide B: a red image, 2 s, coming in through black over 1 s.
+    let red = std::path::PathBuf::from("/slides/red.png");
+    r.set_image(&red, 16, 16, &[255, 0, 0, 255].repeat(16 * 16));
+    let b = created(
+        &mut project,
+        &mut live,
+        serde_json::json!({"type":"slideshow.slide_add","source":"Show",
+            "content":{"type":"images","files":[red]}})
+        .to_string(),
+    );
+    run(
+        &mut project,
+        &mut live,
+        &format!(
+            r#"{{"type":"slideshow.slide_update","source":"Show","slide":"{b}","time":{{"ms":2000}},"transition":{{"kind":"dip","duration_ms":1000}}}}"#
+        ),
+    );
+    let screen = project.screens[0].clone();
+    let state = live.screen(screen.id);
+    let draw = |r: &mut Renderer, now: u64| {
+        r.set_live(now, &live);
+        r.begin_draw();
+        let target = r.compositor.render_target(64, 36);
+        let mut encoder = r
+            .compositor
+            .device()
+            .create_command_encoder(&Default::default());
+        r.render_program(&mut encoder, target, &project, &screen, &state, now);
+        r.compositor.queue().submit([encoder.finish()]);
+        r.end_frame();
+        (r.compositor.read_rgba(target).unwrap(), r.wake_ms())
+    };
+    // Slide A, scaled ×2 to the 64×36 canvas.
+    let (rgba, wake) = draw(&mut r, 1_000);
+    let at = |rgba: &[u8], x, y| pixel(rgba, 64, x, y);
+    assert!(
+        near(at(&rgba, 16, 20), [0, 0, 255, 255], 2),
+        "blue {:?}",
+        at(&rgba, 16, 20)
+    );
+    assert!(
+        near(at(&rgba, 3, 3), [0, 255, 0, 255], 2),
+        "green {:?}",
+        at(&rgba, 3, 3)
+    );
+    // Half-transparent white over the red scene, in linear light.
+    let p = at(&rgba, 48, 20);
+    assert!(near(p, [255, 188, 188, 255], 3), "see-through {p:?}");
+    assert_eq!(wake, 4_000);
+    // A quarter into the dip: slide A at half strength over black.
+    let (rgba, wake) = draw(&mut r, 4_250);
+    assert!(
+        near(at(&rgba, 16, 20), [0, 0, 188, 255], 3),
+        "dip out {:?}",
+        at(&rgba, 16, 20)
+    );
+    assert!(
+        near(at(&rgba, 48, 20), [137, 137, 137, 255], 3),
+        "dip out {:?}",
+        at(&rgba, 48, 20)
+    );
+    assert_eq!(wake, 4_250, "redraws while changing");
+    // Three quarters: slide B (fitted, 36×36 in the middle) at half strength.
+    let (rgba, _) = draw(&mut r, 4_750);
+    assert!(
+        near(at(&rgba, 32, 18), [188, 0, 0, 255], 3),
+        "dip in {:?}",
+        at(&rgba, 32, 18)
+    );
+    assert!(
+        near(at(&rgba, 2, 18), [0, 0, 0, 255], 2),
+        "black either side"
+    );
+    // Slide B for its own 2 s, then a cut back to A.
+    let (rgba, wake) = draw(&mut r, 5_500);
+    assert!(near(at(&rgba, 32, 18), [255, 0, 0, 255], 2));
+    assert_eq!(wake, 6_000);
+    let (rgba, wake) = draw(&mut r, 6_001);
+    assert!(
+        near(at(&rgba, 16, 20), [0, 0, 255, 255], 2),
+        "cut {:?}",
+        at(&rgba, 16, 20)
+    );
+    assert_eq!(wake, 10_000);
+    // B's image is wanted while A shows: it comes up next.
+    let wanted = Renderer::wanted_images(&project, &live, 1_000);
+    assert!(wanted.contains(&red));
+}
+
+/// FB-38: padding keeps the text off the layer's edges: top-right text
+/// with padding moves left and down by it.
+#[test]
+fn padding_moves_text_in_from_the_edges() {
+    use probs_render::text::{TextAlign, TextStyle, VAlign};
+    let base = TextStyle {
+        family: "Helvetica".into(),
+        size: 30.0,
+        align: TextAlign::Right,
+        valign: VAlign::Top,
+        auto_fit: false,
+        ..Default::default()
+    };
+    let padded = TextStyle {
+        padding: [0.0, 40.0, 60.0, 0.0],
+        ..base.clone()
+    };
+    let (w, h) = (400u32, 200u32);
+    let ink = |pixels: &[u8]| {
+        let (mut right, mut top) = (0, h);
+        for y in 0..h {
+            for x in 0..w {
+                if pixels[((y * w + x) * 4 + 3) as usize] > 128 {
+                    right = right.max(x);
+                    top = top.min(y);
+                }
+            }
+        }
+        (right, top)
+    };
+    let Some(plain) = styled("12", &base, w, h) else {
+        return;
+    };
+    let Some(moved) = styled("12", &padded, w, h) else {
+        return;
+    };
+    let ((r0, t0), (r1, t1)) = (ink(&plain), ink(&moved));
+    assert!((58..=62).contains(&(r0 - r1)), "right {r0} → {r1}");
+    assert!((38..=42).contains(&(t1 - t0)), "top {t0} → {t1}");
 }
 
 /// Rasterises with system fonts, or `None` (skip) when there are none.
@@ -1181,6 +1443,71 @@ fn thumbnails_are_the_program_scaled_down() {
     assert!(answer.recv().unwrap().is_none());
 }
 
+/// FB-47: the remote's picture of a slide, drawn by the render thread at
+/// the slideshow's shape, whether or not the slideshow is on air.
+#[test]
+fn slide_thumbnails_show_the_slide() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let engine = probs_core::Engine::start(
+        Project::default(),
+        None,
+        probs_core::EngineConfig::default(),
+    );
+    let handle = engine.handle();
+    let run = |json: &str| {
+        let command: Command = serde_json::from_str(json).unwrap();
+        handle.execute(command, probs_core::Origin::Api).unwrap()
+    };
+    run(r#"{"type":"source.create","name":"Show","kind":{"type":"slideshow"}}"#);
+    let slide = run(r#"{"type":"slideshow.slide_add","source":"Show"}"#)
+        .created
+        .unwrap();
+    run(&format!(
+        r##"{{"type":"slideshow.item_create","source":"Show","slide":"{slide}","kind":{{"type":"color"}},"props":{{"color":{{"color":"#00ff00"}}}},"transform":{{"x":0,"y":0,"width":960,"height":1080}}}}"##
+    ));
+    let source = handle
+        .snapshot()
+        .project
+        .sources
+        .values()
+        .find(|s| s.name == "Show")
+        .unwrap()
+        .id;
+    let render = probs_render::thread::RenderThread::start(device, queue, handle, Box::new(|| {}));
+    let ask = |slide: probs_core::ids::SlideId| {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::SlideThumbnail {
+                source,
+                slide,
+                width: 320,
+                reply,
+            })
+            .unwrap();
+        answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    let thumb = ask(slide.parse().unwrap()).expect("the slide exists");
+    assert_eq!([thumb.width, thumb.height], [320, 180]);
+    assert!(
+        near(pixel(&thumb.rgba, 320, 80, 90), [0, 255, 0, 255], 2),
+        "the colour layer"
+    );
+    assert!(
+        near(pixel(&thumb.rgba, 320, 240, 90), [0, 0, 0, 255], 2),
+        "black beside it"
+    );
+    assert!(
+        ask(probs_core::ids::SlideId::new()).is_none(),
+        "no such slide"
+    );
+}
+
 /// Taps (M7-04): a tapped screen's program comes back at full size, at once
 /// and after every change, without the render thread waiting on the reader.
 #[test]
@@ -1220,6 +1547,7 @@ fn taps_read_the_program_back() {
             screen,
             sink,
             size: None,
+            top_left: false,
         })
         .unwrap();
     let wait_for = |colour: [u8; 4]| {
@@ -1258,6 +1586,7 @@ fn taps_read_the_program_back() {
             screen,
             sink,
             size: Some([400, 400]),
+            top_left: false,
         })
         .unwrap();
     let frame = scaled
@@ -1267,4 +1596,115 @@ fn taps_read_the_program_back() {
     assert!(near(pixel(&frame.rgba, 400, 200, 200), [0, 0, 255, 255], 2));
     assert!(near(pixel(&frame.rgba, 400, 200, 20), [0, 0, 0, 255], 2));
     assert!(near(pixel(&frame.rgba, 400, 200, 380), [0, 0, 0, 255], 2));
+    // FB-43: top left, 1:1, in a bigger mode (an LED processor takes its
+    // part): the program at (0, 0), black to the right and below.
+    let (sink, placed) = crossbeam_channel::bounded(2);
+    render
+        .sender()
+        .send(probs_render::thread::RenderMessage::Tap {
+            output,
+            screen,
+            sink,
+            size: Some([1280, 720]),
+            top_left: true,
+        })
+        .unwrap();
+    let frame = placed
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a placed frame");
+    assert_eq!([frame.width, frame.height], [1280, 720]);
+    assert!(near(pixel(&frame.rgba, 1280, 2, 2), [0, 0, 255, 255], 2));
+    assert!(near(
+        pixel(&frame.rgba, 1280, 637, 357),
+        [0, 0, 255, 255],
+        2
+    ));
+    assert!(
+        near(pixel(&frame.rgba, 1280, 642, 100), [0, 0, 0, 255], 2),
+        "black to the right"
+    );
+    assert!(
+        near(pixel(&frame.rgba, 1280, 100, 362), [0, 0, 0, 255], 2),
+        "black below"
+    );
+}
+
+/// FB-44: a tall picture over the whole red canvas (64×36) fits inside its
+/// box keeping its shape (red bars either side), fills it cropped (its
+/// middle rows across the whole box), or stretches to it.
+#[test]
+fn pictures_fit_fill_or_stretch() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    // 8×16: white rows 0–3, blue rows 4–7, green rows 8–15.
+    let path = PathBuf::from("/fit/tall.png");
+    let mut rgba = [255u8, 255, 255, 255].repeat(8 * 4);
+    rgba.extend([0u8, 0, 255, 255].repeat(8 * 4));
+    rgba.extend([0u8, 255, 0, 255].repeat(8 * 8));
+    r.set_image(&path, 8, 16, &rgba);
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"item.create","screen":"Wall","scene":"Red","kind":{"type":"image","path":"/fit/tall.png"}}"#,
+    );
+    let item = project.screens[0]
+        .instances
+        .values()
+        .flat_map(|i| i.items.iter())
+        .find(|i| matches!(project.sources[&i.source].kind, SourceKind::Image { .. }))
+        .unwrap()
+        .id;
+    let draw = |r: &mut Renderer, project: &Project, live: &LiveState| {
+        let screen = project.screens[0].clone();
+        let state = live.screen(screen.id);
+        // Well after the take's transition.
+        let now = state.transition.map_or(0, |t| t.started_ms) + 60_000;
+        r.set_live(now, live);
+        r.begin_draw();
+        let target = r.compositor.render_target(64, 36);
+        let mut encoder = r
+            .compositor
+            .device()
+            .create_command_encoder(&Default::default());
+        r.render_program(&mut encoder, target, project, &screen, &state, now);
+        r.compositor.queue().submit([encoder.finish()]);
+        r.compositor.read_rgba(target).unwrap()
+    };
+    let (white, blue, green, red) = (
+        [255, 255, 255, 255],
+        [0, 0, 255, 255],
+        [0, 255, 0, 255],
+        [255, 0, 0, 255],
+    );
+    // Fit (new images): 18×36 in the middle, red at the sides.
+    let rgba = draw(&mut r, &project, &live);
+    assert!(near(pixel(&rgba, 64, 32, 4), white, 2), "fit: the top");
+    assert!(near(pixel(&rgba, 64, 32, 28), green, 2), "fit: the bottom");
+    assert!(near(pixel(&rgba, 64, 4, 18), red, 2), "fit: a bar left");
+    assert!(near(pixel(&rgba, 64, 60, 18), red, 2), "fit: a bar right");
+    // Fill: rows 5.75–10.25 across the whole box (no white, no bars).
+    let set = |project: &mut Project, live: &mut LiveState, fit: &str| {
+        run(
+            project,
+            live,
+            &format!(
+                r#"{{"type":"item.set_override","item":"{item}","key":"fit","value":{{"text":"{fit}"}}}}"#
+            ),
+        );
+    };
+    set(&mut project, &mut live, "cover");
+    let rgba = draw(&mut r, &project, &live);
+    assert!(
+        near(pixel(&rgba, 64, 4, 4), blue, 2),
+        "fill: cropped, no bar"
+    );
+    assert!(near(pixel(&rgba, 64, 60, 32), green, 2), "fill: the bottom");
+    // Stretch: the whole picture over the whole box.
+    set(&mut project, &mut live, "stretch");
+    let rgba = draw(&mut r, &project, &live);
+    assert!(near(pixel(&rgba, 64, 4, 4), white, 2), "stretch: the top");
+    assert!(
+        near(pixel(&rgba, 64, 60, 32), green, 2),
+        "stretch: the bottom"
+    );
 }

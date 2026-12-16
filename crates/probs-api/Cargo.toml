@@ -15,6 +15,7 @@ futures-util.workspace = true
 gethostname.workspace = true
 mdns-sd.workspace = true
 probs-core.workspace = true
+rmcp.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true

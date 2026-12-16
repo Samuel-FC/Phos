@@ -15,6 +15,14 @@ type Options = Record<string, unknown>
 
 const str = (options: Options, key: string): string => String(options[key] ?? '').trim()
 const num = (options: Options, key: string): number => Number(options[key] ?? 0)
+// FB-46: also put the first slide on air, like ↓ and ↑ in the app.
+const SHOW_FIRST = {
+	id: 'show',
+	type: 'checkbox' as const,
+	label: 'Show its first slide at once',
+	default: false,
+}
+const showFirst = (options: Options): boolean => options.show === true
 
 export function sceneField(status: Status, label = 'Scene'): CompanionInputFieldDropdown {
 	const choices = sceneChoices(status)
@@ -64,7 +72,33 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 		await self.link?.send(command)
 	}
 	const timer = listField('timer', 'Timer', status.timers)
+	const stream: CompanionInputFieldDropdown = {
+		id: 'stream',
+		type: 'dropdown',
+		label: 'Stream',
+		choices: [{ id: '', label: 'Every stream' }, ...(status.streams ?? []).map((s) => ({ id: s.id, label: s.name }))],
+		default: '',
+	}
+	const onStream = (options: Options): { output?: string } => {
+		const wanted = str(options, 'stream')
+		return wanted === '' ? {} : { output: wanted }
+	}
 	const message = listField('message', 'Message', status.messages)
+	const slideshows = status.slideshows ?? []
+	const slideshow = listField('slideshow', 'Slideshow', slideshows)
+	// Every slide name once, for the dropdown; another can be typed.
+	const slideNames = [...new Set(slideshows.flatMap((s) => s.slides.map((sl) => sl.name)))]
+	const slide: CompanionInputFieldDropdown = {
+		id: 'slide',
+		type: 'dropdown',
+		label: 'Slide',
+		choices: slideNames.map((name) => ({ id: name, label: name })),
+		default: slideNames[0] ?? '',
+		allowCustom: true,
+		minChoicesForSearch: 8,
+		tooltip: 'A slide by its name in the slideshow (an image slide is named after its file).',
+	}
+	const show = (options: Options) => ({ source: str(options, 'slideshow') })
 	const position: SomeCompanionActionInputField = {
 		id: 'position',
 		type: 'number',
@@ -158,14 +192,15 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 		},
 		playlist_song_next: {
 			name: 'Playlist: next song',
-			description: 'Selects the next song of the playlist; nothing changes on screen until a slide is shown.',
-			options: [],
-			callback: async () => send({ type: 'playlist.next', list: 'songs' }),
+			description:
+				'Selects the next song of the playlist; nothing changes on screen until a slide is shown, unless "Show its first slide" is on.',
+			options: [SHOW_FIRST],
+			callback: async ({ options }) => send({ type: 'playlist.next', list: 'songs', show: showFirst(options) }),
 		},
 		playlist_song_previous: {
 			name: 'Playlist: previous song',
-			options: [],
-			callback: async () => send({ type: 'playlist.previous', list: 'songs' }),
+			options: [SHOW_FIRST],
+			callback: async ({ options }) => send({ type: 'playlist.previous', list: 'songs', show: showFirst(options) }),
 		},
 		playlist_song_number: {
 			name: 'Playlist: select song number',
@@ -177,13 +212,14 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 		},
 		playlist_passage_next: {
 			name: 'Playlist: next Bible passage',
-			options: [],
-			callback: async () => send({ type: 'playlist.next', list: 'passages' }),
+			options: [SHOW_FIRST],
+			callback: async ({ options }) => send({ type: 'playlist.next', list: 'passages', show: showFirst(options) }),
 		},
 		playlist_passage_previous: {
 			name: 'Playlist: previous Bible passage',
-			options: [],
-			callback: async () => send({ type: 'playlist.previous', list: 'passages' }),
+			options: [SHOW_FIRST],
+			callback: async ({ options }) =>
+				send({ type: 'playlist.previous', list: 'passages', show: showFirst(options) }),
 		},
 		playlist_passage_number: {
 			name: 'Playlist: select Bible passage number',
@@ -256,6 +292,43 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 			],
 			callback: async ({ options }) => send({ type: 'timer.adjust', timer: str(options, 'timer'), seconds: num(options, 'seconds') }),
 		},
+		slideshow_next: {
+			name: 'Slideshow: next slide',
+			options: [slideshow],
+			callback: async ({ options }) => send({ type: 'slideshow.next', ...show(options) }),
+		},
+		slideshow_previous: {
+			name: 'Slideshow: previous slide',
+			options: [slideshow],
+			callback: async ({ options }) => send({ type: 'slideshow.previous', ...show(options) }),
+		},
+		slideshow_go_to: {
+			name: 'Slideshow: show slide by name',
+			description: 'Shows the slide with this name, on every screen.',
+			options: [slideshow, slide],
+			callback: async ({ options }) => send({ type: 'slideshow.go_to', ...show(options), name: str(options, 'slide') }),
+		},
+		slideshow_play: {
+			name: 'Slideshow: play (move on by itself)',
+			options: [slideshow],
+			callback: async ({ options }) => send({ type: 'slideshow.play', ...show(options) }),
+		},
+		slideshow_pause: {
+			name: 'Slideshow: pause (stay on the slide shown)',
+			options: [slideshow],
+			callback: async ({ options }) => send({ type: 'slideshow.pause', ...show(options) }),
+		},
+		slideshow_toggle: {
+			name: 'Slideshow: play or pause',
+			options: [slideshow],
+			callback: async ({ options }) => {
+				const wanted = str(options, 'slideshow')
+				const found = (self.status.slideshows ?? []).find(
+					(s) => s.id === wanted || s.name.toLowerCase() === wanted.toLowerCase(),
+				)
+				await send({ type: found?.playing ? 'slideshow.pause' : 'slideshow.play', source: wanted })
+			},
+		},
 		message_show: {
 			name: 'Stage message: show',
 			options: [message],
@@ -270,6 +343,18 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 			name: 'Stage message: hide',
 			options: [],
 			callback: async () => send({ type: 'message.hide' }),
+		},
+		stream_start: {
+			name: 'Livestream: start',
+			description: 'Goes live on the stream\'s server. Engage and Disengage leave streams alone.',
+			options: [stream],
+			callback: async ({ options }) => send({ type: 'stream.start', ...onStream(options) }),
+		},
+		stream_stop: {
+			name: 'Livestream: stop',
+			description: 'Ends the livestream: viewers see it end. Put it on a button of its own, away from others.',
+			options: [stream],
+			callback: async ({ options }) => send({ type: 'stream.stop', ...onStream(options) }),
 		},
 		theme_set: {
 			name: 'Theme: put on air',

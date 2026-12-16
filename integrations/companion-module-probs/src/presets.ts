@@ -111,6 +111,26 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 		timers.push(id, button(`timer_reset_${timer.id}`, `${timer.name}: reset`, `RESET\n${timer.name}`, 'timer_reset', { timer: timer.id }, DARK, '14'))
 	}
 
+	// Slideshows (FB-10): previous, play/pause with the slide shown, next,
+	// and a button per slide, lit while it shows.
+	const shows = status.slideshows ?? []
+	const showSlugs = slugs(shows)
+	const slideshowGroups = shows.map((show) => {
+		const s = showSlugs.get(show.id)
+		const ids = [
+			button(`slideshow_prev_${show.id}`, `${show.name}: previous slide`, `◀\n${show.name}`, 'slideshow_previous', { slideshow: show.id }, DARK, '14'),
+			button(`slideshow_toggle_${show.id}`, `${show.name}: play or pause`, `${show.name}\n${v(`slideshow_${s}_slide`)}`, 'slideshow_toggle', { slideshow: show.id }, DARK, '14'),
+			button(`slideshow_next_${show.id}`, `${show.name}: next slide`, `${show.name}\n▶`, 'slideshow_next', { slideshow: show.id }, DARK, '14'),
+		]
+		light(ids[1], 'slideshow_playing', { slideshow: show.id }, CUED)
+		for (const slide of show.slides) {
+			const id = button(`slide_${show.id}_${slide.id}`, `${show.name}: show ${slide.name}`, slide.name, 'slideshow_go_to', { slideshow: show.id, slide: slide.name }, DARK, '14')
+			light(id, 'slideshow_slide', { slideshow: show.id, slide: slide.name }, ACTIVE)
+			ids.push(id)
+		}
+		return { id: show.id, name: show.name, presets: ids }
+	})
+
 	const messages: string[] = []
 	for (const message of status.messages) {
 		const id = button(`message_${message.id}`, `Show ${message.name}`, message.name, 'message_show', { message: message.id }, DARK, '14')
@@ -136,6 +156,16 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 	light('panic_black', 'panic', { screen: '' }, LIVE)
 	light('panic_logo', 'panic', { screen: '' }, LIVE)
 
+	// Livestreams: start and stop on buttons of their own, so one press
+	// never ends a stream by mistake.
+	const streams: string[] = []
+	if ((status.streams ?? []).length > 0) {
+		streams.push(button('stream_start', 'Livestream: go live', 'GO LIVE', 'stream_start', { stream: '' }))
+		light('stream_start', 'stream_trying', { stream: '' }, WARN)
+		light('stream_start', 'stream_live', { stream: '' }, LIVE)
+		streams.push(button('stream_stop', 'Livestream: end', 'END STREAM', 'stream_stop', { stream: '' }))
+	}
+
 	const simple = (id: string, name: string, ids: string[]) => ({ id, name, type: 'simple' as const, presets: ids })
 	const structure: Section[] = [
 		{ id: 'scenes', name: 'Scenes', definitions: groups.map((g) => simple(`scenes_${g.id}`, g.name, g.presets)) },
@@ -143,8 +173,10 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 		{ id: 'lyrics', name: 'Lyrics', definitions: [simple('lyrics', 'Lyrics', lyrics)] },
 		{ id: 'bible', name: 'Bible', definitions: [simple('bible', 'Bible', bible)] },
 		{ id: 'timers', name: 'Timers', definitions: [simple('timers', 'Timers', timers)] },
+		{ id: 'slideshows', name: 'Slideshows', definitions: slideshowGroups.map((g) => simple(`slideshow_${g.id}`, g.name, g.presets)) },
 		{ id: 'messages', name: 'Stage messages', definitions: [simple('messages', 'Stage messages', messages)] },
 		{ id: 'themes', name: 'Themes', definitions: [simple('themes', 'Themes', themes)] },
+		{ id: 'stream', name: 'Livestream', definitions: [simple('stream', 'Livestream', streams)] },
 		{ id: 'panic', name: 'Panic', definitions: [simple('panic', 'Panic', panic)] },
 	]
 	return { structure, presets }
