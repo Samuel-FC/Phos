@@ -76,6 +76,24 @@ pub fn pick(
         .or_else(|| modes.first())
 }
 
+/// The smallest whole-frame mode at `num / den` frames a second that holds
+/// a screen of `width` × `height` pixel for pixel (FB-43: a 3072×1152 LED
+/// wall at 50 fps → 2160p50), else what [`pick`] picks.
+pub fn pick_holding(
+    modes: &[DisplayMode],
+    width: u32,
+    height: u32,
+    num: i64,
+    den: i64,
+) -> Option<&DisplayMode> {
+    modes
+        .iter()
+        .filter(|m| m.progressive && m.runs_at(num, den))
+        .filter(|m| m.width >= width && m.height >= height)
+        .min_by_key(|m| u64::from(m.width) * u64::from(m.height))
+        .or_else(|| pick(modes, width, height, num, den))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +149,16 @@ mod tests {
         // 1280×720 at 30: no such rate, so the same size.
         assert_eq!(code(1280, 720, 30, 1).as_deref(), Some("hp50"));
         assert!(modes[5].runs_at(50, 1) && (modes[3].fps() - 59.94).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_screen_placed_top_left_gets_the_smallest_mode_that_holds_it() {
+        let modes = modes();
+        let code = |w, h, num, den| pick_holding(&modes, w, h, num, den).map(DisplayMode::fourcc);
+        assert_eq!(code(3072, 1152, 50, 1).as_deref(), Some("4k50"));
+        assert_eq!(code(1280, 720, 50, 1).as_deref(), Some("hp50"));
+        assert_eq!(code(1600, 900, 50, 1).as_deref(), Some("Hp50"));
+        // Bigger than any mode: the best fit, cut off.
+        assert_eq!(code(7680, 2160, 50, 1).as_deref(), Some("4k50"));
     }
 }

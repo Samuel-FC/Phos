@@ -226,6 +226,16 @@ pub(crate) struct Workspace {
     title_edit: Option<TitleEdit>,
     /// The inspector was asked for with nothing selected (toolbar, ⌥⌘I).
     inspector_open: bool,
+    /// FB-40: the column clicked while the Inspector was closed. If that
+    /// click opens it, the columns scroll so this one stays in view,
+    /// against the Inspector, for a few frames (the Inspector may still
+    /// widen to fit what it shows).
+    reveal_column: Option<(ScreenId, u8)>,
+    /// Where each column and the Inspector were drawn last, and the
+    /// columns' scroll offset and view.
+    column_rects: HashMap<ScreenId, egui::Rect>,
+    columns_scroll: Option<(f32, egui::Rect)>,
+    inspector_rect: Option<egui::Rect>,
     /// The scene whose layers each column shows.
     editing: HashMap<ScreenId, SceneId>,
     /// The column worked in last: ⌘V pastes into its scene (FB-09).
@@ -324,6 +334,10 @@ impl Workspace {
             selected_source: None,
             title_edit: None,
             inspector_open: false,
+            reveal_column: None,
+            column_rects: HashMap::new(),
+            columns_scroll: None,
+            inspector_rect: None,
             editing: HashMap::new(),
             active_screen: None,
             copied: None,
@@ -566,8 +580,9 @@ impl Workspace {
         self.files_begin(ui.ctx());
         self.shortcuts(ui.ctx(), &snap);
         self.toolbar(ui, &snap);
+        self.inspector_rect = None;
         if self.inspector_visible(&snap) {
-            egui::Panel::right("inspector")
+            let panel = egui::Panel::right("inspector")
                 .resizable(true)
                 .default_size(300.0)
                 .min_size(240.0)
@@ -577,6 +592,7 @@ impl Workspace {
                         .inner_margin(egui::Margin::same(10)),
                 )
                 .show(ui, |ui| self.inspector(ui, &snap));
+            self.inspector_rect = Some(panel.response.rect);
         }
         egui::Panel::bottom("dock")
             .resizable(true)
@@ -812,14 +828,45 @@ impl Workspace {
     // ── Screen columns ─────────────────────────────────────────────────
 
     fn columns(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        egui::ScrollArea::horizontal()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    let height = ui.available_height();
-                    for screen in &snap.project.screens {
-                        let width = self.column_width(screen.id);
-                        ui.push_id(screen.id, |ui| {
+        // FB-40: when a click in a column opened the Inspector, that column
+        // moves into view against it instead of staying under it. Columns
+        // already in view don't move, and nothing else scrolls.
+        let inspector = self.inspector_visible(snap);
+        let reveal = match self.reveal_column.take() {
+            Some((screen, frames)) if inspector => {
+                if frames > 1 {
+                    self.reveal_column = Some((screen, frames - 1));
+                }
+                Some(screen)
+            }
+            _ => None,
+        };
+        let clicked = ui.input(|i| {
+            i.pointer
+                .primary_clicked()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        let mut area = egui::ScrollArea::horizontal().auto_shrink([false, false]);
+        // Scroll just far enough that the column's right edge meets the
+        // view's (now narrower) right edge, from where it was drawn last.
+        if let Some(screen) = reveal
+            && let Some((offset, view)) = self.columns_scroll
+            && let Some(rect) = self.column_rects.get(&screen)
+        {
+            let right = rect.max.x - view.min.x + offset;
+            let wanted = right - ui.available_width();
+            if wanted > offset + 0.5 {
+                area = area.horizontal_scroll_offset(wanted);
+            }
+        }
+        let output = area.show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                let height = ui.available_height();
+                for screen in &snap.project.screens {
+                    let width = self.column_width(screen.id);
+                    let rect = ui
+                        .push_id(screen.id, |ui| {
                             ui.allocate_ui_with_layout(
                                 vec2(width, height),
                                 Layout::top_down(Align::Min),
@@ -827,24 +874,32 @@ impl Workspace {
                                     ui.set_width(width);
                                     self.column(ui, snap, screen);
                                 },
-                            );
-                        });
-                        self.resize_handle(ui, screen.id, height);
+                            )
+                            .response
+                            .rect
+                        })
+                        .inner;
+                    if !inspector && clicked.is_some_and(|at| rect.contains(at)) {
+                        self.reveal_column = Some((screen.id, REVEAL_FRAMES));
                     }
-                    if ui
-                        .add_sized(vec2(120.0, 32.0), egui::Button::new(t("add-screen")))
-                        .clicked()
-                    {
-                        let n = snap.project.screens.len() + 1;
-                        self.run(Command::ScreenCreate {
-                            name: tf("screen-default-name", &[("n", &n)]),
-                            width: None,
-                            height: None,
-                            fps: None,
-                        });
-                    }
-                });
+                    self.column_rects.insert(screen.id, rect);
+                    self.resize_handle(ui, screen.id, height);
+                }
+                if ui
+                    .add_sized(vec2(120.0, 32.0), egui::Button::new(t("add-screen")))
+                    .clicked()
+                {
+                    let n = snap.project.screens.len() + 1;
+                    self.run(Command::ScreenCreate {
+                        name: tf("screen-default-name", &[("n", &n)]),
+                        width: None,
+                        height: None,
+                        fps: None,
+                    });
+                }
             });
+        });
+        self.columns_scroll = Some((output.state.clamped_offset().x, output.inner_rect));
     }
 
     /// Selects a scene in a column; on a linked screen in every linked
@@ -3571,6 +3626,10 @@ const SCENE_COLOURS: [Rgba; 6] = [
     Rgba::rgb(0xbb, 0x86, 0xfc),
 ];
 
+/// For how many frames after a click opened the Inspector its column is
+/// kept in view (FB-40).
+const REVEAL_FRAMES: u8 = 8;
+
 /// Room for a layer row's eye and lock (FB-23).
 const LAYER_ICONS: f32 = 44.0;
 
@@ -4193,6 +4252,83 @@ mod tests {
         assert!(workspace.rename.is_none(), "closed");
         let snap = workspace.engine().snapshot();
         assert_eq!(snap.project.sources[&source].name, "Title two");
+    }
+
+    /// FB-40: a click in the right-most column that opens the Inspector
+    /// scrolls that column into view against it; a click in a column that
+    /// stays in view scrolls nothing.
+    #[test]
+    fn the_inspector_pushes_the_clicked_column_into_view() {
+        let (engine, mut workspace, wall_item) = workspace();
+        let h = engine.handle();
+        let mut stage_item = None;
+        for json in [
+            r#"{"type":"screen.create","name":"Side"}"#,
+            r#"{"type":"screen.create","name":"Stage"}"#,
+            r#"{"type":"item.create","screen":"Stage","scene":"Welcome","kind":{"type":"text"}}"#,
+        ] {
+            let command: Command = serde_json::from_str(json).unwrap();
+            stage_item = h.execute(command, Origin::Ui).unwrap().created;
+        }
+        let stage_item: ItemId = stage_item.unwrap().parse().unwrap();
+        let snap = h.snapshot();
+        let stage = snap.project.screens[2].id;
+        let wall = snap.project.screens[0].id;
+        let ctx = context();
+        let mut n = 0;
+        let mut run = |workspace: &mut Workspace, events: Vec<egui::Event>| {
+            frame(&ctx, workspace, n, events);
+            n += 1;
+        };
+        run(&mut workspace, Vec::new());
+        assert!(!workspace.inspector_shown());
+        let click = |rect: egui::Rect,
+                     workspace: &mut Workspace,
+                     run: &mut dyn FnMut(&mut Workspace, Vec<egui::Event>)| {
+            // On the column's header, where nothing else takes the click.
+            let at = egui::pos2(rect.center().x, rect.min.y + 6.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(workspace, vec![egui::Event::PointerMoved(at), button(true)]);
+            run(workspace, vec![button(false)]);
+        };
+        let stage_at = workspace.column_rects[&stage];
+        click(stage_at, &mut workspace, &mut run);
+        assert_eq!(
+            workspace.reveal_column.map(|r| r.0),
+            Some(stage),
+            "remembered"
+        );
+        // As a click on one of its layers does.
+        workspace.selected_item = Some(stage_item);
+        for _ in 0..10 {
+            run(&mut workspace, Vec::new());
+        }
+        let inspector = workspace.inspector_rect.expect("the Inspector shows");
+        let column = workspace.column_rects[&stage];
+        assert!(
+            column.max.x <= inspector.min.x + 1.0 && column.max.x > inspector.min.x - 40.0,
+            "the column {column:?} ends against the Inspector {inspector:?}"
+        );
+        assert!(column.min.x < stage_at.min.x, "scrolled");
+
+        // Closed again; a click in the first column scrolls nothing.
+        workspace.close_inspector();
+        for _ in 0..10 {
+            run(&mut workspace, Vec::new());
+        }
+        let wall_at = workspace.column_rects[&wall];
+        click(wall_at, &mut workspace, &mut run);
+        workspace.selected_item = Some(wall_item);
+        for _ in 0..10 {
+            run(&mut workspace, Vec::new());
+        }
+        assert!(workspace.inspector_shown());
+        assert_eq!(workspace.column_rects[&wall], wall_at, "stays");
     }
 
     /// FB-05: on the main screen, a click on an empty spot deselects the
