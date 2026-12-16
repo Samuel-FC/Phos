@@ -12,14 +12,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::bible::{BibleText, Split};
-use crate::ids::{EntryId, ItemId, OutputId};
-use crate::live::Panic;
+use crate::ids::{EntryId, ItemId, OutputId, SlideId};
+use crate::live::{Panic, SlideFacts};
 use crate::model::{
-    BlendMode, FrameRate, HideAfter, Mode, ModeOverride, PlaylistKind, SceneAction, SourceKind,
-    TimerKind, Transform, TransitionSpec,
+    BlendMode, FrameRate, HideAfter, Mode, ModeOverride, PlaylistKind, SceneAction, Size,
+    SourceKind, TimerKind, Transform, TransitionSpec,
 };
 use crate::outputs::OutputTarget;
 use crate::props::{PropValue, PropertyBag, Rgba};
+use crate::slideshow::{SlideContent, SlideTime};
 use crate::songs::Song;
 
 /// An id or a unique name.
@@ -312,6 +313,71 @@ pub enum Command {
     /// Stays on the slide shown until next, previous, go to or play.
     #[serde(rename = "slideshow.pause")]
     SlideshowPause { source: Ref },
+    /// What the media side knows about a slideshow: images per folder
+    /// slide, video length per until-its-video-ends slide (FB-10). The app
+    /// sends it; the slide shown stays.
+    #[serde(rename = "slideshow.facts")]
+    SlideshowFacts { source: Ref, facts: SlideFacts },
+    /// A slideshow's slide size, interval and transition (FB-10).
+    #[serde(rename = "slideshow.update")]
+    SlideshowUpdate {
+        source: Ref,
+        #[serde(default)]
+        size: Option<Size>,
+        #[serde(default)]
+        interval_ms: Option<u32>,
+        #[serde(default)]
+        transition: Option<TransitionSpec>,
+    },
+    /// Adds a slide (an empty designed one by default) at `at` (default:
+    /// the end). Replies with its id.
+    #[serde(rename = "slideshow.slide_add")]
+    SlideshowSlideAdd {
+        source: Ref,
+        #[serde(default)]
+        content: Option<SlideContent>,
+        #[serde(default)]
+        at: Option<usize>,
+    },
+    /// Changes a slide: its name ("" takes it away), time, transition
+    /// (`show_transition`: the slideshow's again) or content.
+    #[serde(rename = "slideshow.slide_update")]
+    SlideshowSlideUpdate {
+        source: Ref,
+        slide: SlideId,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        time: Option<SlideTime>,
+        #[serde(default)]
+        transition: Option<TransitionSpec>,
+        #[serde(default)]
+        show_transition: bool,
+        #[serde(default)]
+        content: Option<SlideContent>,
+    },
+    #[serde(rename = "slideshow.slide_move")]
+    SlideshowSlideMove {
+        source: Ref,
+        slide: SlideId,
+        to: usize,
+    },
+    /// A copy of a slide right after it, its layers sharing their
+    /// elements. Replies with its id.
+    #[serde(rename = "slideshow.slide_duplicate")]
+    SlideshowSlideDuplicate { source: Ref, slide: SlideId },
+    #[serde(rename = "slideshow.slide_remove")]
+    SlideshowSlideRemove { source: Ref, slide: SlideId },
+    /// A layer showing `element` on a designed slide (by default filling
+    /// it). Replies with its id; the item commands change it from there.
+    #[serde(rename = "slideshow.item_add")]
+    SlideshowItemAdd {
+        source: Ref,
+        slide: SlideId,
+        element: Ref,
+        #[serde(default)]
+        transform: Option<Transform>,
+    },
     /// Plays a video on from where it is (videos start by themselves when
     /// they go on air).
     #[serde(rename = "media.play")]
@@ -757,6 +823,7 @@ impl Command {
             | Self::SlideshowGoTo { .. }
             | Self::SlideshowPlay { .. }
             | Self::SlideshowPause { .. }
+            | Self::SlideshowFacts { .. }
             | Self::MediaPlay { .. }
             | Self::MediaPause { .. }
             | Self::MediaRestart { .. }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::bible::BibleLive;
 use crate::clock;
 use crate::command::Presenting;
-use crate::ids::{OutputId, SceneId, ScreenId, SourceId, ThemeId, TimerId};
+use crate::ids::{OutputId, SceneId, ScreenId, SlideId, SourceId, ThemeId, TimerId};
 use crate::model::{Project, TransitionKind, TransitionSpec};
 use crate::songs::LyricsLive;
 use crate::timers::{MessageContent, MessageLive, TimerLive};
@@ -25,6 +25,9 @@ pub struct LiveState {
     /// 1 since launch.
     #[serde(default)]
     pub slideshows: BTreeMap<SourceId, SlideshowLive>,
+    /// What the media side knows about each slideshow (FB-10).
+    #[serde(default)]
+    pub slide_facts: BTreeMap<SourceId, SlideFacts>,
     /// Where each video and audio element is. It starts from the beginning
     /// when it goes on air (its scene is taken on some screen); one without
     /// an entry stands at its start.
@@ -170,12 +173,28 @@ fn on_air_by_screen(
                 continue;
             };
             for item in instance.items.iter().filter(|i| i.visible) {
-                if project
-                    .sources
-                    .get(&item.source)
-                    .is_some_and(|s| s.shows_in(theme) && wanted(&s.kind))
-                {
+                let Some(source) = project.sources.get(&item.source) else {
+                    continue;
+                };
+                if !source.shows_in(theme) {
+                    continue;
+                }
+                if wanted(&source.kind) {
                     sources.insert(item.source);
+                }
+                // The layers of the slides a slideshow shows (FB-10).
+                if let crate::model::SourceKind::Slideshow(show) = &source.kind {
+                    for slide in slides_on_air(show, source.id, live, now) {
+                        for layer in show.slides[slide].items().iter().filter(|i| i.visible) {
+                            if project
+                                .sources
+                                .get(&layer.source)
+                                .is_some_and(|s| s.shows_in(theme) && wanted(&s.kind))
+                            {
+                                sources.insert(layer.source);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -186,16 +205,33 @@ fn on_air_by_screen(
     on_air
 }
 
+/// The slides of `show` on air at `now`: the one shown and, while changing,
+/// the one before (as indexes into its list).
+pub fn slides_on_air(
+    show: &crate::slideshow::Slideshow,
+    id: SourceId,
+    live: &LiveState,
+    now: u64,
+) -> Vec<usize> {
+    let steps = show.timeline(live.slide_facts.get(&id));
+    let pos = live.slideshow(id).at(now, &steps);
+    std::iter::once(pos.current)
+        .chain(pos.previous)
+        .filter_map(|n| slide_index(n, steps.len()).map(|i| steps[i].slide))
+        .collect()
+}
+
 /// A slideshow's position, anchored in time: `slide` was shown at
-/// `since_ms` ([`clock::now_ms`]), and while playing it moves on every
-/// interval. Slide numbers count from 0 and wrap around the slides there are
-/// (which only the media side knows), so they can be any integer.
+/// `since_ms` ([`clock::now_ms`]), and while playing it moves on when each
+/// slide's time is up. Slide numbers count from 0 over the slides as shown
+/// ([`crate::slideshow::Slideshow::timeline`]) and wrap around, so they can
+/// be any integer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SlideshowLive {
     pub slide: i64,
     pub since_ms: u64,
     pub playing: bool,
-    /// The slide shown before a jump (next, previous, go to), to dissolve from.
+    /// The slide shown before a jump (next, previous, go to), to change from.
     #[serde(default)]
     pub from: Option<i64>,
 }
@@ -215,9 +251,11 @@ impl Default for SlideshowLive {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlidePosition {
     pub current: i64,
-    /// The slide dissolving out, while `fade` < 1.
+    /// When `current` came up.
+    pub since_ms: u64,
+    /// The slide changing out, while `fade` < 1.
     pub previous: Option<i64>,
-    /// Progress of the dissolve into `current`, 0 to 1 (1: done).
+    /// Progress of the change into `current`, 0 to 1 (1: done).
     pub fade: f32,
     /// When the picture changes next (`u64::MAX`: not by itself).
     pub next_change_ms: u64,
@@ -227,40 +265,57 @@ pub struct SlidePosition {
 pub const MIN_SLIDE_MS: u32 = 500;
 
 impl SlideshowLive {
-    pub fn at(&self, now_ms: u64, interval_ms: u32, fade_ms: u32) -> SlidePosition {
-        let interval = u64::from(interval_ms.max(MIN_SLIDE_MS));
-        let fade_ms = u64::from(fade_ms.min(interval_ms.max(MIN_SLIDE_MS)));
+    /// Where the show is at `now_ms`, over `steps` (one per slide as shown).
+    pub fn at(&self, now_ms: u64, steps: &[SlideStep]) -> SlidePosition {
+        let time = |n: i64| {
+            slide_index(n, steps.len())
+                .map_or(u64::MAX, |i| steps[i].time_ms.max(u64::from(MIN_SLIDE_MS)))
+        };
         let elapsed = now_ms.saturating_sub(self.since_ms);
-        let steps = if self.playing { elapsed / interval } else { 0 };
-        let into = elapsed - steps * interval;
-        let current = self.slide + i64::try_from(steps).unwrap_or(i64::MAX);
-        let previous = if steps > 0 {
+        let mut current = self.slide;
+        let mut into = elapsed;
+        if self.playing && !steps.is_empty() {
+            // Whole rounds first, then slide by slide.
+            let round: u64 = (0..steps.len() as i64).map(|k| time(self.slide + k)).sum();
+            let rounds = into / round;
+            into -= rounds * round;
+            current += i64::try_from(rounds).unwrap_or(0) * steps.len() as i64;
+            while into >= time(current) {
+                into -= time(current);
+                current += 1;
+            }
+        }
+        let since_ms = now_ms - into;
+        let previous = if current != self.slide {
             Some(current - 1)
         } else {
             self.from
         };
+        let fade_ms =
+            slide_index(current, steps.len()).map_or(0, |i| steps[i].fade_ms.min(time(current)));
         let fade = match previous {
             Some(_) if fade_ms > 0 && into < fade_ms => into as f32 / fade_ms as f32,
             _ => 1.0,
         };
         let next_change_ms = if fade < 1.0 {
             now_ms
-        } else if self.playing {
-            self.since_ms + (steps + 1) * interval
+        } else if self.playing && !steps.is_empty() {
+            since_ms.saturating_add(time(current))
         } else {
             u64::MAX
         };
         SlidePosition {
             current,
+            since_ms,
             previous: previous.filter(|_| fade < 1.0),
             fade,
             next_change_ms,
         }
     }
 
-    /// Jumps to `slide` now, dissolving from what is shown.
-    pub fn jump(&self, slide: i64, now_ms: u64, interval_ms: u32) -> Self {
-        let current = self.at(now_ms, interval_ms, 0).current;
+    /// Jumps to `slide` now, changing from what is shown.
+    pub fn jump(&self, slide: i64, now_ms: u64, steps: &[SlideStep]) -> Self {
+        let current = self.at(now_ms, steps).current;
         Self {
             slide,
             since_ms: now_ms,
@@ -270,14 +325,50 @@ impl SlideshowLive {
     }
 
     /// Plays or pauses on the slide shown now.
-    pub fn set_playing(&self, playing: bool, now_ms: u64, interval_ms: u32) -> Self {
+    pub fn set_playing(&self, playing: bool, now_ms: u64, steps: &[SlideStep]) -> Self {
         Self {
-            slide: self.at(now_ms, interval_ms, 0).current,
+            slide: self.at(now_ms, steps).current,
             since_ms: now_ms,
             playing,
             from: None,
         }
     }
+
+    /// The same moment over new steps (a folder gained an image, a video's
+    /// length became known): the slide shown stays, with its time so far.
+    pub fn rebase(&self, now_ms: u64, old: &[SlideStep]) -> Self {
+        let pos = self.at(now_ms, old);
+        Self {
+            slide: pos.current,
+            since_ms: pos.since_ms,
+            playing: self.playing,
+            from: pos.previous,
+        }
+    }
+}
+
+/// One slide as shown, in a slideshow's timeline (FB-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlideStep {
+    /// The slide in the slideshow's list.
+    pub slide: usize,
+    /// The image of a folder or images slide.
+    pub image: usize,
+    pub time_ms: u64,
+    /// How long the change into it takes (0: cut).
+    pub fade_ms: u64,
+}
+
+/// What only the media side knows about a slideshow (FB-10): how many
+/// images each folder slide has now and how long each until-its-video-ends
+/// slide's video plays. The app reports it (`slideshow.facts`), so the
+/// playhead counts the same slides and times everywhere.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SlideFacts {
+    #[serde(default)]
+    pub images: BTreeMap<SlideId, usize>,
+    #[serde(default)]
+    pub video_ms: BTreeMap<SlideId, u64>,
 }
 
 /// Slide `n` of a show with `count` slides (`None` when it has none).
