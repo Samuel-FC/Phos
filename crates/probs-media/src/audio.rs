@@ -110,6 +110,62 @@ fn unity() -> Arc<AtomicU32> {
     Arc::new(AtomicU32::new(1f32.to_bits()))
 }
 
+/// Anything with a meter the UI reads (a file player's or a live voice's).
+pub trait Peaks: Send + Sync {
+    /// The peak level per channel (0–1, after its level, before its mute)
+    /// since the last call.
+    fn take_peaks(&self) -> [f32; 2];
+}
+
+/// A file player's level, mute and meter (L-02), shared by its voices on
+/// every bus and read by the UI.
+#[derive(Debug)]
+pub struct SourceLevel {
+    /// What the buses multiply it by: its level, 0 when muted.
+    gain: Arc<AtomicU32>,
+    /// Its level without the mute, for its meter.
+    level: AtomicU32,
+    peaks: [AtomicU32; 2],
+}
+
+impl SourceLevel {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            gain: unity(),
+            level: AtomicU32::new(1f32.to_bits()),
+            peaks: [AtomicU32::new(0), AtomicU32::new(0)],
+        })
+    }
+
+    /// Its level (linear) and mute.
+    pub fn set(&self, level: f32, muted: bool) {
+        let gain = if muted { 0.0 } else { level };
+        self.gain.store(gain.to_bits(), Ordering::Relaxed);
+        self.level.store(level.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Remembers the loudest of these interleaved stereo samples.
+    fn measure(&self, samples: impl Iterator<Item = f32>) {
+        let level = f32::from_bits(self.level.load(Ordering::Relaxed));
+        let mut peak = [0.0f32; 2];
+        for (k, sample) in samples.enumerate() {
+            let slot = &mut peak[k % CHANNELS];
+            *slot = slot.max(sample.abs());
+        }
+        for (slot, value) in self.peaks.iter().zip(peak) {
+            slot.fetch_max((value * level).to_bits(), Ordering::Relaxed);
+        }
+    }
+}
+
+impl Peaks for SourceLevel {
+    fn take_peaks(&self) -> [f32; 2] {
+        self.peaks
+            .each_ref()
+            .map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+    }
+}
+
 /// What one audio output plays: the mix of its voices, times its gain.
 pub struct Bus {
     id: u64,
@@ -243,6 +299,8 @@ struct Shared {
     /// so all outputs play the same moment.
     resync: AtomicBool,
     outs: Mutex<Vec<PlayerOut>>,
+    /// Its level, mute and meter (L-02).
+    level: Arc<SourceLevel>,
 }
 
 impl Shared {
@@ -271,6 +329,7 @@ impl AudioPlayer {
             stop: AtomicBool::new(false),
             resync: AtomicBool::new(false),
             outs: Mutex::new(Vec::new()),
+            level: SourceLevel::new(),
         });
         let thread_shared = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -309,7 +368,7 @@ impl AudioPlayer {
         if buses.iter().any(|b| b.id == bus.id) {
             return;
         }
-        let out = bus.add_voice(self.id, None, unity());
+        let out = bus.add_voice(self.id, None, Arc::clone(&self.shared.level.gain));
         self.shared.outs().push(out);
         self.shared.resync.store(true, Ordering::Release);
         buses.push(Arc::clone(bus));
@@ -339,6 +398,16 @@ impl AudioPlayer {
         for bus in buses {
             self.attach(bus);
         }
+    }
+
+    /// Its level (linear) and mute (L-02).
+    pub fn set_sound(&self, level: f32, muted: bool) {
+        self.shared.level.set(level, muted);
+    }
+
+    /// Its level and meter, for the UI.
+    pub fn level(&self) -> Arc<SourceLevel> {
+        Arc::clone(&self.shared.level)
     }
 
     /// Whether it plays on `bus`.
@@ -417,9 +486,7 @@ impl LiveVoice {
     /// The peak level per channel (0–1, after its level) since the last
     /// call.
     pub fn take_peaks(&self) -> [f32; 2] {
-        self.peaks
-            .each_ref()
-            .map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+        Peaks::take_peaks(self)
     }
 
     /// Plays on exactly these buses.
@@ -475,6 +542,14 @@ impl LiveVoice {
                 chunk.fill_from_iter(samples.iter().copied());
             }
         }
+    }
+}
+
+impl Peaks for LiveVoice {
+    fn take_peaks(&self) -> [f32; 2] {
+        self.peaks
+            .each_ref()
+            .map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
     }
 }
 
@@ -783,6 +858,9 @@ impl Decoder<'_> {
                 }
                 _ => 1.0,
             };
+            self.shared
+                .level
+                .measure(samples.iter().enumerate().map(|(k, s)| s * level(k)));
             for out in outs.iter_mut() {
                 // A full queue (its device stopped) loses the rest.
                 let room = out.queue.slots().min(n) / CHANNELS * CHANNELS;
@@ -972,6 +1050,40 @@ mod tests {
 
     /// FB-41: a live voice's own level and mute, its meter, and a delay the
     /// bus waits for.
+    /// L-02: a file player's level and mute apply on every bus, and its
+    /// meter reads after the level, before the mute.
+    #[test]
+    fn a_players_level_mute_and_meter() {
+        let started = Instant::now();
+        let player = AudioPlayer::start(
+            Arc::new(Opener(Arc::default())),
+            PathBuf::from("/song.m4a"),
+            Box::new(move || Playhead {
+                media_ms: 5_000 + started.elapsed().as_millis() as u64,
+                looping: false,
+                playing: true,
+                ..Playhead::default()
+            }),
+            Box::new(|_| {}),
+        );
+        let bus = Bus::new();
+        player.attach(&bus);
+        let level = player.level();
+        let (full, _) = listen(&bus, 300).expect("sound");
+        let peak = level.take_peaks();
+        assert!(peak[0] > 0.4 && peak[1] > 0.4, "{peak:?}");
+        player.set_sound(0.5, false);
+        // What is already queued plays at the new level too.
+        let (half, _) = listen(&bus, 200).expect("sound");
+        assert!(half < full * 0.75, "half: {half} after {full}");
+        let _ = level.take_peaks();
+        player.set_sound(0.5, true);
+        assert_eq!(listen(&bus, 150), None, "muted");
+        std::thread::sleep(Duration::from_millis(100));
+        let muted = level.take_peaks();
+        assert!(muted[0] > 0.2, "the meter still shows it: {muted:?}");
+    }
+
     #[test]
     fn live_sound_has_a_level_a_mute_and_a_delay() {
         let voice = LiveVoice::new();

@@ -36,6 +36,51 @@ pub fn load(path: &Path) -> Result<Project, PersistError> {
     from_json(&text, path)
 }
 
+/// Reads a project for this Mac (FB-42): when the file was saved on a Mac
+/// with another media folder, the paths under that one move to this Mac's
+/// `media_folder`.
+pub fn load_on_this_mac(path: &Path, media_folder: Option<&Path>) -> Result<Project, PersistError> {
+    let mut project = load(path)?;
+    to_this_mac(&mut project, media_folder);
+    Ok(project)
+}
+
+/// Moves the paths under the saving Mac's media folder to this Mac's.
+pub fn to_this_mac(project: &mut Project, media_folder: Option<&Path>) {
+    let Some(here) = media_folder else {
+        return;
+    };
+    if let Some(there) = project.media_folder.clone()
+        && there != here
+    {
+        let moved = project.replace_paths(&there, here, |_, _| true);
+        if moved > 0 {
+            crate::engine::tracing_free_log(&format!(
+                "moved {moved} paths from the media folder {} to {}",
+                there.display(),
+                here.display()
+            ));
+        }
+    }
+    project.media_folder = Some(here.to_path_buf());
+}
+
+/// Saves a project as this Mac sees it: its media folder is recorded, so
+/// another Mac can move the paths under it (FB-42). Without one set, the
+/// project keeps the folder it came with.
+pub fn save_on_this_mac(
+    path: &Path,
+    project: &Project,
+    media_folder: Option<&Path>,
+) -> Result<(), PersistError> {
+    if media_folder.is_none() || project.media_folder.as_deref() == media_folder {
+        return save(path, project);
+    }
+    let mut saved = project.clone();
+    saved.media_folder = media_folder.map(Path::to_path_buf);
+    save(path, &saved)
+}
+
 fn from_json(text: &str, path: &Path) -> Result<Project, PersistError> {
     let format = |source| PersistError::Format {
         path: path.into(),

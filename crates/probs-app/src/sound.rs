@@ -17,7 +17,7 @@ use probs_core::live::sound_on_air_by_screen;
 use probs_core::model::SourceKind;
 use probs_core::outputs::OutputTarget;
 use probs_core::{EngineHandle, Snapshot};
-use probs_media::audio::{AudioEvent, AudioOpener, AudioPlayer, Bus, LiveVoice};
+use probs_media::audio::{AudioEvent, AudioOpener, AudioPlayer, Bus, LiveVoice, Peaks};
 use probs_platform_macos::audio::{self as mac, AudioDevice, AudioStream};
 use winit::event_loop::EventLoopProxy;
 
@@ -199,6 +199,11 @@ impl Sound {
         }
         for (id, voice) in voices {
             voice.set_buses(live.get(id).map_or(&[], Vec::as_slice));
+            // Its strip in the Audio tab (L-02).
+            if let Some(source) = snap.project.sources.get(id) {
+                let sound = &source.sound;
+                voice.set_sound(sound.level(), sound.muted, sound.delay_ms);
+            }
         }
         self.players
             .retain(|id, (path, _)| wanted.get(id).is_some_and(|(p, _)| p == path));
@@ -209,8 +214,18 @@ impl Sound {
             }
             if let Some((_, player)) = self.players.get(&id) {
                 player.set_buses(&buses);
+                if let Some(source) = snap.project.sources.get(&id) {
+                    player.set_sound(source.sound.level(), source.sound.muted);
+                }
             }
         }
+    }
+
+    /// Each playing file's meter (L-02).
+    pub(crate) fn meters(&self) -> impl Iterator<Item = (SourceId, Arc<dyn Peaks>)> + '_ {
+        self.players
+            .iter()
+            .map(|(id, (_, player))| (*id, player.level() as Arc<dyn Peaks>))
     }
 
     fn start(&self, snap: &Snapshot, id: SourceId, path: PathBuf) -> AudioPlayer {

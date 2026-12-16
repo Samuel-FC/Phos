@@ -51,6 +51,7 @@ mod icons;
 mod inputs;
 mod lyrics;
 mod multi;
+mod paths;
 mod screen_header;
 mod screens;
 mod slides;
@@ -251,6 +252,11 @@ pub(crate) struct Workspace {
     /// The Duplicate dialog of a scene (FB-14).
     duplicate: Option<DuplicateScene>,
     screen_settings: Option<ScreenId>,
+    /// The folders of the project's missing files (FB-42), while the
+    /// Missing files window is open.
+    missing_files: Option<Vec<probs_core::paths::MissingFolder>>,
+    /// File → Replace File Paths…, while open.
+    replace_paths: Option<paths::ReplacePaths>,
     /// Opens the first column's + of LAYERS once, for the UI snapshot test.
     #[cfg(test)]
     add_menu_for_test: bool,
@@ -350,6 +356,8 @@ impl Workspace {
             rename: None,
             duplicate: None,
             screen_settings: None,
+            missing_files: None,
+            replace_paths: None,
             #[cfg(test)]
             add_menu_for_test: false,
             #[cfg(test)]
@@ -3469,6 +3477,7 @@ impl Workspace {
         }
 
         self.screens_window(ctx, snap);
+        self.paths_windows(ctx, snap);
 
         if let Some(message) = self.dialog.clone() {
             let modal = egui::Modal::new(egui::Id::unique("notice")).show(ctx, |ui| {

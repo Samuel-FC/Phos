@@ -257,3 +257,12 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - A stream is an output (`OutputTarget::Stream`) that runs from `stream.start` to `stream.stop`, apart from engaging: turning the projectors off never ends the stream. A running stream counts as on air, so no update installs.
   - The stream key lives in the Keychain (service "ProBS stream key", the output's id), written by the UI only: never in `outputs.json`, a command, the API or a log.
 - **Consequences:** Nothing to bundle, no codec licence question, and the encoder costs little CPU on Apple Silicon. Only RTMP(S) for now (no SRT or HLS), one bitrate per stream, H.264 only. The RTMP client is ours to maintain; it is tested against a fake server in its tests and against ffmpeg as a real RTMP server (`stream_out::tests`).
+
+## ADR-026: Project paths stay absolute; files record the saving Mac's media folder
+- **Date:** 2026-12-16 · **Status:** Accepted
+- **Context:** FB-42: Samuel builds a service at home (his Dropbox under `/Users/samuel/Dropbox`) and plays it at church (the church Mac's Dropbox elsewhere). He chose both a media folder per Mac and a replace dialog (REQUIREMENTS 2026-12-16).
+- **Decision:**
+  - The model keeps absolute paths everywhere (the renderer, the media thread and the watchers need them). A saved file also records the saving Mac's media folder (`media_folder`), instead of storing paths relative to it: the file stays readable by older versions, and a Mac without a media folder still opens it as saved.
+  - Opening on a Mac with another media folder replaces that prefix by this Mac's, by whole path components.
+  - One command, `project.replace_paths`, does every bulk change (also from the API), in one undo step. The Missing files dialog widens a located folder to the part that differs, but only moves files it then finds, so a guess never breaks a path that works.
+- **Consequences:** Media is still never copied. Paths outside the media folder (a file on a desktop) need Locate… or Replace File Paths…. Missing files are looked for once, when a project opens, on the UI thread (`Path::exists` per file).

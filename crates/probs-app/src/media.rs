@@ -31,7 +31,7 @@ use probs_core::live::{LiveState, SlideFacts};
 use probs_core::model::{Project, SourceKind};
 use probs_core::slideshow::{SlideContent, SlideTime};
 use probs_core::{Command, Origin, Snapshot};
-use probs_media::audio::LiveVoice;
+use probs_media::audio::Peaks;
 use probs_media::video::PlayheadFn;
 use probs_media::{Listing, Playhead, SlideFolders, VideoEvent, VideoOpener, VideoPlayer};
 use probs_platform_macos::audio::AudioDevice;
@@ -68,6 +68,9 @@ pub(crate) enum PlayStatus {
 
 pub(crate) type PlayStatuses = Arc<Mutex<HashMap<SourceId, PlayStatus>>>;
 
+/// Each sounding element's meter, shared with the UI (L-02).
+type SourceMeters = Arc<Mutex<HashMap<SourceId, Arc<dyn Peaks>>>>;
+
 pub(crate) struct Media {
     loader: Arc<ImageLoader>,
     folders: Arc<SlideFolders>,
@@ -78,8 +81,9 @@ pub(crate) struct Media {
     input_sounds: SoundStatuses,
     /// How each Live sound element's input is doing (FB-41).
     live_sounds: SoundStatuses,
-    /// Each Live sound element's voice, for its meter.
-    live_voices: Arc<Mutex<HashMap<SourceId, Arc<LiveVoice>>>>,
+    /// Each sounding element's meter (L-02): the files playing, the live
+    /// inputs with their sound on, and the Live sound elements.
+    source_meters: SourceMeters,
     ndi_outputs: NdiOutStatuses,
     decklink_outputs: DeckLinkOutStatuses,
     streams: StreamOutStatuses,
@@ -113,9 +117,9 @@ impl Media {
             Arc::clone(&sound_statuses),
         );
         let live_statuses: SoundStatuses = Arc::default();
-        let live_voices: Arc<Mutex<HashMap<SourceId, Arc<LiveVoice>>>> = Arc::default();
+        let source_meters: SourceMeters = Arc::default();
         let mut live_sounds = LiveSounds::new(Arc::clone(&live_statuses));
-        let shared_voices = Arc::clone(&live_voices);
+        let shared_meters = Arc::clone(&source_meters);
         let mut ndi_outputs = NdiOutputs::new(render.clone(), Arc::clone(&ndi_statuses));
         let mut decklink_outputs =
             DeckLinkOutputs::new(render.clone(), Arc::clone(&decklink_statuses));
@@ -230,16 +234,12 @@ impl Media {
                     let mut buses = ndi_outputs.buses();
                     buses.extend(streams.buses());
                     sound.follow(&snap, &buses, &voices);
-                    let mut shown = shared_voices.lock().unwrap_or_else(PoisonError::into_inner);
-                    if shown.len() != live_sounds.voices().len()
-                        || live_sounds
-                            .voices()
-                            .keys()
-                            .any(|id| !shown.contains_key(id))
-                    {
-                        shown.clone_from(live_sounds.voices());
-                    }
-                    drop(shown);
+                    let mut meters: HashMap<SourceId, Arc<dyn Peaks>> = voices
+                        .into_iter()
+                        .map(|(id, voice)| (id, voice as Arc<dyn Peaks>))
+                        .collect();
+                    meters.extend(sound.meters());
+                    *shared_meters.lock().unwrap_or_else(PoisonError::into_inner) = meters;
                     if changed {
                         let _ = follow_repaint.send_event(UserEvent::Repaint(Duration::ZERO));
                     }
@@ -261,7 +261,7 @@ impl Media {
             inputs: input_statuses,
             input_sounds: sound_statuses,
             live_sounds: live_statuses,
-            live_voices,
+            source_meters,
             ndi_outputs: ndi_statuses,
             decklink_outputs: decklink_statuses,
             streams: stream_statuses,
@@ -295,10 +295,10 @@ impl Media {
         sounds
     }
 
-    /// Each Live sound element's peak level (left, right; 0–1, after its
+    /// Each sounding element's peak level (left, right; 0–1, after its
     /// level) since the last call. One reader: the UI, once a frame.
     pub(crate) fn take_source_levels(&self) -> HashMap<SourceId, [f32; 2]> {
-        self.live_voices
+        self.source_meters
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()

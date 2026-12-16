@@ -24,6 +24,9 @@ pub(crate) struct Settings {
     pub(crate) check_automatically: bool,
     /// The control API (Companion, the web remote).
     pub(crate) api: ApiSettings,
+    /// This Mac's media folder (FB-42), e.g. the church Dropbox: projects
+    /// record it, and paths under another Mac's media folder move here.
+    pub(crate) media_folder: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -33,6 +36,7 @@ impl Default for Settings {
             skipped_version: None,
             check_automatically: true,
             api: ApiSettings::default(),
+            media_folder: None,
         }
     }
 }

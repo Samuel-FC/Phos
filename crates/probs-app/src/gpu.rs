@@ -1700,14 +1700,69 @@ mod tests {
             probs_core::Origin::Ui,
         )
         .unwrap();
+        // L-02: a strip per element with sound beside them, one playing
+        // and one muted.
+        let mut sounding = snap
+            .project
+            .sources
+            .values()
+            .filter(|s| s.kind.plays_sound())
+            .map(|s| s.id);
+        let (playing, muted) = (sounding.next(), sounding.next());
+        if let Some(muted) = muted {
+            h.execute(
+                probs_core::Command::SourceSetSound {
+                    source: probs_core::command::Ref::from(muted),
+                    gain_db: Some(-6.0),
+                    muted: Some(true),
+                    delay_ms: None,
+                },
+                probs_core::Origin::Ui,
+            )
+            .unwrap();
+        }
         if let Some(w) = &mut workspace.workspace {
             w.meters.feed(std::collections::HashMap::from([
                 (side, [0.5, 0.35]),
                 (snap.project.screens[0].id, [0.9, 0.95]),
             ]));
+            w.source_meters.feed(
+                playing
+                    .into_iter()
+                    .chain(muted)
+                    .map(|id| (id, [0.6, 0.45]))
+                    .collect(),
+            );
             w.show_tab_for_test(crate::workspace::Tab::Audio);
         }
         show(&mut workspace, &mut new_updates(), "audio");
+
+        // FB-42: a project from another Mac, its files missing here; then
+        // File → Replace File Paths….
+        if let Some(w) = &mut workspace.workspace {
+            w.show_missing_for_test(vec![
+                probs_core::paths::MissingFolder {
+                    folder: "/Users/samuel/Dropbox/Kerk/Media/Achtergronden".into(),
+                    missing: 12,
+                },
+                probs_core::paths::MissingFolder {
+                    folder: "/Users/samuel/Dropbox/Kerk/Media/Videos".into(),
+                    missing: 3,
+                },
+                probs_core::paths::MissingFolder {
+                    folder: "/Users/samuel/Pictures/Logos".into(),
+                    missing: 1,
+                },
+            ]);
+        }
+        show(&mut workspace, &mut new_updates(), "missing-files");
+        if let Some(w) = &mut workspace.workspace {
+            w.show_replace_paths_for_test(
+                "/Users/samuel/Dropbox",
+                "/Users/kerk/Library/CloudStorage/Dropbox",
+            );
+        }
+        show(&mut workspace, &mut new_updates(), "replace-paths");
 
         let mut settings = ui::UiState {
             settings_open: true,
@@ -1717,10 +1772,13 @@ mod tests {
         let mut checked = new_updates();
         checked.settings.api.require_token = true;
         checked.settings.api.token = "5f0c2e9a8b7d4c13a6e1f0b2d3c4e5f6".into();
+        checked.settings.media_folder =
+            Some("/Users/kerk/Library/CloudStorage/Dropbox-Kerk/Media".into());
         checked.phase = Phase::UpToDate;
         checked.last_checked = std::time::Instant::now().checked_sub(Duration::from_secs(180));
         for (tab, name) in [
             (ui::SettingsTab::RemoteControl, "settings-remote"),
+            (ui::SettingsTab::Media, "settings-media"),
             (ui::SettingsTab::Updates, "settings-updates"),
             (ui::SettingsTab::Permissions, "settings-permissions"),
         ] {
