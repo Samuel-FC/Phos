@@ -118,6 +118,8 @@ fn every_documented_route_answers() {
         json!({"type": "message.create", "name": "Car", "text": "Car AB-12"}),
         json!({"type": "source.create", "name": "Nursery", "kind": {"type": "text"}}),
         json!({"type": "song.create", "song": {"title": "Morning", "sections": [{"label": "Verse 1", "slides": ["One", "Two"]}]}}),
+        json!({"type": "source.create", "name": "Photos", "kind": {"type": "slideshow"}}),
+        json!({"type": "slideshow.slide_add", "source": "Photos"}),
     ] {
         let (status, reply) = post(addr, "/api/v1/command", &command);
         assert_eq!(status, 200, "{command}: {reply}");
@@ -154,7 +156,9 @@ fn every_documented_route_answers() {
             .replace("{message}", "Car")
             .replace("{song}", "Morning")
             .replace("{position}", "0")
-            .replace("{element}", "Nursery");
+            .replace("{element}", "Nursery")
+            .replace("{slideshow}", "Photos")
+            .replace("{slide}", "Slide%201");
         for (method, op) in item.as_object().unwrap() {
             let (status, reply) = if method == "get" {
                 get(addr, &concrete, None)

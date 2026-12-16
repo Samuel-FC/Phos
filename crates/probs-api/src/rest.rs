@@ -10,7 +10,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use probs_core::ids::ScreenId;
+use probs_core::ids::{ScreenId, SlideId, SourceId};
 use probs_core::live::Panic;
 use probs_core::model::PlaylistKind;
 use probs_core::status::{self, Status};
@@ -210,8 +210,8 @@ pub(crate) async fn playlist_step(
         }
     };
     let command = match action.as_str() {
-        "next" => Command::PlaylistNext { list },
-        "previous" | "prev" => Command::PlaylistPrevious { list },
+        "next" => Command::PlaylistNext { list, show: false },
+        "previous" | "prev" => Command::PlaylistPrevious { list, show: false },
         _ => return not_found(&format!("no playlist action \"{action}\"")),
     };
     run(&state, command).await
@@ -342,10 +342,18 @@ const THUMBNAILS_AT_ONCE: usize = 2;
 
 type ThumbnailKey = (ScreenId, u32, ImageFormat);
 type Recent = HashMap<ThumbnailKey, (Instant, Arc<Vec<u8>>)>;
+/// A slide thumbnail: the slideshow, the slide, its revision, the width
+/// and the format (FB-47).
+type SlideKey = (SourceId, SlideId, String, u32, ImageFormat);
+type RecentSlides = HashMap<SlideKey, (Instant, Arc<Vec<u8>>)>;
+/// A slide's picture is kept this long while the slide stays the same, so
+/// remotes flipping between slideshows don't redraw it each time.
+const SLIDE_THUMBNAIL_KEEP: Duration = Duration::from_secs(60);
 
 /// Recent thumbnails, and the limit on making them.
 pub(crate) struct Thumbnails {
     recent: Mutex<Recent>,
+    slides: Mutex<RecentSlides>,
     making: tokio::sync::Semaphore,
 }
 
@@ -353,6 +361,7 @@ impl Default for Thumbnails {
     fn default() -> Self {
         Self {
             recent: Mutex::default(),
+            slides: Mutex::default(),
             making: tokio::sync::Semaphore::new(THUMBNAILS_AT_ONCE),
         }
     }
@@ -371,6 +380,20 @@ impl Thumbnails {
         let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
         recent.retain(|_, (made, _)| made.elapsed() < THUMBNAIL_REUSE);
         recent.insert(key, (Instant::now(), bytes));
+    }
+
+    fn slide(&self, key: &SlideKey) -> Option<Arc<Vec<u8>>> {
+        let slides = self.slides.lock().unwrap_or_else(PoisonError::into_inner);
+        slides
+            .get(key)
+            .filter(|(made, _)| made.elapsed() < SLIDE_THUMBNAIL_KEEP)
+            .map(|(_, bytes)| Arc::clone(bytes))
+    }
+
+    fn keep_slide(&self, key: SlideKey, bytes: Arc<Vec<u8>>) {
+        let mut slides = self.slides.lock().unwrap_or_else(PoisonError::into_inner);
+        slides.retain(|_, (made, _)| made.elapsed() < SLIDE_THUMBNAIL_KEEP);
+        slides.insert(key, (Instant::now(), bytes));
     }
 }
 
@@ -436,5 +459,104 @@ async fn thumbnail(
             picture(bytes)
         }
         _ => host_error("no picture of this screen yet".into()),
+    }
+}
+
+// ── Slide thumbnails (FB-47) ───────────────────────────────────────────
+
+pub(crate) async fn slide_thumbnail_jpeg(
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<ThumbnailQuery>,
+) -> Response {
+    slide_thumbnail(state, path, query, ImageFormat::Jpeg).await
+}
+
+pub(crate) async fn slide_thumbnail_png(
+    state: State<AppState>,
+    path: Path<(String, String)>,
+    query: Query<ThumbnailQuery>,
+) -> Response {
+    slide_thumbnail(state, path, query, ImageFormat::Png).await
+}
+
+/// A slide of a slideshow as the remote's Slideshows tab shows it. The
+/// slide is named by its id or its name; the picture is kept while the
+/// slide stays the same.
+async fn slide_thumbnail(
+    State(state): State<AppState>,
+    Path((slideshow, slide)): Path<(String, String)>,
+    Query(query): Query<ThumbnailQuery>,
+    format: ImageFormat,
+) -> Response {
+    use probs_core::apply::CommandError;
+    use probs_core::model::SourceKind;
+    let snapshot = state.engine.snapshot();
+    let project = &snapshot.project;
+    let source = match probs_core::apply::resolve_source(project, &Ref(slideshow)) {
+        Ok(source) => source,
+        Err(e) => return error_response(&e),
+    };
+    let Some(SourceKind::Slideshow(show)) = project.sources.get(&source).map(|s| &s.kind) else {
+        return error_response(&CommandError::Invalid {
+            message: "not a slideshow".into(),
+        });
+    };
+    let found = show
+        .slides
+        .iter()
+        .find(|s| s.id.to_string() == slide)
+        .or_else(|| {
+            show.slides
+                .iter()
+                .enumerate()
+                .find(|(i, s)| s.label(*i).eq_ignore_ascii_case(&slide))
+                .map(|(_, s)| s)
+        });
+    let Some(found) = found else {
+        return error_response(&CommandError::NotFound {
+            kind: "slide".into(),
+            reference: slide,
+        });
+    };
+    let width = query.w.unwrap_or(320).clamp(16, 1280);
+    let key: SlideKey = (
+        source,
+        found.id,
+        status::slide_rev(project, found),
+        width,
+        format,
+    );
+    let picture = |bytes: Arc<Vec<u8>>| {
+        (
+            [
+                (header::CONTENT_TYPE, format.mime()),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            bytes.as_ref().clone(),
+        )
+            .into_response()
+    };
+    if let Some(bytes) = state.thumbnails.slide(&key) {
+        return picture(bytes);
+    }
+    let Ok(_permit) = state.thumbnails.making.acquire().await else {
+        return host_error("the API is stopping".into());
+    };
+    if let Some(bytes) = state.thumbnails.slide(&key) {
+        return picture(bytes);
+    }
+    let host = Arc::clone(&state.host);
+    let (slide, made_key) = (found.id, key.clone());
+    let made =
+        tokio::task::spawn_blocking(move || host.slide_thumbnail(source, slide, width, format))
+            .await;
+    match made {
+        Ok(Some(bytes)) => {
+            let bytes = Arc::new(bytes);
+            state.thumbnails.keep_slide(made_key, Arc::clone(&bytes));
+            picture(bytes)
+        }
+        _ => host_error("no picture of this slide".into()),
     }
 }

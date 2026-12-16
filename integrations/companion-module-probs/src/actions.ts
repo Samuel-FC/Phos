@@ -15,6 +15,14 @@ type Options = Record<string, unknown>
 
 const str = (options: Options, key: string): string => String(options[key] ?? '').trim()
 const num = (options: Options, key: string): number => Number(options[key] ?? 0)
+// FB-46: also put the first slide on air, like ↓ and ↑ in the app.
+const SHOW_FIRST = {
+	id: 'show',
+	type: 'checkbox' as const,
+	label: 'Show its first slide at once',
+	default: false,
+}
+const showFirst = (options: Options): boolean => options.show === true
 
 export function sceneField(status: Status, label = 'Scene'): CompanionInputFieldDropdown {
 	const choices = sceneChoices(status)
@@ -184,14 +192,15 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 		},
 		playlist_song_next: {
 			name: 'Playlist: next song',
-			description: 'Selects the next song of the playlist; nothing changes on screen until a slide is shown.',
-			options: [],
-			callback: async () => send({ type: 'playlist.next', list: 'songs' }),
+			description:
+				'Selects the next song of the playlist; nothing changes on screen until a slide is shown, unless "Show its first slide" is on.',
+			options: [SHOW_FIRST],
+			callback: async ({ options }) => send({ type: 'playlist.next', list: 'songs', show: showFirst(options) }),
 		},
 		playlist_song_previous: {
 			name: 'Playlist: previous song',
-			options: [],
-			callback: async () => send({ type: 'playlist.previous', list: 'songs' }),
+			options: [SHOW_FIRST],
+			callback: async ({ options }) => send({ type: 'playlist.previous', list: 'songs', show: showFirst(options) }),
 		},
 		playlist_song_number: {
 			name: 'Playlist: select song number',
@@ -203,13 +212,14 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 		},
 		playlist_passage_next: {
 			name: 'Playlist: next Bible passage',
-			options: [],
-			callback: async () => send({ type: 'playlist.next', list: 'passages' }),
+			options: [SHOW_FIRST],
+			callback: async ({ options }) => send({ type: 'playlist.next', list: 'passages', show: showFirst(options) }),
 		},
 		playlist_passage_previous: {
 			name: 'Playlist: previous Bible passage',
-			options: [],
-			callback: async () => send({ type: 'playlist.previous', list: 'passages' }),
+			options: [SHOW_FIRST],
+			callback: async ({ options }) =>
+				send({ type: 'playlist.previous', list: 'passages', show: showFirst(options) }),
 		},
 		playlist_passage_number: {
 			name: 'Playlist: select Bible passage number',

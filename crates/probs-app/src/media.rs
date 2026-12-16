@@ -103,6 +103,7 @@ impl Media {
         render: Sender<RenderMessage>,
         editor: Editor,
         repaint: EventLoopProxy<UserEvent>,
+        wanted_slides: crate::api_host::WantedSlides,
     ) -> Self {
         let decoder: Arc<dyn ImageDecoder> = Arc::new(probs_platform_macos::image::ImageIo);
         let cameras: Arc<dyn probs_media::Cameras> =
@@ -225,6 +226,8 @@ impl Media {
                             images.extend(Renderer::slide_images(&snap.project, slide));
                         }
                     }
+                    // The slides a remote asked pictures of (FB-47).
+                    images.extend(remote_slide_images(&snap.project, &wanted_slides));
                     if images != last_images {
                         loader.set_wanted(images.iter().cloned());
                         last_images = images;
@@ -580,6 +583,26 @@ fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<(SourceId, Them
 
 /// A slideshow whose slide tiles show, and the slide of it being edited.
 pub(crate) type SlideTilesFor = (SourceId, Option<SlideId>);
+
+/// The images of the slides a remote asked pictures of lately (FB-47);
+/// older requests are forgotten.
+fn remote_slide_images(
+    project: &probs_core::model::Project,
+    wanted: &crate::api_host::WantedSlides,
+) -> Vec<PathBuf> {
+    let mut wanted = wanted.lock().unwrap_or_else(PoisonError::into_inner);
+    wanted.retain(|_, asked| asked.elapsed() < crate::api_host::WANTED_SLIDE_KEEP);
+    wanted
+        .keys()
+        .filter_map(
+            |(source, slide)| match project.sources.get(source).map(|s| &s.kind) {
+                Some(SourceKind::Slideshow(show)) => show.slide(*slide),
+                _ => None,
+            },
+        )
+        .flat_map(|slide| Renderer::slide_images(project, slide))
+        .collect()
+}
 
 /// Tells the engine what each followed folder holds now (slideshow
 /// feedback), when it differs from what the slideshow knows. A folder that

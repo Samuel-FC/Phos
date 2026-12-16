@@ -73,6 +73,9 @@ struct App {
     api_host: Arc<dyn ApiHost>,
     /// The render thread for the API's thumbnails, while the window is open.
     render_slot: crate::api_host::RenderSlot,
+    /// The slides the remote asks pictures of (FB-47), for the media
+    /// thread.
+    wanted_slides: crate::api_host::WantedSlides,
     /// When egui wants the next repaint, if it asked for one in the future.
     next_repaint: Option<Instant>,
     /// An error that stopped the app, returned from [`run`].
@@ -155,10 +158,12 @@ impl App {
             });
 
         let render_slot = crate::api_host::RenderSlot::default();
+        let wanted_slides = crate::api_host::WantedSlides::default();
         let api_host: Arc<dyn ApiHost> = Arc::new(crate::api_host::AppHost {
             songs: library.clone(),
             bibles: bibles.clone(),
             render: Arc::clone(&render_slot),
+            slides: Arc::clone(&wanted_slides),
         });
         let mut ui = ui::UiState::new();
         ui.media_folder = media_folder;
@@ -175,6 +180,7 @@ impl App {
             api,
             api_host,
             render_slot,
+            wanted_slides,
             ui,
             updates: UpdateController::new(
                 semver::Version::parse(probs_core::VERSION)
@@ -575,7 +581,12 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         let engine = self.engine.as_ref().map(Engine::handle);
-        match ControlWindow::open(event_loop, self.proxy.clone(), engine) {
+        match ControlWindow::open(
+            event_loop,
+            self.proxy.clone(),
+            engine,
+            Arc::clone(&self.wanted_slides),
+        ) {
             Ok(window) => {
                 self.updates.attach(&window.egui_ctx);
                 *self
@@ -704,6 +715,7 @@ impl ControlWindow {
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<UserEvent>,
         engine: Option<EngineHandle>,
+        wanted_slides: crate::api_host::WantedSlides,
     ) -> Result<Self> {
         let attributes = Window::default_attributes()
             .with_title("ProBS")
@@ -740,6 +752,7 @@ impl ControlWindow {
                     render.sender(),
                     Arc::clone(&render.editor),
                     proxy.clone(),
+                    wanted_slides,
                 )
             });
 

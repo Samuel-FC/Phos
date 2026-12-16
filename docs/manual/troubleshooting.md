@@ -38,7 +38,7 @@ If ProBS stopped unexpectedly, it says at the next launch: "ProBS restored the u
 
 **The lyrics, Bible verse, timer or stage message doesn't show.** Clicking a lyric, verse or message never changes the scene. The scene on air must contain the matching element: **Lyrics (current)**, **Bible verse**, the timer, or **Stage message**. Add it with **+** next to LAYERS.
 
-**The arrow keys don't step the lyrics or verses.** A text field or control has the keyboard: press **Esc**. They also pause while a menu or list is open and in the canvas editor. Pick or show a slide first.
+**The arrow keys don't step the lyrics or verses.** A text field or control has the keyboard: press **Esc**. They also pause while a menu or list is open and in the canvas editor. Pick or show a slide first. **↓** and **↑** need songs or passages in the playlist.
 
 **A layer is grey and in italics.** It is hidden right now: its element doesn't show in the theme on air, or it has faded out (**Hide after**). Hover the layer to see which.
 

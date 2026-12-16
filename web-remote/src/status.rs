@@ -49,14 +49,15 @@ pub struct StreamReport {
 }
 
 impl Stream {
-    /// "LIVE", "Connecting…", "Reconnecting" or "Off", and its CSS class.
+    /// "Live", "Connecting…", "Reconnecting…" or "Off", and the CSS class
+    /// of its light (FB-47): green, orange, red or grey, as on the Mac.
     pub fn state(&self) -> (&'static str, &'static str) {
         if !self.streaming {
             return ("Off", "off");
         }
         match self.report.as_ref().map(|r| r.state.as_str()) {
-            Some("live") => ("● LIVE", "live"),
-            Some("reconnecting") => ("Reconnecting…", "trying"),
+            Some("live") => ("Live", "live"),
+            Some("reconnecting") => ("Reconnecting…", "down"),
             _ => ("Connecting…", "trying"),
         }
     }
@@ -73,6 +74,9 @@ pub struct Slideshow {
     pub slide: Option<usize>,
     pub playing: bool,
     pub on_air: bool,
+    /// Its place among the slideshows used in scenes (FB-47); `None`: in
+    /// no scene.
+    pub order: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -80,6 +84,8 @@ pub struct Slideshow {
 pub struct SlideName {
     pub id: String,
     pub name: String,
+    /// Changes with the slide, so its thumbnail is fetched again.
+    pub rev: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -207,6 +213,19 @@ pub enum SceneState {
 }
 
 impl Status {
+    /// The slideshows used in scenes, in scene, screen and layer order
+    /// (FB-47).
+    pub fn slideshows_in_scenes(&self) -> Vec<Slideshow> {
+        let mut shows: Vec<Slideshow> = self
+            .slideshows
+            .iter()
+            .filter(|s| s.order.is_some())
+            .cloned()
+            .collect();
+        shows.sort_by_key(|s| s.order);
+        shows
+    }
+
     pub fn scene_state(&self, scene: &str) -> SceneState {
         let on = |slot: &Option<String>| slot.as_deref() == Some(scene);
         if self.screens.iter().any(|s| on(&s.program)) {
@@ -273,8 +292,10 @@ mod tests {
                 "sections": [{"id": "x", "name": "Worship", "color": null, "collapsed": false}],
                 "lyrics": {"slides": [{"label": "V1", "text": "one", "color": "#3b82f6"}], "position": 0, "on_air": true,
                     "playlist": [{"id": "e1", "title": "Opening"}, {"id": "e2", "title": "Closing"}], "entry": "e2"},
-                "slideshows": [{"id": "p", "name": "Announcements", "slides": [{"id": "s", "name": "Welcome"}],
-                    "slide": 0, "playing": true, "on_air": false}],
+                "slideshows": [{"id": "p", "name": "Announcements", "slides": [{"id": "s", "name": "Welcome", "rev": "1f"}],
+                    "slide": 0, "playing": true, "on_air": false, "order": 1},
+                    {"id": "q", "name": "Kids", "slides": [], "slide": null, "playing": true, "on_air": true, "order": 0},
+                    {"id": "r", "name": "Unused", "slides": [], "slide": null, "playing": true, "on_air": false, "order": null}],
                 "streams": [{"id": "o", "name": "YouTube", "screen": "s1", "streaming": true,
                     "report": {"state": "live", "since_ms": 5000}}]
             }"##,
@@ -283,7 +304,15 @@ mod tests {
         assert_eq!(status.revision, 3);
         assert_eq!(status.slideshows[0].slides[0].name, "Welcome");
         assert_eq!(status.slideshows[0].slide, Some(0));
-        assert_eq!(status.streams[0].state(), ("● LIVE", "live"));
+        assert_eq!(status.slideshows[0].slides[0].rev, "1f");
+        // FB-47: only those in scenes, in their order.
+        let names: Vec<String> = status
+            .slideshows_in_scenes()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names, ["Kids", "Announcements"]);
+        assert_eq!(status.streams[0].state(), ("Live", "live"));
         let mut stopped = status.streams[0].clone();
         stopped.streaming = false;
         assert_eq!(stopped.state().1, "off");

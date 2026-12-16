@@ -15,7 +15,7 @@ use crate::ids::{
     TimerId,
 };
 use crate::live::Panic;
-use crate::model::{Mode, SceneSection, SourceKind, Theme, TimerKind};
+use crate::model::{Mode, Project, SceneSection, SourceKind, Theme, TimerKind};
 use crate::props::Rgba;
 use crate::timers::{self, TimeFormat};
 
@@ -80,6 +80,11 @@ pub struct SlideshowStatus {
     pub playing: bool,
     /// In a scene on some screen's program.
     pub on_air: bool,
+    /// Its place among the slideshows used in scenes (FB-47): by scene,
+    /// then screen, then layer from the top; each slideshow once. `None`:
+    /// in no scene.
+    #[serde(default)]
+    pub order: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -87,6 +92,10 @@ pub struct SlideshowSlideStatus {
     pub id: SlideId,
     /// Its own name, else its folder's, its image's or "Slide n".
     pub name: String,
+    /// Changes when the slide or one of its elements changes, so a remote
+    /// knows to fetch its thumbnail again (FB-47).
+    #[serde(default)]
+    pub rev: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -312,6 +321,7 @@ pub fn status(snapshot: &Snapshot, now_ms: u64, wall_ms: u64) -> Status {
 fn slideshows(snapshot: &Snapshot, now_ms: u64) -> Vec<SlideshowStatus> {
     let project = &snapshot.project;
     let live = &snapshot.live;
+    let order = slideshow_order(project);
     let mut shows: Vec<SlideshowStatus> = project
         .sources
         .values()
@@ -338,16 +348,60 @@ fn slideshows(snapshot: &Snapshot, now_ms: u64) -> Vec<SlideshowStatus> {
                     .map(|(i, slide)| SlideshowSlideStatus {
                         id: slide.id,
                         name: slide.label(i),
+                        rev: slide_rev(project, slide),
                     })
                     .collect(),
                 slide: crate::live::slide_index(pos.current, steps.len()).map(|i| steps[i].slide),
                 playing: state.playing,
                 on_air,
+                order: order.iter().position(|id| *id == source.id),
             })
         })
         .collect();
     shows.sort_by_key(|s| s.name.to_lowercase());
     shows
+}
+
+/// The slideshows used in scenes, in the order the remote lists them
+/// (FB-47): scene by scene, each screen from the left, each scene's layers
+/// from the top.
+fn slideshow_order(project: &Project) -> Vec<SourceId> {
+    let mut order = Vec::new();
+    for scene in &project.scenes {
+        for screen in &project.screens {
+            let Some(instance) = screen.instances.get(&scene.id) else {
+                continue;
+            };
+            for item in instance.items.iter().rev() {
+                let slideshow = matches!(
+                    project.sources.get(&item.source).map(|s| &s.kind),
+                    Some(SourceKind::Slideshow(_))
+                );
+                if slideshow && !order.contains(&item.source) {
+                    order.push(item.source);
+                }
+            }
+        }
+    }
+    order
+}
+
+/// A slide's revision: a hash of the slide and of the elements its layers
+/// show. Stable while nothing about the slide changes.
+pub fn slide_rev(project: &Project, slide: &crate::slideshow::Slide) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(slide)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    for item in slide.items() {
+        if let Some(source) = project.sources.get(&item.source) {
+            serde_json::to_string(source)
+                .unwrap_or_default()
+                .hash(&mut hasher);
+        }
+    }
+    format!("{:016x}", hasher.finish())
 }
 
 fn lyrics(snapshot: &Snapshot) -> LyricsStatus {
@@ -532,5 +586,70 @@ mod tests {
         assert_eq!(names, ["Slide 1", "Welcome"], "an image slide by its file");
         assert_eq!(show.slide, Some(0));
         assert!(show.playing && !show.on_air);
+    }
+
+    /// FB-47: the remote lists the slideshows used in scenes by scene, then
+    /// screen, then layer from the top, each once; a slide's revision
+    /// changes with the slide.
+    #[test]
+    fn slideshows_are_ordered_as_the_scenes_use_them() {
+        use crate::slideshow::{Slide, SlideContent, Slideshow};
+        let mut project = crate::model::Project::default();
+        let mut live = crate::live::LiveState::default();
+        for name in ["A", "B", "C", "Unused"] {
+            let slides = vec![Slide::new(SlideContent::Designed { items: Vec::new() })];
+            let source =
+                crate::model::Source::new(name, SourceKind::Slideshow(Slideshow::new(slides)));
+            project.sources.insert(source.id, source);
+        }
+        for json in [
+            r#"{"type":"screen.create","name":"Left"}"#,
+            r#"{"type":"screen.create","name":"Right"}"#,
+            r#"{"type":"scene.create","name":"One"}"#,
+            r#"{"type":"scene.create","name":"Two"}"#,
+            r#"{"type":"item.add","screen":"Right","scene":"One","source":"C"}"#,
+            r#"{"type":"item.add","screen":"Left","scene":"Two","source":"A"}"#,
+            r#"{"type":"item.add","screen":"Left","scene":"One","source":"B"}"#,
+            r#"{"type":"item.add","screen":"Left","scene":"One","source":"A"}"#,
+        ] {
+            let command: crate::command::Command = serde_json::from_str(json).unwrap();
+            crate::apply::apply(&mut project, &mut live, &command).unwrap();
+        }
+        let status_of = |project: &crate::model::Project| {
+            let snapshot = Snapshot {
+                project: project.clone(),
+                ..Snapshot::default()
+            };
+            status(&snapshot, 0, 0).slideshows
+        };
+        let shows = status_of(&project);
+        let order: std::collections::BTreeMap<&str, Option<usize>> =
+            shows.iter().map(|s| (s.name.as_str(), s.order)).collect();
+        assert_eq!(
+            order,
+            std::collections::BTreeMap::from([
+                ("A", Some(0)),
+                ("B", Some(1)),
+                ("C", Some(2)),
+                ("Unused", None)
+            ])
+        );
+
+        let a = shows.iter().find(|s| s.name == "A").unwrap();
+        let rev = a.slides[0].rev.clone();
+        assert_eq!(rev.len(), 16);
+        assert_eq!(
+            status_of(&project)[0].slides[0].rev,
+            shows[0].slides[0].rev,
+            "stable"
+        );
+        if let Some(SourceKind::Slideshow(show)) =
+            project.sources.get_mut(&a.id).map(|s| &mut s.kind)
+        {
+            show.slides[0].name = Some("Renamed".into());
+        }
+        let renamed = status_of(&project);
+        let a = renamed.iter().find(|s| s.name == "A").unwrap();
+        assert_ne!(a.slides[0].rev, rev);
     }
 }

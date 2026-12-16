@@ -78,6 +78,11 @@ const THUMBNAIL_QUERY: &[(&str, &str)] = &[(
     "Width in pixels, 16–1280 (default 320); never larger than the screen. The height follows the screen's shape.",
 )];
 
+const SLIDE_THUMBNAIL_QUERY: &[(&str, &str)] = &[(
+    "w",
+    "Width in pixels, 16–1280 (default 320). The height follows the slideshow's shape.",
+)];
+
 pub(crate) const ENDPOINTS: &[Endpoint] = &[
     get(
         "/api/v1/status",
@@ -210,6 +215,24 @@ pub(crate) const ENDPOINTS: &[Endpoint] = &[
             "/api/v1/screens/{screen}/thumbnail.png",
             "Screens",
             "The same as a PNG (e.g. for Companion buttons).",
+            Answer::Other("image/png"),
+        )
+    },
+    Endpoint {
+        query: SLIDE_THUMBNAIL_QUERY,
+        ..get(
+            "/api/v1/slideshows/{slideshow}/slides/{slide}/thumbnail.jpg",
+            "Slideshows",
+            "A JPEG of one slide of a slideshow, as the remote's Slideshows tab shows it. The picture is kept while the slide stays the same; the status gives each slide a `rev` that changes with it.",
+            Answer::Other("image/jpeg"),
+        )
+    },
+    Endpoint {
+        query: SLIDE_THUMBNAIL_QUERY,
+        ..get(
+            "/api/v1/slideshows/{slideshow}/slides/{slide}/thumbnail.png",
+            "Slideshows",
+            "The same as a PNG.",
             Answer::Other("image/png"),
         )
     },
