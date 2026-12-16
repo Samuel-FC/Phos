@@ -150,6 +150,10 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Inspector → Input:** a camera's device and **format** ("Device default", or e.g. "1920×1080 · 50 fps"); a capture's display or window and **Show pointer**; an NDI input's source. Below it, the state: a green dot with the picture size when live, or Starting…, No signal, Not connected, Camera / Screen Recording access is off (with **Open System Settings**), NDI Runtime not installed (with **Download…**), Not in a scene (an input runs while it is placed in a scene). Choosing another device renames an element still named after the old one.
 - **NDI out:** a screen's settings have **Add NDI** (once per screen): the output is "NDI · ProBS – <screen>", engaged and disengaged like a display; on air it shows how many receivers watch.
 
+## Implemented (L-01: MCP server, v0.9.0-rc.6)
+- **Settings → Remote control:** a row **AI assistants (MCP):** with the address (`http://<this Mac>:7070/mcp`) and **Copy**; hover explains what it is and that the token is needed when "Require token" is on.
+- An assistant connected there sees a tool per ProBS command (`scene_take`, `lyrics_next`, …) and `get_status`, and the resources `probs://status` and `probs://state`.
+
 ## Implemented (FB-10b: slide tiles, v0.9.0-rc.6)
 - **Inspector of a slideshow → SLIDES:** a grid of tiles, as many to a row as fit (at least 104 pt each), at the slideshow's aspect. Each tile shows the slide's picture (a designed slide as designed; a folder or images slide's first image), its number top left, its name and its time below. The slide on air has a red edge and a red number; the selected one a blue edge. Hover shows its kind, time and what a click does.
 - Click shows the slide and selects it, double-click edits a designed slide, right-click opens its menu, and a drag reorders (a blue line left or right of the tile shows where it goes).

@@ -266,3 +266,12 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - Opening on a Mac with another media folder replaces that prefix by this Mac's, by whole path components.
   - One command, `project.replace_paths`, does every bulk change (also from the API), in one undo step. The Missing files dialog widens a located folder to the part that differs, but only moves files it then finds, so a guess never breaks a path that works.
 - **Consequences:** Media is still never copied. Paths outside the media folder (a file on a desktop) need Locate… or Replace File Paths…. Missing files are looked for once, when a project opens, on the UI thread (`Path::exists` per file).
+
+## ADR-027: The MCP server is Streamable HTTP on the API's port, a tool per Command
+- **Date:** 2026-12-16 · **Status:** Accepted (Claude, while Samuel was away; L-01)
+- **Context:** L-01 asks for an MCP server with tools generated from the Command schema. ProBS is a GUI app that already runs an HTTP API on the LAN with an optional token; an AI assistant may run on the same Mac or another one.
+- **Decision:**
+  - Serve MCP with the official Rust SDK (rmcp) over **Streamable HTTP at `/mcp`** on the API's port, behind the API's bearer token. No stdio transport: an app with a window is not started by the assistant, and HTTP works from other Macs too.
+  - **Stateless** (no sessions) with JSON responses: every call stands alone, like the REST API, and nothing is kept per client.
+  - **One tool per `Command` variant**, generated at start from the JSON Schema (so a new command is a new tool with no extra code), plus `get_status`. The state is two resources (`probs://status`, `probs://state`).
+- **Consequences:** About 127 tools: clients that load every tool up front spend context on them; Claude's clients defer large tool sets. Commands run live in the room, so the server's instructions tell the assistant to take scenes only when asked. The Host header check is off (as for the rest of the API); the token is the guard on shared networks.
