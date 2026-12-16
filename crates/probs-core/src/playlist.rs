@@ -114,7 +114,8 @@ pub fn apply_edit(
 }
 
 /// Applies `playlist.select`, `.next` and `.previous`: selects the entry's
-/// song (in its arrangement) or passage. Returns what it put in front.
+/// song (in its arrangement) or passage, and with `show` puts its first
+/// slide on air. Returns what it put in front.
 pub fn apply_step(
     project: &Project,
     songs: &dyn SongLibrary,
@@ -125,6 +126,10 @@ pub fn apply_step(
     now_ms: u64,
 ) -> Result<(Reply, Presenting), CommandError> {
     let lists = &project.playlists;
+    let show_first = matches!(
+        command,
+        Command::PlaylistNext { show: true, .. } | Command::PlaylistPrevious { show: true, .. }
+    );
     let (kind, at) = match command {
         Command::PlaylistSelect { entry } => {
             if let Some(at) = lists.songs.iter().position(|e| e.id == *entry) {
@@ -135,7 +140,7 @@ pub fn apply_step(
                 return Err(not_found(*entry));
             }
         }
-        Command::PlaylistNext { list } | Command::PlaylistPrevious { list } => {
+        Command::PlaylistNext { list, .. } | Command::PlaylistPrevious { list, .. } => {
             let (count, current) = match list {
                 PlaylistKind::Songs => (
                     lists.songs.len(),
@@ -161,6 +166,14 @@ pub fn apply_step(
                 (Some(at), true) => (at + 1).min(count - 1),
                 (Some(at), false) => at.saturating_sub(1),
             };
+            // FB-46: ↓ at the last song keeps its slide on air.
+            if show_first && current == Some(at) {
+                let presenting = match list {
+                    PlaylistKind::Songs => Presenting::Lyrics,
+                    PlaylistKind::Passages => Presenting::Bible,
+                };
+                return Ok((Reply::default(), presenting));
+            }
             (*list, at)
         }
         _ => {
@@ -201,6 +214,17 @@ pub fn apply_step(
                 );
             }
             lyrics.entry = Some(entry.id);
+            if show_first {
+                songs::apply_songs(
+                    songs,
+                    lyrics,
+                    &Command::LyricsShowSlide {
+                        song: None,
+                        position: 0,
+                    },
+                    now_ms,
+                )?;
+            }
             Ok((Reply::default(), Presenting::Lyrics))
         }
         PlaylistKind::Passages => {
@@ -220,6 +244,14 @@ pub fn apply_step(
                 }
             }
             bible.entry = Some(entry.id);
+            if show_first {
+                bible::apply_bible(
+                    bibles,
+                    bible,
+                    &Command::BibleShowSlide { position: 0 },
+                    now_ms,
+                )?;
+            }
             Ok((Reply::default(), Presenting::Bible))
         }
     }
@@ -478,6 +510,44 @@ mod tests {
         s.step(&format!(r#"{{"type":"playlist.select","entry":"{one}"}}"#))
             .unwrap();
         assert_eq!((s.selected(), s.lyrics.entry), (Some("One"), Some(one)));
+    }
+
+    /// FB-46: ↓ and ↑ go to the next or previous song with its first slide
+    /// on air; at the end the slide on air stays.
+    #[test]
+    fn down_shows_the_next_songs_first_slide() {
+        let mut s = Service::new(&["One", "Two"]);
+        for title in ["One", "Two"] {
+            s.add(&format!(
+                r#"{{"type":"playlist.add_song","song":"{title}"}}"#
+            ));
+        }
+        let down = r#"{"type":"playlist.next","show":true}"#;
+        let shown = |s: &Service| {
+            s.lyrics
+                .shown
+                .as_ref()
+                .map(|shown| (shown.song.title.clone(), shown.position, s.lyrics.on_air))
+        };
+        s.step(down).unwrap();
+        assert_eq!(shown(&s), Some(("One".into(), 0, true)));
+        s.lyrics.shown.as_mut().unwrap().position = 1;
+        s.step(down).unwrap();
+        assert_eq!(shown(&s), Some(("Two".into(), 0, true)));
+        s.lyrics.shown.as_mut().unwrap().position = 1;
+        s.step(down).unwrap();
+        assert_eq!(shown(&s), Some(("Two".into(), 1, true)), "stays at the end");
+        s.step(r#"{"type":"playlist.previous","show":true}"#)
+            .unwrap();
+        assert_eq!(shown(&s), Some(("One".into(), 0, true)));
+
+        // Bible passages the same way.
+        s.add(r#"{"type":"playlist.add_passage","reference":"Joh 3:16-17"}"#);
+        let presenting = s
+            .step(r#"{"type":"playlist.next","list":"passages","show":true}"#)
+            .unwrap();
+        assert_eq!(presenting, Presenting::Bible);
+        assert!(s.bible.on_air && s.bible.shown.is_some());
     }
 
     #[test]

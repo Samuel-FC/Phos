@@ -1,19 +1,27 @@
 //! What the app gives the API besides the engine (M6): this Mac's song and
 //! Bible libraries, and pictures of what the screens show (M6-03).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use probs_api::{ApiHost, ImageFormat, SongListing};
 use probs_bible::Bibles;
 use probs_core::bible::{BibleLibrary, Translation};
-use probs_core::ids::ScreenId;
+use probs_core::ids::{ScreenId, SlideId, SourceId};
 use probs_lyrics::Library;
 use probs_render::thread::{RenderMessage, Thumbnail};
 
 /// The render thread, once the window has opened it.
 pub(crate) type RenderSlot = Arc<Mutex<Option<Sender<RenderMessage>>>>;
+
+/// The slides a remote asked a picture of, and when (FB-47): the media
+/// thread decodes their images for a while after.
+pub(crate) type WantedSlides = Arc<Mutex<HashMap<(SourceId, SlideId), Instant>>>;
+
+/// How long a slide's images stay decoded after its picture was asked for.
+pub(crate) const WANTED_SLIDE_KEEP: Duration = Duration::from_secs(30);
 
 /// How long a picture may take; the render thread answers within a frame
 /// or two.
@@ -25,6 +33,7 @@ pub(crate) struct AppHost {
     pub songs: Option<Arc<Library>>,
     pub bibles: Option<Arc<Bibles>>,
     pub render: RenderSlot,
+    pub slides: WantedSlides,
 }
 
 impl ApiHost for AppHost {
@@ -65,6 +74,36 @@ impl ApiHost for AppHost {
             })
             .ok()?;
         let thumbnail = answer.recv_timeout(THUMBNAIL_WAIT).ok()??;
+        encode(&thumbnail, format)
+    }
+
+    fn slide_thumbnail(
+        &self,
+        slideshow: SourceId,
+        slide: SlideId,
+        width: u32,
+        format: ImageFormat,
+    ) -> Option<Vec<u8>> {
+        let render = self
+            .render
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        self.slides
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((slideshow, slide), Instant::now());
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        render
+            .send(RenderMessage::SlideThumbnail {
+                source: slideshow,
+                slide,
+                width,
+                reply,
+            })
+            .ok()?;
+        let wait = probs_render::thread::SLIDE_IMAGE_WAIT + THUMBNAIL_WAIT;
+        let thumbnail = answer.recv_timeout(wait).ok()??;
         encode(&thumbnail, format)
     }
 }

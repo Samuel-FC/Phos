@@ -174,7 +174,7 @@ To test, click **Start stream** on the row. It shows **Connecting…**, then a g
 
 Good to know:
 
-- A stream starts with **Start stream** here, the screen's **stream icon** or its **dot**, the web remote, Companion or the API. It stops with **Stop stream** (here or in the stream icon's popup), the dot (after a question, together with the outputs), the web remote, Companion or the API. **Engage**, **⌘1** and **⌘.** don't touch it.
+- A stream starts with **Start stream** here, the screen's **stream icon** or its **dot**, Companion or the API. It stops with **Stop stream** (here or in the stream icon's popup), the dot (after a question, together with the outputs), Companion or the API. The web remote only shows a stream icon in its colour. **Engage**, **⌘1** and **⌘.** don't touch it.
 - The server, size and bitrates can't change while it runs, and a running stream can't be removed ("Stop the stream before removing it.").
 - Removing the STREAM row also removes its key from the Keychain.
 - While a stream runs, ProBS won't install updates.
@@ -330,13 +330,17 @@ Any phone, tablet or computer on the same network can control ProBS from a web b
 
 When **Require token** is on, the copied link carries the token, so it connects at once. Only send it to people who may control ProBS. Without the token in the link, the remote asks for it ("This ProBS requires a token").
 
-The remote shows, top right, **● Connected**, **● Connecting…**, **● Token needed** or **● Offline**, and reconnects by itself (at once when a phone wakes). It has:
+The remote shows, top right, **● Connected**, **● Connecting…**, **● Token needed** or **● Offline**, and reconnects by itself (at once when a phone wakes). Top left, before its name, each livestream has a small stream icon: green while live, orange while it connects, red while it reconnects, grey when off. Touch or hover it for its name and state. Streams start and stop on the Mac (or from Companion or the API), not from the remote. It has:
 
 - **SCENES**: tap one to put it on air (also on Studio screens). Red **LIVE**, green **PREVIEW** for a scene cued at the desk.
 - **TRANSITION ALL** (when a screen is in Studio mode).
-- **LIVESTREAM** (when the project has a stream): **● GO LIVE**, and **Stop stream**, which asks before it stops.
-- **THEME** chips, **SLIDESHOWS** (previous, play/pause, next, a chip per slide), **TIMERS** (Start/Stop, Reset) and **STAGE MESSAGE** (saved messages, a typed one with **Show**, and **Hide**).
-- **Lyrics** and **Bible** tabs: the playlist, the slides to tap, and **◀ Prev**, **Next ▶** and **Clear**. A red dot marks a tab with something on screen.
+- **THEME** chips, **TIMERS** (Start/Stop, Reset) and **STAGE MESSAGE** (saved messages, a typed one with **Show**, and **Hide**).
+- **Lyrics** and **Bible** tabs: the playlist, the slides to tap, and **◀ Prev**, **Next ▶** and **Clear**.
+- **Slideshows** tab: the slideshows used in scenes, in the order the scenes come (then screens from the left, then layers from the top). A slideshow on air has a red box. Tap one to pick it on this remote. It starts on the one on air, or else the first. Below the list:
+  - **◀ Prev**, **Play**/**Pause** and **Next ▶** for the picked slideshow only;
+  - its slides from top to bottom, each a picture with its name. The slide it shows is marked, in red while the slideshow is on air. Tap a slide to go to it.
+
+A red dot marks a tab with something on screen.
 
 A phone shows one column; an iPad two.
 

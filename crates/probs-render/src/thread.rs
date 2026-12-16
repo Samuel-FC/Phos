@@ -194,6 +194,29 @@ pub enum RenderMessage {
         width: u32,
         reply: Sender<Option<Thumbnail>>,
     },
+    /// A slide of a slideshow `width` pixels wide, for the remote (FB-47).
+    /// It waits up to [`SLIDE_IMAGE_WAIT`] for the slide's images to be
+    /// decoded (the app asks for them). The reply is `None` for an unknown
+    /// slide.
+    SlideThumbnail {
+        source: SourceId,
+        slide: SlideId,
+        width: u32,
+        reply: Sender<Option<Thumbnail>>,
+    },
+}
+
+/// How long a slide thumbnail waits for its images before it is drawn
+/// without them.
+pub const SLIDE_IMAGE_WAIT: Duration = Duration::from_secs(4);
+
+/// A slide thumbnail waiting for its images.
+struct SlideRequest {
+    source: SourceId,
+    slide: SlideId,
+    width: u32,
+    reply: Sender<Option<Thumbnail>>,
+    since: Instant,
 }
 
 /// A thumbnail on its way back from the GPU.
@@ -303,6 +326,7 @@ impl RenderThread {
             slide_thumbs_view: Arc::clone(&slide_thumbs),
             slide_thumbs_made: 0,
             thumbnails: Vec::new(),
+            slide_requests: Vec::new(),
             taps: HashMap::new(),
         };
         let thread_stop = Arc::clone(&stop);
@@ -394,6 +418,7 @@ struct Loop {
     /// Counts the slide tile texture sets made, for their generation.
     slide_thumbs_made: u64,
     thumbnails: Vec<PendingThumbnail>,
+    slide_requests: Vec<SlideRequest>,
     taps: HashMap<OutputId, Tap>,
 }
 
@@ -412,6 +437,7 @@ impl Loop {
             let mut drew = self.render_due(&snap);
             drew |= self.render_editor(&snap);
             drew |= self.render_slide_thumbs(&snap);
+            self.render_slide_requests(&snap);
             if drew && self.last_notify.elapsed() >= Duration::from_millis(15) {
                 self.last_notify = Instant::now();
                 (self.on_frame)();
@@ -429,7 +455,8 @@ impl Loop {
                 .map(|s| s.next_due)
                 .min()
                 .unwrap_or_else(|| Instant::now() + Duration::from_millis(20));
-            // A thumbnail or tap on its way back is checked for every 2 ms.
+            // A thumbnail or tap on its way back is checked for every 2 ms,
+            // a slide waiting for its images every 20.
             let reading =
                 !self.thumbnails.is_empty() || self.taps.values().any(|t| !t.pending.is_empty());
             let longest = if reading { 2 } else { 20 };
@@ -495,6 +522,18 @@ impl Loop {
                     let _ = reply.send(None);
                 }
             },
+            RenderMessage::SlideThumbnail {
+                source,
+                slide,
+                width,
+                reply,
+            } => self.slide_requests.push(SlideRequest {
+                source,
+                slide,
+                width,
+                reply,
+                since: Instant::now(),
+            }),
             RenderMessage::Image {
                 path,
                 width,
@@ -1220,41 +1259,117 @@ impl Loop {
             source = target;
             size = next;
         }
-        let padded = (w * 4).div_ceil(256) * 256;
-        let buffer = compositor.device().create_buffer(&wgpu::BufferDescriptor {
-            label: Some("probs thumbnail"),
-            size: u64::from(padded * h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            compositor.texture(source)?.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
-        compositor.queue().submit([encoder.finish()]);
-        // wgpu keeps them until the submission is done.
-        for step in steps {
-            compositor.release(step);
-        }
-        let (tx, mapped) = std::sync::mpsc::channel();
-        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-            let _ = tx.send(r);
-        });
-        Some((buffer, [w, h], padded, mapped))
+        read_back(compositor, encoder, source, [w, h], steps)
     }
 
+    /// Draws the slides the remote asked for whose images are in (or that
+    /// waited long enough), and starts reading them back (FB-47).
+    fn render_slide_requests(&mut self, snap: &Snapshot) {
+        for request in std::mem::take(&mut self.slide_requests) {
+            let found = match snap.project.sources.get(&request.source).map(|s| &s.kind) {
+                Some(SourceKind::Slideshow(show)) => {
+                    show.slide(request.slide).map(|slide| (show.size, slide))
+                }
+                _ => None,
+            };
+            let Some((size, slide)) = found else {
+                let _ = request.reply.send(None);
+                continue;
+            };
+            if !self.renderer.images_loaded(&snap.project, slide)
+                && request.since.elapsed() < SLIDE_IMAGE_WAIT
+            {
+                self.slide_requests.push(request);
+                continue;
+            }
+            let (sw, sh) = (size.width.max(1), size.height.max(1));
+            let w = request.width.clamp(16, MAX_THUMBNAIL_WIDTH);
+            let h =
+                u32::try_from((u64::from(w) * u64::from(sh) + u64::from(sw) / 2) / u64::from(sw))
+                    .unwrap_or(1)
+                    .clamp(1, MAX_THUMBNAIL_WIDTH * 4);
+            self.renderer.set_live(clock::now_ms(), &snap.live);
+            self.renderer.begin_draw();
+            let target = self.renderer.compositor.render_target(w, h);
+            let mut encoder = self.renderer.compositor.device().create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("probs slide thumbnail"),
+                },
+            );
+            self.renderer.render_slide_thumb(
+                &mut encoder,
+                target,
+                &snap.project,
+                request.source,
+                request.slide,
+            );
+            match read_back(
+                &mut self.renderer.compositor,
+                encoder,
+                target,
+                [w, h],
+                vec![target],
+            ) {
+                Some((buffer, size, padded, mapped)) => self.thumbnails.push(PendingThumbnail {
+                    buffer,
+                    size,
+                    padded,
+                    mapped,
+                    reply: request.reply,
+                }),
+                None => {
+                    let _ = request.reply.send(None);
+                }
+            }
+        }
+    }
+}
+
+/// Copies `source` (`size` pixels) into a buffer to read on the CPU,
+/// submits `encoder` and releases `release` once submitted.
+fn read_back(
+    compositor: &mut crate::compositor::Compositor,
+    mut encoder: wgpu::CommandEncoder,
+    source: TexId,
+    [w, h]: [u32; 2],
+    release: Vec<TexId>,
+) -> Option<(wgpu::Buffer, [u32; 2], u32, Mapped)> {
+    let padded = (w * 4).div_ceil(256) * 256;
+    let buffer = compositor.device().create_buffer(&wgpu::BufferDescriptor {
+        label: Some("probs thumbnail"),
+        size: u64::from(padded * h),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        compositor.texture(source)?.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    compositor.queue().submit([encoder.finish()]);
+    // wgpu keeps them until the submission is done.
+    for target in release {
+        compositor.release(target);
+    }
+    let (tx, mapped) = std::sync::mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+        let _ = tx.send(r);
+    });
+    Some((buffer, [w, h], padded, mapped))
+}
+
+impl Loop {
     /// Sends the thumbnails the GPU has finished, without waiting for any.
     fn finish_thumbnails(&mut self) {
         self.thumbnails.retain(|pending| {

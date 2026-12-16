@@ -35,7 +35,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use probs_core::bible::Translation;
-use probs_core::ids::{ScreenId, SongId};
+use probs_core::ids::{ScreenId, SlideId, SongId, SourceId};
 use probs_core::{Command, CommandError, EngineHandle, Event, Origin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -89,6 +89,18 @@ pub trait ApiHost: Send + Sync + fmt::Debug {
     /// never larger than the screen, encoded as `format` (M6-03). `None`:
     /// no picture yet (or an unknown screen).
     fn thumbnail(&self, _screen: ScreenId, _width: u32, _format: ImageFormat) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// A slide of a slideshow, drawn `width` pixels wide (FB-47), encoded
+    /// as `format`. `None`: no such slide, or no picture could be made.
+    fn slide_thumbnail(
+        &self,
+        _slideshow: SourceId,
+        _slide: SlideId,
+        _width: u32,
+        _format: ImageFormat,
+    ) -> Option<Vec<u8>> {
         None
     }
 }
@@ -277,6 +289,14 @@ fn router(state: AppState) -> Router {
         .route(
             "/api/v1/screens/{screen}/thumbnail.png",
             get(rest::thumbnail_png),
+        )
+        .route(
+            "/api/v1/slideshows/{slideshow}/slides/{slide}/thumbnail.jpg",
+            get(rest::slide_thumbnail_jpeg),
+        )
+        .route(
+            "/api/v1/slideshows/{slideshow}/slides/{slide}/thumbnail.png",
+            get(rest::slide_thumbnail_png),
         )
         .route(
             "/api/v1/screens/{screen}/panic/{to}",

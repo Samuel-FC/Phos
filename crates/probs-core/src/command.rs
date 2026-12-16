@@ -809,17 +809,25 @@ pub enum Command {
     #[serde(rename = "playlist.select")]
     PlaylistSelect { entry: EntryId },
     /// Selects the next song or passage of a playlist (Next Song), or its
-    /// first when none of it is selected. Nothing changes on screen.
+    /// first when none of it is selected. Nothing changes on screen, unless
+    /// `show`: then its first slide goes on air (↓ in the app, FB-46). At
+    /// the end of the playlist nothing changes either way.
     #[serde(rename = "playlist.next")]
     PlaylistNext {
         #[serde(default)]
         list: PlaylistKind,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        show: bool,
     },
-    /// Selects the previous song or passage of a playlist (Previous Song).
+    /// Selects the previous song or passage of a playlist (Previous Song),
+    /// or its last when none of it is selected; with `show`, its first
+    /// slide goes on air (↑ in the app).
     #[serde(rename = "playlist.previous")]
     PlaylistPrevious {
         #[serde(default)]
         list: PlaylistKind,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        show: bool,
     },
 
     // ── Bible (M5) ─────────────────────────────────────────────────────
