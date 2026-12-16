@@ -27,6 +27,7 @@ mod permissions_ui;
 mod settings;
 mod shell;
 mod sound;
+mod stream_out;
 mod theme;
 mod ui;
 mod update;

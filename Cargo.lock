@@ -4077,6 +4077,7 @@ dependencies = [
  "probs-ndi-sys",
  "probs-platform-macos",
  "probs-render",
+ "probs-stream",
  "probs-updater",
  "rfd",
  "semver",
@@ -4183,6 +4184,7 @@ dependencies = [
  "png",
  "probs-media",
  "raw-window-handle",
+ "security-framework",
  "tracing",
 ]
 

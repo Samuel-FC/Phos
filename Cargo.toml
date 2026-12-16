@@ -128,6 +128,8 @@ objc2-core-video = { version = "0.3.2", default-features = false, features = ["s
 objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTCompressionSession", "VTCompressionProperties", "VTSession", "VTErrors", "objc2-core-media", "objc2-core-video"] }
 objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "AudioConverter", "objc2-core-audio-types"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+# The Keychain, for livestream keys (L-03).
+security-framework = "3.7.0"
 block2 = "0.6.2"
 # Camera inputs (M7-06) and screen capture (M7-07): their sample buffers arrive
 # on a dispatch queue.

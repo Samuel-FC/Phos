@@ -310,11 +310,15 @@ impl Workspace {
                     "NDI · {}",
                     binding.target.ndi_name(&screen.name).unwrap_or_default()
                 ),
+                OutputTarget::Stream { .. } => {
+                    format!("{} · {}", t("output-kind-stream"), binding.target.name())
+                }
                 // No sound over SDI yet (M7-11).
                 OutputTarget::Display { .. } | OutputTarget::DeckLink { .. } => continue,
             };
             any = true;
-            let engaged = snap.live.engaged.contains(&binding.id);
+            let engaged = snap.live.engaged.contains(&binding.id)
+                || snap.live.streaming.contains(&binding.id);
             ui.horizontal(|ui| {
                 let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                 let fill = if engaged {

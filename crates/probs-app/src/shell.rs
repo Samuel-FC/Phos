@@ -406,6 +406,7 @@ impl App {
                 workspace.input_status = media.input_statuses();
                 workspace.ndi_status = media.ndi_statuses();
                 workspace.decklink_status = media.decklink_statuses();
+                workspace.stream_status = media.stream_statuses();
                 workspace.meters.feed(media.take_levels());
                 workspace.source_meters.feed(media.take_source_levels());
                 workspace.input_sound = media.input_sounds();

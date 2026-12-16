@@ -176,8 +176,10 @@ fn publish(
         let audio = flv::aac_lc_config(info.sample_rate, info.channels);
         publisher.audio(0, flv::audio_config(&audio))?;
         // After (re)connecting, video starts at a keyframe with its
-        // configuration; sound waits for it.
+        // configuration; sound waits for it. Each connection's times count
+        // from that keyframe.
         let mut waiting = true;
+        let mut origin: Option<u64> = None;
         let mut dropped = stats.dropped.load(Ordering::Relaxed);
         let mut polled = Instant::now();
         while !stop.load(Ordering::Relaxed) {
@@ -200,14 +202,18 @@ fn publish(
                         let (true, Some((sps, pps))) = (keyframe, config.as_ref()) else {
                             continue;
                         };
-                        publisher.video(stamp(pts_ms), flv::video_config(sps, pps))?;
+                        let start = *origin.get_or_insert(pts_ms);
+                        publisher.video(stamp(pts_ms, start), flv::video_config(sps, pps))?;
                         waiting = false;
                     }
-                    publisher.video(stamp(pts_ms), flv::video_frame(keyframe, 0, &avcc))?;
+                    let at = stamp(pts_ms, origin.unwrap_or(pts_ms));
+                    publisher.video(at, flv::video_frame(keyframe, 0, &avcc))?;
                 }
                 Ok(Packet::Audio { pts_ms, aac }) => {
-                    if !waiting {
-                        publisher.audio(stamp(pts_ms), flv::audio_frame(&aac))?;
+                    if let (false, Some(start)) = (waiting, origin)
+                        && pts_ms >= start
+                    {
+                        publisher.audio(stamp(pts_ms, start), flv::audio_frame(&aac))?;
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -232,9 +238,10 @@ fn publish(
     }
 }
 
-/// RTMP timestamps are 32-bit milliseconds (they wrap after 49 days).
-fn stamp(ms: u64) -> u32 {
-    ms as u32
+/// RTMP timestamps are 32-bit milliseconds (they wrap after 49 days),
+/// counted from the connection's first keyframe.
+fn stamp(ms: u64, origin: u64) -> u32 {
+    ms.saturating_sub(origin) as u32
 }
 
 #[cfg(test)]
@@ -328,9 +335,9 @@ mod tests {
         assert_eq!(&media[1].payload, &[0xAF, 0x00, 0x11, 0x90]);
         assert_eq!(&media[2].payload[..2], &[0x17, 0x00], "AVC sequence header");
         assert_eq!(media[3].payload[..2], [0x17, 0x01]);
-        assert_eq!(media[3].timestamp, 33);
+        assert_eq!(media[3].timestamp, 0, "times count from the first keyframe");
         assert_eq!(&media[4].payload, &[0xAF, 0x01, 2, 3]);
-        assert_eq!((media[4].timestamp, media[5].timestamp), (42, 66));
+        assert_eq!((media[4].timestamp, media[5].timestamp), (9, 33));
         assert!(session.stats().sent.load(Ordering::Relaxed) > 0);
         drop(session);
         assert_eq!(next(&seen), Seen::Gone, "stopping closes the connection");
@@ -381,8 +388,9 @@ mod tests {
             "metadata, AAC and AVC config, keyframe"
         );
         assert_eq!(
-            after[3].timestamp, 1033,
-            "the frame before the keyframe waited"
+            (after[2].timestamp, after[3].timestamp),
+            (0, 0),
+            "the frame before the keyframe waited, and the new connection counts from the keyframe"
         );
     }
 }

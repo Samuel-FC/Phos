@@ -21,6 +21,12 @@ pub struct LiveState {
     /// The outputs showing their screen right now (see [`crate::outputs`]).
     #[serde(default)]
     pub engaged: BTreeSet<OutputId>,
+    /// The livestreams running (L-03), apart from engaging.
+    #[serde(default)]
+    pub streaming: BTreeSet<OutputId>,
+    /// How each running livestream is doing, as the app reports it.
+    #[serde(default)]
+    pub stream_states: BTreeMap<OutputId, crate::outputs::StreamReport>,
     /// Where each slideshow is; one without an entry has played from slide
     /// 1 since launch.
     #[serde(default)]

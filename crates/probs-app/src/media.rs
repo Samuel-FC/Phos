@@ -43,6 +43,7 @@ use crate::inputs::{
 use crate::live_sound::LiveSounds;
 use crate::ndi_out::{NdiOutStatus, NdiOutStatuses, NdiOutputs};
 use crate::sound::{Levels, Sound};
+use crate::stream_out::{StreamOutStatus, StreamOutStatuses, Streams};
 
 use crossbeam_channel::Sender;
 use probs_core::EngineHandle;
@@ -81,6 +82,7 @@ pub(crate) struct Media {
     live_voices: Arc<Mutex<HashMap<SourceId, Arc<LiveVoice>>>>,
     ndi_outputs: NdiOutStatuses,
     decklink_outputs: DeckLinkOutStatuses,
+    streams: StreamOutStatuses,
     devices: DeviceLists,
 }
 
@@ -100,6 +102,7 @@ impl Media {
         let sound_statuses: SoundStatuses = Arc::default();
         let ndi_statuses: NdiOutStatuses = Arc::default();
         let decklink_statuses: DeckLinkOutStatuses = Arc::default();
+        let stream_statuses: StreamOutStatuses = Arc::default();
         let devices = DeviceLists::start(Arc::clone(&cameras), Arc::clone(&screens));
         let mut inputs = Inputs::new(
             cameras,
@@ -116,6 +119,8 @@ impl Media {
         let mut ndi_outputs = NdiOutputs::new(render.clone(), Arc::clone(&ndi_statuses));
         let mut decklink_outputs =
             DeckLinkOutputs::new(render.clone(), Arc::clone(&decklink_statuses));
+        let mut streams =
+            Streams::new(render.clone(), engine.clone(), Arc::clone(&stream_statuses));
         let opener: Arc<dyn VideoOpener> = Arc::new(probs_platform_macos::video::AvFoundation);
         let videos: PlayStatuses = Arc::default();
         let audio_devices: Arc<Mutex<Vec<AudioDevice>>> = Arc::default();
@@ -213,7 +218,8 @@ impl Media {
                     let changed = inputs.follow(&snap)
                         | live_sounds.follow(&snap)
                         | ndi_outputs.follow(&snap)
-                        | decklink_outputs.follow(&snap);
+                        | decklink_outputs.follow(&snap)
+                        | streams.follow(&snap);
                     let mut voices = inputs.voices();
                     voices.extend(
                         live_sounds
@@ -221,7 +227,9 @@ impl Media {
                             .iter()
                             .map(|(id, voice)| (*id, Arc::clone(voice))),
                     );
-                    sound.follow(&snap, &ndi_outputs.buses(), &voices);
+                    let mut buses = ndi_outputs.buses();
+                    buses.extend(streams.buses());
+                    sound.follow(&snap, &buses, &voices);
                     let mut shown = shared_voices.lock().unwrap_or_else(PoisonError::into_inner);
                     if shown.len() != live_sounds.voices().len()
                         || live_sounds
@@ -256,6 +264,7 @@ impl Media {
             live_voices,
             ndi_outputs: ndi_statuses,
             decklink_outputs: decklink_statuses,
+            streams: stream_statuses,
             devices,
         }
     }
@@ -300,6 +309,14 @@ impl Media {
     /// How each engaged NDI output is doing.
     pub(crate) fn ndi_statuses(&self) -> HashMap<OutputId, NdiOutStatus> {
         self.ndi_outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// How each started livestream is doing.
+    pub(crate) fn stream_statuses(&self) -> HashMap<OutputId, StreamOutStatus> {
+        self.streams
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()

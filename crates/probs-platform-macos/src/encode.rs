@@ -184,9 +184,11 @@ impl H264Encoder {
         unsafe { session.prepare_to_encode_frames() };
         // SAFETY: a valid session; the pool lives as long as it.
         let Some(pool) = (unsafe { session.pixel_buffer_pool() }) else {
-            // SAFETY: as in `drop`.
-            unsafe { session.invalidate() };
-            drop(unsafe { Box::from_raw(out) });
+            // SAFETY: as in `drop`: the session stops, then `out` can go.
+            unsafe {
+                session.invalidate();
+                drop(Box::from_raw(out));
+            }
             return Err("the H.264 encoder has no picture buffers".to_owned());
         };
         Ok(Self {
@@ -276,7 +278,12 @@ fn fill_bgra(
             // SAFETY: the buffer is locked and holds `height` rows of
             // `stride` bytes, each at least `width * 4` long.
             let line = unsafe { std::slice::from_raw_parts_mut(base.add(y * stride), width * 4) };
-            for (out, px) in line.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+            for (out, px) in line
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(row.as_chunks::<4>().0)
+            {
                 out.copy_from_slice(&[px[2], px[1], px[0], 255]);
             }
         }
@@ -549,7 +556,7 @@ mod tests {
         };
         let mut frame = vec![0u8; 320 * 180 * 4];
         for i in 0..70u64 {
-            for (n, px) in frame.chunks_exact_mut(4).enumerate() {
+            for (n, px) in frame.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 px.copy_from_slice(&[(n as u64 + i * 3) as u8, 128, (i * 5) as u8, 255]);
             }
             encoder.encode(&frame, i * 33, i == 40).expect("encodes");

@@ -1438,7 +1438,10 @@ pub fn apply(
         | Command::OutputUpdate { .. }
         | Command::OutputRemove { .. }
         | Command::OutputEngage { .. }
-        | Command::OutputDisengage { .. } => {
+        | Command::OutputDisengage { .. }
+        | Command::StreamStart { .. }
+        | Command::StreamStop { .. }
+        | Command::StreamReport { .. } => {
             return Err(CommandError::invalid(
                 "output commands are applied by the engine",
             ));
