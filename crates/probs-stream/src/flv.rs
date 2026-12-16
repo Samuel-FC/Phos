@@ -26,12 +26,24 @@ pub fn metadata(info: &StreamInfo) -> Vec<u8> {
         ("height".into(), Amf::Number(f64::from(info.height))),
         ("framerate".into(), Amf::Number(info.fps)),
         ("videocodecid".into(), Amf::Number(7.0)),
-        ("videodatarate".into(), Amf::Number(f64::from(info.video_kbps))),
+        (
+            "videodatarate".into(),
+            Amf::Number(f64::from(info.video_kbps)),
+        ),
         ("audiocodecid".into(), Amf::Number(10.0)),
-        ("audiodatarate".into(), Amf::Number(f64::from(info.audio_kbps))),
-        ("audiosamplerate".into(), Amf::Number(f64::from(info.sample_rate))),
+        (
+            "audiodatarate".into(),
+            Amf::Number(f64::from(info.audio_kbps)),
+        ),
+        (
+            "audiosamplerate".into(),
+            Amf::Number(f64::from(info.sample_rate)),
+        ),
         ("audiosamplesize".into(), Amf::Number(16.0)),
-        ("audiochannels".into(), Amf::Number(f64::from(info.channels))),
+        (
+            "audiochannels".into(),
+            Amf::Number(f64::from(info.channels)),
+        ),
         ("stereo".into(), Amf::Bool(info.channels == 2)),
         ("encoder".into(), Amf::str("ProBS")),
     ])
@@ -107,7 +119,10 @@ mod tests {
         let sps = [0x67, 0x64, 0x00, 0x28, 0xAC];
         let pps = [0x68, 0xEE, 0x3C, 0x80];
         let config = video_config(&sps, &pps);
-        assert_eq!(&config[..11], [0x17, 0, 0, 0, 0, 1, 0x64, 0x00, 0x28, 0xFF, 0xE1]);
+        assert_eq!(
+            &config[..11],
+            [0x17, 0, 0, 0, 0, 1, 0x64, 0x00, 0x28, 0xFF, 0xE1]
+        );
         assert_eq!(&config[11..13], [0, 5]);
         assert_eq!(&config[18..21], [1, 0, 4]);
         assert_eq!(video_frame(false, 40, &[9]), [0x27, 1, 0, 0, 40, 9]);

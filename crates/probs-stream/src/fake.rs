@@ -15,7 +15,10 @@ use crate::rtmp::{ChunkReader, ChunkWriter, Message, command};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Seen {
     /// A client connected to this app and published this key.
-    Published { app: String, key: String },
+    Published {
+        app: String,
+        key: String,
+    },
     Media(Message),
     /// The connection ended.
     Gone,
@@ -107,7 +110,10 @@ fn connection(mut conn: TcpStream, mode: Mode, seen: &Sender<Seen>) -> std::io::
                                 payload: 64u32.to_be_bytes().to_vec(),
                             };
                             writer.write(&mut out, 2, &window);
-                            answer(&[Amf::str("_result"), Amf::Number(txn), Amf::Null], &mut out);
+                            answer(
+                                &[Amf::str("_result"), Amf::Number(txn), Amf::Null],
+                                &mut out,
+                            );
                         }
                         "createStream" => answer(
                             &[

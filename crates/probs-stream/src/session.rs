@@ -269,7 +269,8 @@ mod tests {
 
     /// Waits for what the server sees next, skipping nothing.
     fn next(seen: &Receiver<Seen>) -> Seen {
-        seen.recv_timeout(Duration::from_secs(10)).expect("the server saw something")
+        seen.recv_timeout(Duration::from_secs(10))
+            .expect("the server saw something")
     }
 
     fn states() -> (Report, Receiver<StreamState>) {
@@ -279,7 +280,10 @@ mod tests {
 
     fn wait_live(states: &Receiver<StreamState>) {
         loop {
-            match states.recv_timeout(Duration::from_secs(10)).expect("a state") {
+            match states
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a state")
+            {
                 StreamState::Live(_) => return,
                 StreamState::Connecting | StreamState::Reconnecting(_) => {}
             }
@@ -339,7 +343,10 @@ mod tests {
         let (server, seen) = serve(vec![Mode::BadKey, Mode::DropAfter(3), Mode::Accept]);
         let (report, states) = states();
         let session = Session::start(settings(server, "key"), report);
-        assert_eq!(states.recv_timeout(Duration::from_secs(10)), Ok(StreamState::Connecting));
+        assert_eq!(
+            states.recv_timeout(Duration::from_secs(10)),
+            Ok(StreamState::Connecting)
+        );
         match states.recv_timeout(Duration::from_secs(10)) {
             Ok(StreamState::Reconnecting(why)) => assert!(why.contains("BadName"), "{why}"),
             other => panic!("{other:?}"),
@@ -368,7 +375,14 @@ mod tests {
             }
         }
         let kinds: Vec<u8> = after.iter().map(|m| m.kind).collect();
-        assert_eq!(kinds, [18, 8, 9, 9], "metadata, AAC and AVC config, keyframe");
-        assert_eq!(after[3].timestamp, 1033, "the frame before the keyframe waited");
+        assert_eq!(
+            kinds,
+            [18, 8, 9, 9],
+            "metadata, AAC and AVC config, keyframe"
+        );
+        assert_eq!(
+            after[3].timestamp, 1033,
+            "the frame before the keyframe waited"
+        );
     }
 }

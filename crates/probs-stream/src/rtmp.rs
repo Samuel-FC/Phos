@@ -131,8 +131,8 @@ pub fn open(url: &RtmpUrl, timeout: Duration) -> Result<Box<dyn Transport>, Rtmp
         return Ok(Box::new(tcp));
     }
     use rustls_platform_verifier::ConfigVerifierExt as _;
-    let config =
-        rustls::ClientConfig::with_platform_verifier().map_err(|e| RtmpError::Tls(e.to_string()))?;
+    let config = rustls::ClientConfig::with_platform_verifier()
+        .map_err(|e| RtmpError::Tls(e.to_string()))?;
     let name = rustls::pki_types::ServerName::try_from(url.host.clone())
         .map_err(|e| RtmpError::Tls(e.to_string()))?;
     let connection = rustls::ClientConnection::new(Arc::new(config), name)
@@ -349,11 +349,7 @@ impl Publisher {
     }
 
     /// Starts publishing `key` over an open connection.
-    pub fn over(
-        mut conn: Box<dyn Transport>,
-        url: &RtmpUrl,
-        key: &str,
-    ) -> Result<Self, RtmpError> {
+    pub fn over(mut conn: Box<dyn Transport>, url: &RtmpUrl, key: &str) -> Result<Self, RtmpError> {
         conn.set_read_timeout(Some(ANSWER_WAIT))?;
         handshake(&mut conn)?;
         let mut publisher = Self {
@@ -413,7 +409,9 @@ impl Publisher {
         publisher.send(CSID_COMMAND, &publish)?;
         publisher.status("NetStream.Publish.Start")?;
         // From here on, reading only picks up what has arrived.
-        publisher.conn.set_read_timeout(Some(Duration::from_millis(1)))?;
+        publisher
+            .conn
+            .set_read_timeout(Some(Duration::from_millis(1)))?;
         Ok(publisher)
     }
 
@@ -451,7 +449,9 @@ impl Publisher {
                 let id = values.get(1).and_then(Amf::as_number);
                 match name {
                     "_result" if id == Some(txn) => return Ok(values),
-                    "_error" if id == Some(txn) => return Err(RtmpError::Refused(describe(&values))),
+                    "_error" if id == Some(txn) => {
+                        return Err(RtmpError::Refused(describe(&values)));
+                    }
                     _ => {}
                 }
             }
@@ -503,7 +503,12 @@ impl Publisher {
         let n = match self.conn.read(&mut buf) {
             Ok(0) => return Err(RtmpError::Closed),
             Ok(n) => n,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
                 return Ok(Vec::new());
             }
             Err(e) => return Err(e.into()),
@@ -643,7 +648,12 @@ fn read_full(conn: &mut Box<dyn Transport>, buf: &mut [u8]) -> Result<(), RtmpEr
         match conn.read(&mut buf[at..]) {
             Ok(0) => return Err(RtmpError::Closed),
             Ok(n) => at += n,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
                 return Err(RtmpError::Timeout);
             }
             Err(e) => return Err(e.into()),
@@ -667,7 +677,9 @@ pub(crate) mod tests {
         let tls = RtmpUrl::parse("rtmps://a.rtmps.youtube.com:443/live2").expect("url");
         assert_eq!((tls.tls, tls.port), (true, 443));
         assert_eq!(
-            RtmpUrl::parse("rtmp://localhost:1940/app/inst").expect("url").app,
+            RtmpUrl::parse("rtmp://localhost:1940/app/inst")
+                .expect("url")
+                .app,
             "app/inst"
         );
         assert!(RtmpUrl::parse("http://example.com/live").is_err());

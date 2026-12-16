@@ -225,7 +225,10 @@ mod tests {
         }
         assert_eq!(Amf::decode_all(&bytes), Ok(values.clone()));
         assert_eq!(values[2].get("app").and_then(Amf::as_str), Some("live2"));
-        assert_eq!(Amf::decode_all(&bytes[..bytes.len() - 1]), Err(AmfError::Short));
+        assert_eq!(
+            Amf::decode_all(&bytes[..bytes.len() - 1]),
+            Err(AmfError::Short)
+        );
         // "connect" as a server writes it.
         assert_eq!(
             &bytes[..10],
