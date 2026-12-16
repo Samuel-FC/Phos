@@ -171,6 +171,7 @@ impl NdiOutputs {
             screen: key.screen,
             sink,
             size: None,
+            top_left: false,
         });
         let (name, rate) = (key.name.clone(), key.rate.ratio());
         let bus = Bus::new();

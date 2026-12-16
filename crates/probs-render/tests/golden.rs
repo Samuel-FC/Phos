@@ -1395,6 +1395,7 @@ fn taps_read_the_program_back() {
             screen,
             sink,
             size: None,
+            top_left: false,
         })
         .unwrap();
     let wait_for = |colour: [u8; 4]| {
@@ -1433,6 +1434,7 @@ fn taps_read_the_program_back() {
             screen,
             sink,
             size: Some([400, 400]),
+            top_left: false,
         })
         .unwrap();
     let frame = scaled
@@ -1442,4 +1444,35 @@ fn taps_read_the_program_back() {
     assert!(near(pixel(&frame.rgba, 400, 200, 200), [0, 0, 255, 255], 2));
     assert!(near(pixel(&frame.rgba, 400, 200, 20), [0, 0, 0, 255], 2));
     assert!(near(pixel(&frame.rgba, 400, 200, 380), [0, 0, 0, 255], 2));
+    // FB-43: top left, 1:1, in a bigger mode (an LED processor takes its
+    // part): the program at (0, 0), black to the right and below.
+    let (sink, placed) = crossbeam_channel::bounded(2);
+    render
+        .sender()
+        .send(probs_render::thread::RenderMessage::Tap {
+            output,
+            screen,
+            sink,
+            size: Some([1280, 720]),
+            top_left: true,
+        })
+        .unwrap();
+    let frame = placed
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a placed frame");
+    assert_eq!([frame.width, frame.height], [1280, 720]);
+    assert!(near(pixel(&frame.rgba, 1280, 2, 2), [0, 0, 255, 255], 2));
+    assert!(near(
+        pixel(&frame.rgba, 1280, 637, 357),
+        [0, 0, 255, 255],
+        2
+    ));
+    assert!(
+        near(pixel(&frame.rgba, 1280, 642, 100), [0, 0, 0, 255], 2),
+        "black to the right"
+    );
+    assert!(
+        near(pixel(&frame.rgba, 1280, 100, 362), [0, 0, 0, 255], 2),
+        "black below"
+    );
 }

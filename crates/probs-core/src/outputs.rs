@@ -53,7 +53,29 @@ pub enum OutputTarget {
         /// that fits the screen's canvas and frame rate.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         mode: String,
+        /// How the screen sits in the mode's picture (FB-43).
+        #[serde(default, skip_serializing_if = "DeckLinkPlacement::is_fit")]
+        placement: DeckLinkPlacement,
     },
+}
+
+/// How a DeckLink output places its screen in the mode's picture (FB-43).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeckLinkPlacement {
+    /// Scaled to fit, black around it where the shapes differ.
+    #[default]
+    Fit,
+    /// Pixel for pixel at the top left, black to the right and below (an
+    /// LED processor takes its part). With the screen's mode, the smallest
+    /// mode at the screen's rate that holds the whole screen.
+    TopLeft,
+}
+
+impl DeckLinkPlacement {
+    pub fn is_fit(&self) -> bool {
+        *self == Self::Fit
+    }
 }
 
 impl OutputTarget {
@@ -295,9 +317,17 @@ mod tests {
             device: "d".into(),
             name: "n".into(),
             mode: String::new(),
+            placement: DeckLinkPlacement::Fit,
         })
         .expect("json");
         assert_eq!(json, r#"{"type":"decklink","device":"d","name":"n"}"#);
+        // FB-43: top left, 1:1, changed like the mode.
+        let top_left = r#"{"type":"decklink","device":"1234ABCD-0","name":"DeckLink 8K Pro (1)","placement":"top_left"}"#;
+        output(&mut outputs, &project, &mut live, &update(top_left)).expect("a placement");
+        assert!(matches!(
+            &outputs.bindings[0].target,
+            OutputTarget::DeckLink { placement: DeckLinkPlacement::TopLeft, mode, .. } if mode.is_empty()
+        ));
     }
 
     #[test]
