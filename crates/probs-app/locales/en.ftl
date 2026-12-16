@@ -949,5 +949,3 @@ integrations-key-forget-hint = Takes the key out of the Keychain.
 integrations-test = Test
 integrations-testing = Testing…
 integrations-test-ok = Connected ({ $count } found).
-integrations-voordienst-hint = Make a key in Voordienst under Instellingen → API-sleutels. The round arrow next to the Lyrics playlist imports a setlist.
-integrations-vertaling-hint = Make a token on Vertaling's admin page under API tokens. The round arrow next to the Bible playlist imports a sermon's references.

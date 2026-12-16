@@ -23,15 +23,9 @@ type TestSlot = Arc<Mutex<Test>>;
 
 pub(crate) fn section(ui: &mut egui::Ui, updates: &mut UpdateController, shared: &SharedAddresses) {
     for app in App::ALL {
-        let (title, hint) = match app {
-            App::Voordienst => (
-                t("integrations-voordienst"),
-                t("integrations-voordienst-hint"),
-            ),
-            App::Vertaling => (
-                t("integrations-vertaling"),
-                t("integrations-vertaling-hint"),
-            ),
+        let title = match app {
+            App::Voordienst => t("integrations-voordienst"),
+            App::Vertaling => t("integrations-vertaling"),
         };
         ui.label(RichText::new(title).strong());
         egui::Grid::new(("integration", app.account()))
@@ -49,7 +43,6 @@ pub(crate) fn section(ui: &mut egui::Ui, updates: &mut UpdateController, shared:
                 ui.end_row();
             });
         test_result(ui, app);
-        ui.label(RichText::new(hint).small().color(palette::TEXT_DIM));
         ui.add_space(12.0);
     }
 }
