@@ -199,12 +199,15 @@ ProBS can fetch today's songs from **Voordienst** and the sermon's Bible passage
 **Songs (Lyrics tab).** Click the **round arrow** next to **Playlist**. The window lists Voordienst's released setlists from today on, with date, time, kind of service and leader. Click one to see its songs:
 
 - A song found in this Mac's library shows in white. ProBS finds it by title (case, accents and punctuation don't matter), or else by Voordienst's original title.
-- A song shown in amber with **not in this Mac's library: skipped** is not imported. Add it to the Song Library and open the window again.
+- A song shown in **amber with "closest match · Voordienst: …"** has no exact title in the library, so ProBS took the most similar title (for example "Tienduizend redenen" for "Opwekking 733 - Tienduizend redenen"). It is imported: check it.
+- A song shown in amber with **not in this Mac's library: skipped** has nothing similar and is not imported.
+- **Change…** (or **Choose…**) next to a song opens a search of the library: type, then click a song (or press **Enter** for the first). **Don't Import** leaves the song out; **Back to the Match** undoes your choice. A song picked by hand says "picked by hand · Voordienst: …".
 
 **Bible passages (Bible tab).** Click the **round arrow** next to the gear. The window lists Vertaling's services, newest first. Click one to see its sermon files (if it has only one, it is picked for you), then click a file:
 
+- Under each file, **changed** says when it was uploaded or last changed, and how many days ago, so you can tell last week's sermon from the new one.
 - The first time, Vertaling reads the sermon. This takes 10 to 30 seconds; the window waits.
-- Every Bible reference in the sermon is listed once, with **reading**, **quote** or **mention**. The **readings** are ticked; tick or untick the others as you like.
+- Every Bible reference in the sermon is listed once, with **reading**, **quote** or **mention**. The **readings** are ticked; tick or untick the others as you like. **Select All** ticks every reference; **Readings Only** goes back to just the readings.
 - Passages are shown and imported in the translation in use (shown under the list). One that translation doesn't have is shown in amber and can't be ticked.
 
 **Import.** **Import and Replace** makes the playlist exactly these songs or passages, in this order. **Add at End** keeps the playlist and adds them after it. Either way **⌘Z** undoes the whole import at once. Nothing changes on screen until you show a slide.

@@ -3,6 +3,7 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
+- **FB-49 tweaks (session 12, 2026-12-16; v0.9.0-rc.13):** Samuel tested rc.12 with his real apps ("works as expected") and asked for four tweaks. Built: closest-title matches in amber with the Voordienst title, Change…/Choose… library search per song, Select All / Readings Only, and "changed … · N days ago" under each sermon file.
 - **FB-49 (session 12, 2026-12-16; v0.9.0-rc.12):** playlists from Voordienst and Vertaling. A round arrow next to each playlist opens an import window. Settings → Integrations holds the addresses and the Keychain keys, with Test. `playlist.import` does the whole import as one undo step (ADR-029). Tested against local fake servers, not the real apps: Samuel's keys aren't on this Mac.
 - **FB-48 (session 12, 2026-12-16; v0.9.0-rc.11):** vertical phone videos showed turned. The macOS reader now applies the track rotation (`Turn`), so the size and frames are upright and FB-44's placing and Reset to Original get the portrait shape. Tests: `frames_are_turned_upright` (media) and `a_portrait_phone_video_opens_upright` (a clip stored landscape with a −90° display rotation, like Samuel's file).
 - **FB-46 and FB-47 (session 12, 2026-12-16; v0.9.0-rc.10):** two more inbox cards.
@@ -55,7 +56,7 @@
 - **M0-16 exit test:** passed on Samuel's Mac, except the clean standard-account run (Next steps).
 - **Code:** `probs-core`, `probs-lyrics`, `probs-bible`, `probs-api`, `probs-render`, `probs-media`, `probs-app`, `probs-updater`, `probs-platform-macos`, `probs-ndi-sys`, `probs-decklink-sys`, `xtask`, `web-remote` (wasm), and `integrations/companion-module-probs` (TypeScript). 190 Rust tests (including offscreen GPU renders of the workspace, every dialog state, and the Timers, Lyrics and Bible tabs). Rust 1.100.1 is pinned.
 - **CI/CD:** `ci.yml` (Linux, macOS with the web remote via trunk, Companion module), `pr-guard.yml`, `release.yml` (Release rc/stable with the Companion package attached, Sync main into dev). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
-- **Branches:** `main` = v0.8.0 (2026-12-15); `test` = v0.9.0-rc.12 (session 12: rc.2–rc.12 as in Next steps; v0.9.0-rc.1 was batch O; before it batch N in rc.18, FB-12 and the session 11 follow-ups up to rc.4, M7 rc 1 in rc.5, batch F in rc.6, FB-20 in rc.7, M7 rc 2 in rc.8, FB-21 in rc.9, FB-18 in rc.10, M7 rc 3 DeckLink in rc.11 (PR #34), batch H in rc.12, batch I in rc.13, batch J in rc.14, batch K in rc.15, batch L in rc.16, batch M in rc.17, batch N in rc.18); `dev` = test plus docs. Work continues on `dev`.
+- **Branches:** `main` = v0.8.0 (2026-12-15); `test` = v0.9.0-rc.13 (session 12: rc.2–rc.13 as in Next steps; v0.9.0-rc.1 was batch O; before it batch N in rc.18, FB-12 and the session 11 follow-ups up to rc.4, M7 rc 1 in rc.5, batch F in rc.6, FB-20 in rc.7, M7 rc 2 in rc.8, FB-21 in rc.9, FB-18 in rc.10, M7 rc 3 DeckLink in rc.11 (PR #34), batch H in rc.12, batch I in rc.13, batch J in rc.14, batch K in rc.15, batch L in rc.16, batch M in rc.17, batch N in rc.18); `dev` = test plus docs. Work continues on `dev`.
 - **Repo:** public at `github.com/Samuel-FC/ProBS`.
 - **Trello:** https://trello.com/b/cGOZCpgv/probs. M0–M5 and the tested FB/M6 cards are in Done; FB-08, FB-12, M6-02, M6-03 and M6-04 are in Testing again (v0.8.0-rc.2); FB-10 in Backlog. IDs are in `TRACKING.md`.
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
@@ -72,7 +73,8 @@
    - rc.9: FB-44, FB-45;
    - rc.10: FB-46, FB-47;
    - rc.11: FB-48;
-   - rc.12: FB-49 (ADR-029). Samuel has to make the two API keys and paste them in Settings → Integrations.
+   - rc.12: FB-49 (ADR-029); Samuel tested it with his real apps;
+   - rc.13: his four FB-49 tweaks.
 
    **Waiting on Samuel:**
    - test the rcs, then `test` → `main`;
@@ -114,6 +116,7 @@ See `REQUIREMENTS.md` §4.
 ## Session log
 
 ### Session 12 (2026-12-16): new account, inbox, FB-10 resumed
+- FB-49 tweaks: the fuzzy match scores by spelling (Levenshtein), shared words (Dice) and containment, with a 0.6 bar, so unrelated titles stay "skipped" instead of grabbing a random song. Sermon times go through jiff (now a probs-app dependency; already in the notices through probs-core).
 - FB-49 (inbox): researched Voordienst's API in its repo (`Backend/app/api/external.py`: released setlists, bearer `vd_…` per church) and Vertaling's docs page (services → files → bible-refs, 202 while reading, USFM book codes). Samuel's answers: skip and list missing songs, one sermon file, readings ticked, editable addresses. Checked with local fake HTTP servers in the tests and the UI snapshots; the real apps need Samuel's keys. The ⟳ glyph isn't in Inter, so the hints say "round arrow" (the snapshot test caught it).
 - FB-48 (inbox bug): Samuel's file is 1024×576 with a −90° display matrix (ffprobe). The test clip has to be made by stream copy with `-display_rotation`: re-encoding with it bakes the turn into the frames.
 - FB-46/FB-47 (inbox, after rc.9): Samuel chose ↓/↑ showing the first slide at once, and a tapped thumbnail going to its slide. Slide pictures need the slide's images decoded, which normally happens only for what is on air or in the Inspector, so the API host marks requested slides for the media thread (30 s) and the render thread waits up to 4 s for them. Samuel's ProBS was running on port 7070, so the remote was checked against a throwaway demo API on 7171 (not committed) with headless Chrome over the DevTools protocol.

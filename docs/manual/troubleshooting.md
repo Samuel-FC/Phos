@@ -76,7 +76,9 @@ ProBS shows these messages on the element's tile in the Elements tab and in the 
 | **Could not reach …** | The Mac is offline, the address is wrong, or the app is down. Check the **Address** and click **Test**. |
 | **Vertaling is still reading the sermon: try again in a minute** | A long sermon took more than 3 minutes. Click **Try Again** a little later. |
 
-**A song stays amber with "not in this Mac's library: skipped".** ProBS looks for a song with the same title, or Voordienst's original title, ignoring case, accents and punctuation. Import the song into the Song Library, or rename it to match, and open the window again.
+**A song stays amber with "not in this Mac's library: skipped".** ProBS looks for a song with the same or a similar title, or Voordienst's original title, ignoring case, accents and punctuation. Click **Choose…** next to it and search the library, or import the song into the Song Library first.
+
+**A song is matched to the wrong one ("closest match").** Click **Change…** next to it and pick the right song, or **Don't Import**.
 
 ## Projects from another Mac
 
