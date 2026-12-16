@@ -1700,11 +1700,39 @@ mod tests {
             probs_core::Origin::Ui,
         )
         .unwrap();
+        // L-02: a strip per element with sound beside them, one playing
+        // and one muted.
+        let mut sounding = snap
+            .project
+            .sources
+            .values()
+            .filter(|s| s.kind.plays_sound())
+            .map(|s| s.id);
+        let (playing, muted) = (sounding.next(), sounding.next());
+        if let Some(muted) = muted {
+            h.execute(
+                probs_core::Command::SourceSetSound {
+                    source: probs_core::command::Ref::from(muted),
+                    gain_db: Some(-6.0),
+                    muted: Some(true),
+                    delay_ms: None,
+                },
+                probs_core::Origin::Ui,
+            )
+            .unwrap();
+        }
         if let Some(w) = &mut workspace.workspace {
             w.meters.feed(std::collections::HashMap::from([
                 (side, [0.5, 0.35]),
                 (snap.project.screens[0].id, [0.9, 0.95]),
             ]));
+            w.source_meters.feed(
+                playing
+                    .into_iter()
+                    .chain(muted)
+                    .map(|id| (id, [0.6, 0.45]))
+                    .collect(),
+            );
             w.show_tab_for_test(crate::workspace::Tab::Audio);
         }
         show(&mut workspace, &mut new_updates(), "audio");

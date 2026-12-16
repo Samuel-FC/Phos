@@ -848,3 +848,7 @@ replace-paths-count = { $count } paths will change
 replace-paths-whole = Type or choose a whole folder, starting with /
 replace-paths-apply = Replace
 replace-paths-done = { $count } paths replaced
+
+## Audio tab: a strip per element with sound (L-02)
+audio-sources-none = Elements with sound get a strip here: videos, sound files, Live sound, and inputs with "Play its sound" on.
+audio-source-playing = { $kind } · playing
