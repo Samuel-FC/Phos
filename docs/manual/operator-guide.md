@@ -6,11 +6,11 @@ This guide is for the volunteer who runs the screens during the service. It assu
 
 1. Open ProBS. It opens the project used last.
 2. Check that every screen column shows what you expect.
-3. Press **⌘1** to put every screen on air (or click each screen's dot). A green dot means on air.
+3. Press **⌘1** to put every screen on air (or click each screen's dot). A green dot means on air. **⌘1** doesn't start the livestream, but the livestream screen's dot does: leave that one for step 6 if the stream should start later.
 4. In the **Lyrics** and **Bible** tabs, check that the playlists hold today's songs and passages.
 5. Start the walk-in countdown in **Timers & Messages**, if you use one.
-6. For the livestream, click **● Go live** in the toolbar when it is time.
-7. After the service: stop the livestream, press **⌘.** to take every screen off air, and save with **⌘S** if you changed anything.
+6. For the livestream, click the grey **stream icon** (**((•))**) in the livestream screen's header when it is time. It turns green.
+7. After the service: click the green stream icon and **Stop stream**, press **⌘.** to take every screen off air, and save with **⌘S** if you changed anything.
 
 **In an emergency**, **⌘.** (**Outputs → Disengage All Outputs**) takes every screen off air at once. It does not stop a livestream.
 
@@ -25,7 +25,6 @@ From left to right:
 - **Clear All**: empties LIVE and PREVIEW on every screen.
 - **Transition: Fade · 0.5 s**: the transition every screen uses unless it has its own. Click to choose **Cut**, **Fade** or **Dip to colour** and the **Duration**.
 - **Theme: Default**: the theme on air (see [Switch themes](#switch-themes)).
-- **● Go live**, or **● LIVE 12:34** while streaming (only when the project has a livestream).
 - **Restore** (yellow): only while a screen was cut to black or to its logo.
 - On the right: **Open…**, **Save**, **Undo** and **Redo**.
 
@@ -33,8 +32,10 @@ From left to right:
 
 Each screen has a column. From top to bottom:
 
-- **The header:** a dot, the screen's name, a chain icon and a gear.
+- **The header:** a dot, the screen's name, a stream icon (only on a screen with a livestream), a chain icon and a gear.
   - The **dot** is green while the screen is on air and a red ring while it is off. Amber with **Not connected** means it is on air but a display is unplugged. Click the dot to put the screen on air or take it off.
+  - On a screen with a livestream, the dot starts the stream too, and it stays green while the stream runs. Turning it off while streaming asks **Take … off air and stop the livestream?** first; **Off air and stop stream** does both, a click elsewhere cancels.
+  - The **stream icon** **((•))** is grey while the stream is off: click it to start only the stream. While it runs it is **green** (streaming well), **orange** (bad connection: the network can't keep up) or **red** (no connection: trying again). Hover it for the time on air and the bitrate; click it for the same with **Stop stream** at the bottom. See [Go live on YouTube](#go-live-on-youtube).
   - A lit **chain** means the screen is linked: it switches scenes together with the other linked screens. Click to link or unlink it.
   - The **gear** opens the screen's settings in Screens & Outputs.
 - **LIVE** (red frame): what the screen shows now. A thin sound meter runs along its right edge when the screen has sound.
@@ -268,11 +269,13 @@ Only what is on air plays: PREVIEW is always silent. A sound source is heard on 
 The livestream is set up once in Screens & Outputs (see [Stream to YouTube](setup-guide.md#stream-to-youtube)). During the service:
 
 1. Put the right scene on the livestream screen.
-2. Click **● Go live** in the toolbar. It starts every livestream of the project.
-3. The button turns amber (**● Connecting…**), then red with the time on air: **● LIVE 12:34**.
-4. To stop, click the red **● LIVE** button and then **Stop the livestream** ("Stop the livestream? Viewers see it end.").
+2. Click the grey **stream icon** **((•))** in that screen's header, next to the chain and the gear. (Or click the screen's dot: it puts the outputs on air and starts the stream.)
+3. The icon turns orange for a moment while it connects, then **green**. Hover it to see the time on air and the bitrate.
+4. To stop, click the green icon and then **Stop stream** at the bottom.
 
-The stream carries the screen's picture and sound. It keeps running when you take outputs off air with the dot or **⌘.**: only its own Stop ends it. Amber **● Reconnecting**, **● No stream key** or **● Stream failed** mean something is wrong: see [Troubleshooting](troubleshooting.md#livestream).
+The stream carries the screen's picture and sound. **⌘.** never stops it. Turning the screen's dot off asks first and then stops both the outputs and the stream.
+
+If the icon turns **orange** while live, the network can't keep up and some of the stream is dropped; **red** means there is no connection and ProBS keeps trying. Click the icon to see what is wrong, and see [Troubleshooting](troubleshooting.md#livestream).
 
 ## Build and edit scenes
 

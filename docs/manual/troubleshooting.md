@@ -81,7 +81,9 @@ ProBS shows these messages on the element's tile in the Elements tab and in the 
 | **No stream key** | Open Screens & Outputs, paste the key from YouTube Studio in the **Stream key** field and press **Enter**. A ✓ shows when it is saved. |
 | **Connecting…** for a long time | Check the Mac's internet connection, the **Server** address and the key. Check in YouTube Studio that the stream is waiting for a signal. |
 | **Reconnecting** | The connection dropped and ProBS keeps trying. Hover the word to see why. Check the network; if the upload is too slow, stop the stream, lower **Video** (kbps) or the **Size**, and start again. |
-| **Stream failed** (toolbar), or an error on the row | Read the message on the row in Screens & Outputs. Fix it, then start the stream again. |
+| **Orange stream icon**, "Bad connection" | The network can't keep up, so some of the stream is dropped (viewers see stutter). Check the Mac's upload: pause big uploads on the same network, such as Dropbox syncing. If it stays orange, stop the stream, lower **Video** (kbps) or the **Size**, and start again. |
+| **Red stream icon** | No connection: click the icon to see why (**Reconnecting**, **No stream key** or **Stream failed**), and see the rows above. |
+| **Stream failed** (the stream icon's popup), or an error on the row | Read the message on the row in Screens & Outputs. Fix it, then start the stream again. |
 
 **I can't change the stream's settings.** Server, size and bitrates are fixed while it runs. Stop it first.
 
@@ -89,7 +91,7 @@ ProBS shows these messages on the element's tile in the Elements tab and in the 
 
 **Viewers hear nothing.** The stream sends the sound of its screen. Make sure the scene on air on that screen contains the sound (a **Live sound** element for the band or microphones, or a video), and that the screen's fader isn't muted.
 
-**I took the outputs off air, but the stream is still live.** That is on purpose: only **Stop stream**, the toolbar's **● LIVE** menu, the web remote, Companion or the API stop a stream.
+**I took the outputs off air, but the stream is still live.** **⌘.** and **Disengage** in Screens & Outputs never stop a stream, on purpose. Stop it with the stream icon's **Stop stream**, or turn the screen's dot off and confirm **Off air and stop stream**.
 
 ## DeckLink and NDI
 

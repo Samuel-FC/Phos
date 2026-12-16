@@ -164,22 +164,22 @@ ProBS can stream a screen and its sound straight to YouTube (or another RTMP or 
 2. In Screens & Outputs, choose the screen to stream (for example "Livestream") and click **+ Stream**. A **STREAM** row appears, named "YouTube", with YouTube's server filled in (`rtmps://a.rtmps.youtube.com:443/live2`).
 3. Click the **Stream key** field, paste the key and press **Enter**. The field says **Saved in the Keychain** and a ✓ appears. The key stays in this Mac's Keychain: it is never saved in the project or sent to the remotes.
 4. Check the settings:
-   - **Name**: what the toolbar and the remotes call it.
+   - **Name**: what the stream icon's popup and the remotes call it.
    - **Server**: the address without the key.
    - **Size**: 1280×720, 1920×1080 (the default) or 3840×2160.
    - **Video**: the picture's bitrate, 6000 kbps by default. YouTube suggests 4500–9000 kbps for 1080p and 2500–6000 for 720p.
    - **Sound**: 96 to 320 kbps, 160 by default.
 
-To test, click **Start stream** on the row. It shows **Connecting…**, then a red **Live 12:34** with the bitrate sent. Click **Stop stream** and confirm **Stop the livestream**.
+To test, click **Start stream** on the row. It shows **Connecting…**, then a green **Live 12:34** with the bitrate sent. Click **Stop stream** and confirm **Stop the livestream**.
 
 Good to know:
 
-- A stream starts and stops **only** with its own buttons: **Start stream** here, **● Go live** in the toolbar, the web remote, Companion or the API. The screen's dot, **Engage** and **⌘1**/**⌘.** don't touch it.
+- A stream starts with **Start stream** here, the screen's **stream icon** or its **dot**, the web remote, Companion or the API. It stops with **Stop stream** (here or in the stream icon's popup), the dot (after a question, together with the outputs), the web remote, Companion or the API. **Engage**, **⌘1** and **⌘.** don't touch it.
 - The server, size and bitrates can't change while it runs, and a running stream can't be removed ("Stop the stream before removing it.").
 - Removing the STREAM row also removes its key from the Keychain.
 - While a stream runs, ProBS won't install updates.
 
-Operators start and stop the stream from the toolbar: see [Go live on YouTube](operator-guide.md#go-live-on-youtube).
+Operators start and stop the stream from the screen's stream icon: see [Go live on YouTube](operator-guide.md#go-live-on-youtube).
 
 ## Inputs
 

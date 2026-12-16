@@ -37,9 +37,12 @@ pub(crate) enum StreamOutStatus {
     NoKey,
     Connecting,
     /// On air since then; sending this fast (kbit/s, over the last second).
+    /// `dropped` is when the network last could not keep up (packets were
+    /// dropped), if it happened on this connection.
     Live {
         since: Instant,
         kbps: u32,
+        dropped: Option<Instant>,
     },
     /// Lost or refused (why); trying again.
     Reconnecting(String),
@@ -48,6 +51,39 @@ pub(crate) enum StreamOutStatus {
 }
 
 pub(crate) type StreamOutStatuses = Arc<Mutex<HashMap<OutputId, StreamOutStatus>>>;
+
+/// How long a stream shows a bad connection after packets were dropped.
+pub(crate) const POOR_FOR: Duration = Duration::from_secs(10);
+
+/// How a started stream is doing, worst last: the colour of its icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum StreamHealth {
+    /// On air and keeping up (green).
+    Good,
+    /// Connecting the first time (orange, for a moment).
+    Starting,
+    /// On air, but packets were dropped lately: the network cannot keep up
+    /// (orange).
+    Poor,
+    /// No connection: reconnecting, no key, or the encoders failed (red).
+    Down,
+}
+
+impl StreamOutStatus {
+    pub(crate) fn health(&self) -> StreamHealth {
+        match self {
+            Self::Live { dropped, .. } => {
+                if dropped.is_some_and(|at| at.elapsed() < POOR_FOR) {
+                    StreamHealth::Poor
+                } else {
+                    StreamHealth::Good
+                }
+            }
+            Self::Connecting => StreamHealth::Starting,
+            Self::NoKey | Self::Reconnecting(_) | Self::Failed(_) => StreamHealth::Down,
+        }
+    }
+}
 
 /// What a stream was started for: when any of it changes, it restarts.
 #[derive(Clone, Debug, PartialEq)]
@@ -287,7 +323,8 @@ impl Runner {
         let mut last: Option<TapFrame> = None;
         let mut mix = Vec::new();
         let (mut frame, mut samples, mut aac_frames) = (0u64, 0u64, 0u64);
-        let mut measured = (Instant::now(), 0u64);
+        // When, how much was sent, and how much dropped, at the last look.
+        let mut measured = (Instant::now(), 0u64, 0u64);
         while !self.stop.load(Ordering::Relaxed) {
             // The stream's own clock: frame n is due n / fps after the start.
             let due = started + Duration::from_nanos(frame * 1_000_000_000 * den / num);
@@ -332,14 +369,25 @@ impl Runner {
                 });
             }
             if measured.0.elapsed() >= Duration::from_secs(1) {
-                let sent = session.stats().sent.load(Ordering::Relaxed);
+                let stats = session.stats();
+                let sent = stats.sent.load(Ordering::Relaxed);
+                let dropped = stats.dropped.load(Ordering::Relaxed);
                 let kbps = (sent.saturating_sub(measured.1) * 8) as f64
                     / measured.0.elapsed().as_secs_f64()
                     / 1000.0;
-                measured = (Instant::now(), sent);
+                let dropping = dropped > measured.2;
+                measured = (Instant::now(), sent, dropped);
                 let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
-                if let StreamOutStatus::Live { kbps: shown, .. } = &mut *status {
+                if let StreamOutStatus::Live {
+                    kbps: shown,
+                    dropped: at,
+                    ..
+                } = &mut *status
+                {
                     *shown = kbps.round() as u32;
+                    if dropping {
+                        *at = Some(Instant::now());
+                    }
                 }
             }
         }
@@ -374,6 +422,7 @@ fn report(
                 StreamOutStatus::Live {
                     since: *since,
                     kbps: 0,
+                    dropped: None,
                 },
                 StreamPhase::Live,
                 now_ms.saturating_sub(ago),
@@ -404,6 +453,33 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Green while it keeps up, orange for a while after packets were
+    /// dropped (and while connecting), red without a connection.
+    #[test]
+    fn a_streams_health_follows_its_drops() {
+        let live = |dropped| StreamOutStatus::Live {
+            since: Instant::now(),
+            kbps: 6000,
+            dropped,
+        };
+        assert_eq!(live(None).health(), StreamHealth::Good);
+        assert_eq!(live(Some(Instant::now())).health(), StreamHealth::Poor);
+        let long_ago = Instant::now().checked_sub(POOR_FOR + Duration::from_secs(1));
+        if let Some(long_ago) = long_ago {
+            assert_eq!(live(Some(long_ago)).health(), StreamHealth::Good);
+        }
+        assert_eq!(StreamOutStatus::Connecting.health(), StreamHealth::Starting);
+        for down in [
+            StreamOutStatus::NoKey,
+            StreamOutStatus::Reconnecting("refused".into()),
+            StreamOutStatus::Failed("no encoder".into()),
+        ] {
+            assert_eq!(down.health(), StreamHealth::Down);
+        }
+        // The icon shows the worst of a screen's streams.
+        assert!(StreamHealth::Down > StreamHealth::Poor && StreamHealth::Poor > StreamHealth::Good);
+    }
     use probs_core::model::Project;
     use probs_core::{Engine, EngineConfig};
     use std::process::{Command as Process, Stdio};

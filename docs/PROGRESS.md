@@ -3,6 +3,7 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
+- **L-03 feedback (session 12, 2026-12-16; v0.9.0-rc.7):** Samuel's remark on the Streaming card. The toolbar's Go live / LIVE is gone; a **stream icon** sits in the header of each screen with a stream (left of the chain): grey off (click starts it), green streaming well, orange on a bad connection (`StreamOutStatus::Live.dropped`: packets dropped in the last 10 s, `StreamHealth`), red without one. Hover shows time and bitrate; a click shows the same with Stop stream. The on-air **dot** now starts the stream with the outputs and is green while it runs; off while streaming it asks, then stops both (Samuel's choice; REQUIREMENTS 2026-12-16, ADR-025 amended). The commands are unchanged: `output.engage`/`⌘.` still leave streams alone. New palette colours `ORANGE` and `ALERT`; the settings row uses the same colours. Tests: a click test through the dot and the icon, a health test, three snapshots.
 - **M8-04 user manual (session 12, 2026-12-16; v0.9.0-rc.6):** `docs/manual/` (README with contents, setup guide, operator guide, troubleshooting; English Markdown, checked against the code and `en.ftl`), opened from **Help → ProBS Manual** (`ui::MANUAL_URL`, the file on `main`). Fixed on the way: the Media tab's outdated "arrives in M3" text, and UI.md / Companion help wording that no longer matched the app. **For Samuel:** REQUIREMENTS (2026-12-14) names Space as a Transition key, but Space steps lyrics and Bible slides and no key transitions; decide whether a Transition key is wanted.
 - **L-01 MCP server (session 12, 2026-12-16; v0.9.0-rc.6):** ADR-027. `probs_api::mcp` on `/mcp` (rmcp 3.15 Streamable HTTP, stateless, JSON responses, behind the API token): a tool per `Command` variant generated from the schema (with only the `$defs` each uses), `get_status`, resources `probs://status` and `probs://state`. Settings → Remote control shows the MCP address. Checked: unit tests (a tool per command, inputs without `type`, every `$ref` resolvable, names safe, a call becomes its command), `mcp_clients_list_and_call_tools` over HTTP (401 without the token, initialize, tools/list, calls that change the state, a failing call as `isError`, resources/read), clippy, notices. Not tried here: a real Claude client.
 - **FB-10b slide tiles (session 12, 2026-12-16; v0.9.0-rc.6):** the slideshow Inspector shows its slides as tiles with their picture (`Workspace::slide_tile_grid`, `slide_tile`; click, double-click, drag left/right, right-click as on the rows; rows past 60). Render side: `RenderMessage::SlideThumbs`, `RenderThread::slide_thumbs`, `Renderer::{render_slide_thumb, slide_thumb_images}`; app: `EguiPainter::sync_slide_tiles`, `Media::set_slide_tiles`. Checked: golden test `slide_tiles_draw_each_slide_small` (designed slide scaled, image fitted with bars, first images wanted), the UI test asserts a tile per slide through the real render thread, snapshot `slideshow-slides`, workspace tests, clippy.
@@ -49,6 +50,19 @@
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
 
 ## Next steps (in order)
+000000. **Where things stand (end of session 12, 2026-12-16):** To Do, In Progress, the Backlog and the inbox are empty. Everything built today is on `test` and in Trello's Testing list with how-to-test comments:
+   - rc.2: FB-10;
+   - rc.3: FB-40, FB-43;
+   - rc.4: FB-41, L-03;
+   - rc.5: FB-42, L-02;
+   - rc.6: FB-10b, L-01, M8-04, and M8-05 (prepared only).
+
+   **Waiting on Samuel:**
+   - test the rcs, then `test` → `main`;
+   - answer the Space-as-Transition question (on M8-04);
+   - say "release 1.0.0" when ready (RELEASING.md checklist).
+
+   The Icebox stays parked, M7-10 included.
 00000. **Order decided 2026-12-16 (REQUIREMENTS):** ~~finish **FB-10**~~ (done, rc.2; thumbnails on a follow-up card). ~~**Batch P**: FB-40 and FB-43~~ (done, rc.3). ~~**Batch Q**: FB-41 (Dante via Dante Virtual Soundcard as a "Live sound" element) and **L-03** (RTMP(S) to YouTube as a Stream output with its own Start/Stop)~~ (done, rc.4). ~~Then FB-42~~ (done, rc.5) (media folder per Mac and Replace File Paths). All ahead of M8. ~~**L-02** (a strip per sound source: level, mute, meter, delay; decided 2026-12-16)~~ (done, rc.5). ~~Then **FB-10b** (slide thumbnails)~~ (done, rc.6). Then the Backlog: ~~M8-04 manual~~ (done, rc.6), ~~M8-05 v1.0.0 checklist (prepare only)~~ (prepared: RELEASING.md "v1.0.0 checklist", `Release-As:` footer, release highlights), ~~L-01 MCP~~ (done, rc.6). Plans are on the Trello cards.
 0000. **Samuel, on the church Mac mini (DeckLink 8K Pro, Desktop Video 14.x), v0.8.0-rc.11:**
    1. Screens & Outputs: THIS MAC says "Desktop Video 14.x · n DeckLink connectors"; hover it to see which connectors are inputs and outputs (Desktop Video Setup's profile decides).

@@ -31,7 +31,7 @@ use super::{
 use crate::decklink::{self, DeckLinkOutStatus, Driver};
 use crate::i18n::{t, tf};
 use crate::ndi_out::NdiOutStatus;
-use crate::stream_out::StreamOutStatus;
+use crate::stream_out::{StreamHealth, StreamOutStatus};
 use crate::theme::palette;
 
 /// The width of the left column (SCREENS and THIS MAC).
@@ -896,14 +896,17 @@ fn stream_toggle(
 }
 
 /// "Off", "No stream key", "Connecting…", "Live 0:12:34 · 6012 kbps" or
-/// "Reconnecting", right to left.
+/// "Reconnecting", right to left, coloured as the screen's stream icon:
+/// green when it streams well, orange on a bad connection, red without one.
 fn stream_state(ui: &mut egui::Ui, output: OutputId, streaming: bool, choices: &OutputChoices<'_>) {
     if !streaming {
         state_label(ui, t("output-off"), palette::TEXT_DIM);
         return;
     }
-    match choices.stream_status.get(&output) {
-        Some(StreamOutStatus::Live { since, kbps }) => {
+    let status = choices.stream_status.get(&output);
+    let colour = stream_colour(status.map(StreamOutStatus::health));
+    match status {
+        Some(StreamOutStatus::Live { since, kbps, .. }) => {
             if *kbps > 0 {
                 ui.label(
                     RichText::new(tf("stream-kbps", &[("kbps", &kbps.to_string())]))
@@ -912,7 +915,12 @@ fn stream_state(ui: &mut egui::Ui, output: OutputId, streaming: bool, choices: &
                 );
             }
             let time = stream_time(since.elapsed().as_secs());
-            state_label(ui, &tf("stream-live", &[("time", &time)]), palette::LIVE);
+            let live = tf("stream-live", &[("time", &time)]);
+            state_label(ui, &live, colour);
+            if colour == palette::ORANGE {
+                ui.label(RichText::new(t("stream-poor")).small().color(colour))
+                    .on_hover_text(t("stream-poor-hint"));
+            }
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs(1));
         }
@@ -921,19 +929,27 @@ fn stream_state(ui: &mut egui::Ui, output: OutputId, streaming: bool, choices: &
                 RichText::new(t("stream-reconnecting"))
                     .size(12.0)
                     .strong()
-                    .color(palette::WARN),
+                    .color(colour),
             )
             .on_hover_text(why);
             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 4.0, palette::WARN);
+            ui.painter().circle_filled(dot.center(), 4.0, colour);
         }
-        Some(StreamOutStatus::NoKey) => {
-            state_label(ui, t("stream-no-key"), palette::WARN);
-        }
-        Some(StreamOutStatus::Failed(why)) => state_label(ui, why, palette::WARN),
+        Some(StreamOutStatus::NoKey) => state_label(ui, t("stream-no-key"), colour),
+        Some(StreamOutStatus::Failed(why)) => state_label(ui, why, colour),
         Some(StreamOutStatus::Connecting) | None => {
-            state_label(ui, t("stream-connecting"), palette::WARN);
+            state_label(ui, t("stream-connecting"), colour);
         }
+    }
+}
+
+/// A started stream's colour by its health; `None` (no news yet) is
+/// connecting.
+pub(super) fn stream_colour(health: Option<StreamHealth>) -> Color32 {
+    match health {
+        Some(StreamHealth::Good) => palette::ON_AIR,
+        Some(StreamHealth::Starting | StreamHealth::Poor) | None => palette::ORANGE,
+        Some(StreamHealth::Down) => palette::ALERT,
     }
 }
 

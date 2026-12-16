@@ -1525,6 +1525,7 @@ mod tests {
                 crate::stream_out::StreamOutStatus::Live {
                     since: std::time::Instant::now() - std::time::Duration::from_secs(754),
                     kbps: 6120,
+                    dropped: None,
                 },
             );
             w.ndi_installed = true;
@@ -1549,6 +1550,44 @@ mod tests {
             w.open_screen_settings_for_test(led);
         }
         show(&mut workspace, &mut new_updates(), "screen-settings");
+        // L-03 (Samuel's feedback): the stream icon in the LED wall's header,
+        // green with its popup open; then orange on a bad connection; then
+        // the dot asking before it stops both.
+        if let Some(w) = &mut workspace.workspace {
+            w.open_stream_popup_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "stream-header");
+        if let Some(w) = &mut workspace.workspace {
+            w.stream_status.insert(
+                stream_output,
+                crate::stream_out::StreamOutStatus::Live {
+                    since: std::time::Instant::now() - std::time::Duration::from_secs(754),
+                    kbps: 2210,
+                    dropped: Some(std::time::Instant::now()),
+                },
+            );
+            w.open_stream_popup_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "stream-header-poor");
+        if let Some(w) = &mut workspace.workspace {
+            w.ask_stop_both_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "stream-stop-both");
+        let streaming = &h.snapshot().live.streaming;
+        assert!(
+            streaming.contains(&stream_output),
+            "showing the question stops nothing"
+        );
+        if let Some(w) = &mut workspace.workspace {
+            w.stream_status.insert(
+                stream_output,
+                crate::stream_out::StreamOutStatus::Live {
+                    since: std::time::Instant::now() - std::time::Duration::from_secs(754),
+                    kbps: 6120,
+                    dropped: None,
+                },
+            );
+        }
         // A screen without outputs: the placeholder row (M7-09 follow-up).
         let stage = h
             .snapshot()
