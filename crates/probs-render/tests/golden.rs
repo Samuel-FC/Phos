@@ -583,6 +583,140 @@ fn slideshows_dissolve_fit_and_wake_for_the_next_slide() {
     assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
 }
 
+/// FB-10: a designed slide is drawn at the slideshow's size and fitted into
+/// the layer; where it has nothing, the scene under it shows through (its
+/// half-transparent parts blend once, not twice). A slide with its own time
+/// and a dip to black, then a cut back to the first.
+#[test]
+fn designed_slides_have_their_own_layers_times_and_dips() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    let created = |project: &mut Project, live: &mut LiveState, json: String| {
+        let command: Command = serde_json::from_str(&json).unwrap();
+        apply(project, live, &command).unwrap().created.unwrap()
+    };
+    for json in [
+        r##"{"type":"source.create","name":"G","kind":{"type":"color"},"props":{"color":{"color":"#00ff00"}}}"##,
+        r##"{"type":"source.create","name":"W","kind":{"type":"color"},"props":{"color":{"color":"#ffffff"}}}"##,
+        r#"{"type":"source.create","name":"Show","kind":{"type":"slideshow","slides":[],"size":{"width":32,"height":18},"interval_ms":4000,"transition":{"kind":"cut","duration_ms":0}}}"#,
+        r#"{"type":"item.add","screen":"Wall","scene":"Red","source":"Show"}"#,
+    ] {
+        run(&mut project, &mut live, json);
+    }
+    // Slide A (32×18): blue on the left half, white at half opacity on the
+    // right half, a green square top left.
+    let a = created(
+        &mut project,
+        &mut live,
+        r#"{"type":"slideshow.slide_add","source":"Show"}"#.into(),
+    );
+    for (element, [x, y, w, h], opacity) in [
+        ("B", [0, 0, 16, 18], 1.0),
+        ("W", [16, 0, 16, 18], 0.5),
+        ("G", [0, 0, 4, 4], 1.0),
+    ] {
+        let item = created(
+            &mut project,
+            &mut live,
+            format!(
+                r#"{{"type":"slideshow.item_add","source":"Show","slide":"{a}","element":"{element}","transform":{{"x":{x},"y":{y},"width":{w},"height":{h}}}}}"#
+            ),
+        );
+        run(
+            &mut project,
+            &mut live,
+            &format!(r#"{{"type":"item.update","item":"{item}","opacity":{opacity}}}"#),
+        );
+    }
+    // Slide B: a red image, 2 s, coming in through black over 1 s.
+    let red = std::path::PathBuf::from("/slides/red.png");
+    r.set_image(&red, 16, 16, &[255, 0, 0, 255].repeat(16 * 16));
+    let b = created(
+        &mut project,
+        &mut live,
+        serde_json::json!({"type":"slideshow.slide_add","source":"Show",
+            "content":{"type":"images","files":[red]}})
+        .to_string(),
+    );
+    run(
+        &mut project,
+        &mut live,
+        &format!(
+            r#"{{"type":"slideshow.slide_update","source":"Show","slide":"{b}","time":{{"ms":2000}},"transition":{{"kind":"dip","duration_ms":1000}}}}"#
+        ),
+    );
+    let screen = project.screens[0].clone();
+    let state = live.screen(screen.id);
+    let draw = |r: &mut Renderer, now: u64| {
+        r.set_live(now, &live);
+        r.begin_draw();
+        let target = r.compositor.render_target(64, 36);
+        let mut encoder = r
+            .compositor
+            .device()
+            .create_command_encoder(&Default::default());
+        r.render_program(&mut encoder, target, &project, &screen, &state, now);
+        r.compositor.queue().submit([encoder.finish()]);
+        r.end_frame();
+        (r.compositor.read_rgba(target).unwrap(), r.wake_ms())
+    };
+    // Slide A, scaled ×2 to the 64×36 canvas.
+    let (rgba, wake) = draw(&mut r, 1_000);
+    let at = |rgba: &[u8], x, y| pixel(rgba, 64, x, y);
+    assert!(
+        near(at(&rgba, 16, 20), [0, 0, 255, 255], 2),
+        "blue {:?}",
+        at(&rgba, 16, 20)
+    );
+    assert!(
+        near(at(&rgba, 3, 3), [0, 255, 0, 255], 2),
+        "green {:?}",
+        at(&rgba, 3, 3)
+    );
+    // Half-transparent white over the red scene, in linear light.
+    let p = at(&rgba, 48, 20);
+    assert!(near(p, [255, 188, 188, 255], 3), "see-through {p:?}");
+    assert_eq!(wake, 4_000);
+    // A quarter into the dip: slide A at half strength over black.
+    let (rgba, wake) = draw(&mut r, 4_250);
+    assert!(
+        near(at(&rgba, 16, 20), [0, 0, 188, 255], 3),
+        "dip out {:?}",
+        at(&rgba, 16, 20)
+    );
+    assert!(
+        near(at(&rgba, 48, 20), [137, 137, 137, 255], 3),
+        "dip out {:?}",
+        at(&rgba, 48, 20)
+    );
+    assert_eq!(wake, 4_250, "redraws while changing");
+    // Three quarters: slide B (fitted, 36×36 in the middle) at half strength.
+    let (rgba, _) = draw(&mut r, 4_750);
+    assert!(
+        near(at(&rgba, 32, 18), [188, 0, 0, 255], 3),
+        "dip in {:?}",
+        at(&rgba, 32, 18)
+    );
+    assert!(
+        near(at(&rgba, 2, 18), [0, 0, 0, 255], 2),
+        "black either side"
+    );
+    // Slide B for its own 2 s, then a cut back to A.
+    let (rgba, wake) = draw(&mut r, 5_500);
+    assert!(near(at(&rgba, 32, 18), [255, 0, 0, 255], 2));
+    assert_eq!(wake, 6_000);
+    let (rgba, wake) = draw(&mut r, 6_001);
+    assert!(
+        near(at(&rgba, 16, 20), [0, 0, 255, 255], 2),
+        "cut {:?}",
+        at(&rgba, 16, 20)
+    );
+    assert_eq!(wake, 10_000);
+    // B's image is wanted while A shows: it comes up next.
+    let wanted = Renderer::wanted_images(&project, &live, &Default::default(), 1_000);
+    assert!(wanted.contains(&red));
+}
+
 /// FB-38: padding keeps the text off the layer's edges: top-right text
 /// with padding moves left and down by it.
 #[test]

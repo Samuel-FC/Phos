@@ -2,7 +2,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { EMPTY_STATUS, definitionKey, playlistValues, rgb, sceneOn, slugs, target, textOn, variableDefinitions, variableValues, type Status } from './state.js'
+import { EMPTY_STATUS, definitionKey, playlistValues, rgb, sceneOn, slideShown, slugs, target, textOn, variableDefinitions, variableValues, type Status } from './state.js'
 
 const status: Status = {
 	...EMPTY_STATUS,
@@ -109,4 +109,33 @@ test('playlist variables: the selected entry, the next one and the position', ()
 	})
 	assert.equal(playlistValues('song', songs, 'c').playlist_song_next, 'Closing', 'stays at the end')
 	assert.equal(playlistValues('passage', undefined, null).playlist_passage_next, '', 'an older ProBS')
+})
+
+test('slideshows: the slide shown by name, its position and play state (FB-10)', () => {
+	const withShows: Status = {
+		...status,
+		slideshows: [
+			{
+				id: 'p1',
+				name: 'Announcements',
+				slides: [
+					{ id: 'a', name: 'Welcome' },
+					{ id: 'b', name: 'Photos' },
+				],
+				slide: 1,
+				playing: false,
+				on_air: true,
+			},
+		],
+	}
+	const values = variableValues(withShows)
+	assert.equal(values.slideshow_announcements_slide, 'Photos')
+	assert.equal(values.slideshow_announcements_position, '2/2')
+	assert.equal(values.slideshow_announcements_playing, false)
+	assert.ok(variableDefinitions(withShows).some((d) => d.id === 'slideshow_announcements_slide'))
+	assert.ok(slideShown(withShows, 'announcements', 'photos'))
+	assert.ok(slideShown(withShows, 'p1', 'b'), 'by ids')
+	assert.ok(!slideShown(withShows, 'Announcements', 'Welcome'))
+	assert.ok(!slideShown(status, 'Announcements', 'Photos'), 'an older ProBS')
+	assert.notEqual(definitionKey(withShows), definitionKey(status))
 })

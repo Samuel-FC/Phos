@@ -192,6 +192,13 @@ h3 { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-weight: 600; }
 .timer button { min-height: 44px; font-size: 14px; }
 .timer button.running { border-color: var(--cued); background: var(--cued-bg); color: var(--cued-text); }
 
+.slideshow { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.slideshow.on-air { border-color: var(--live); }
+.slideshow .what { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+.slideshow .name { font-weight: 600; }
+.slideshow .shown { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slideshow .row button { flex: 1; min-height: 44px; }
+.slideshow button.running { border-color: var(--cued); background: var(--cued-bg); color: var(--cued-text); }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chips:empty { display: none; }
 .chip { min-height: 44px; font-weight: 500; }

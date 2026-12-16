@@ -23,6 +23,7 @@ pub mod outputs;
 pub mod persist;
 pub mod playlist;
 pub mod props;
+pub mod slideshow;
 pub mod songs;
 pub mod status;
 pub mod timers;

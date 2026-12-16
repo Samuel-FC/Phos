@@ -69,6 +69,10 @@ id_type!(
     ItemId
 );
 id_type!(
+    /// A slide of a slideshow (FB-10).
+    SlideId
+);
+id_type!(
     /// A timer definition.
     TimerId
 );

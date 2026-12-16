@@ -14,7 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{
-    EntryId, ItemId, MessageId, SceneId, ScreenId, SectionId, SongId, SourceId, ThemeId, TimerId,
+    EntryId, ItemId, MessageId, SceneId, ScreenId, SectionId, SlideId, SongId, SourceId, ThemeId,
+    TimerId,
 };
 use crate::props::{PropValue, PropertyBag, Rgba, keys};
 
@@ -228,6 +229,13 @@ impl Project {
         self.merge_builtins();
         self.add_builtins();
         self.order_scenes();
+        // Themes no longer change slideshows (FB-10): a folder per theme
+        // from before is dropped.
+        for source in self.sources.values_mut() {
+            if !source.kind.themeable() {
+                source.theme_files.clear();
+            }
+        }
     }
 
     /// Every built-in element exists from the start (FB-35), so the library
@@ -292,12 +300,71 @@ impl Project {
     }
 
     pub fn item_mut(&mut self, id: ItemId) -> Option<&mut SceneItem> {
-        self.screens.iter_mut().find_map(|screen| {
+        let list = self.item_list_mut(id)?;
+        list.iter_mut().find(|i| i.id == id)
+    }
+
+    /// A layer, in a scene or on a slide, with the size of its canvas.
+    pub fn item_canvas(&self, id: ItemId) -> Option<(Size, &SceneItem)> {
+        if let Some((screen, _, item)) = self.item(id) {
+            return Some((self.screen(screen)?.canvas, item));
+        }
+        let (show, _, item) = self.slide_item(id)?;
+        match &self.sources.get(&show)?.kind {
+            SourceKind::Slideshow(show) => Some((show.size, item)),
+            _ => None,
+        }
+    }
+
+    /// A layer of a designed slide (FB-10): its slideshow, slide and item.
+    pub fn slide_item(&self, id: ItemId) -> Option<(SourceId, SlideId, &SceneItem)> {
+        self.sources.values().find_map(|source| match &source.kind {
+            SourceKind::Slideshow(show) => show.slides.iter().find_map(|slide| {
+                slide
+                    .items()
+                    .iter()
+                    .find(|i| i.id == id)
+                    .map(|item| (source.id, slide.id, item))
+            }),
+            _ => None,
+        })
+    }
+
+    /// The layers `id` is one of: a scene's on a screen, or a designed
+    /// slide's (FB-10).
+    pub fn item_list_mut(&mut self, id: ItemId) -> Option<&mut Vec<SceneItem>> {
+        let in_scene = self.screens.iter().any(|screen| {
             screen
                 .instances
-                .values_mut()
-                .find_map(|instance| instance.items.iter_mut().find(|i| i.id == id))
-        })
+                .values()
+                .any(|instance| instance.items.iter().any(|i| i.id == id))
+        });
+        if in_scene {
+            return self.screens.iter_mut().find_map(|screen| {
+                screen
+                    .instances
+                    .values_mut()
+                    .map(|instance| &mut instance.items)
+                    .find(|items| items.iter().any(|i| i.id == id))
+            });
+        }
+        self.sources
+            .values_mut()
+            .find_map(|source| match &mut source.kind {
+                SourceKind::Slideshow(show) => {
+                    show.slides
+                        .iter_mut()
+                        .find_map(|slide| match &mut slide.content {
+                            crate::slideshow::SlideContent::Designed { items }
+                                if items.iter().any(|i| i.id == id) =>
+                            {
+                                Some(items)
+                            }
+                            _ => None,
+                        })
+                }
+                _ => None,
+            })
     }
 
     /// The effective properties of an item: its source's defaults with the
@@ -792,7 +859,6 @@ impl Source {
         let mut kind = self.kind.clone();
         match &mut kind {
             SourceKind::Image { path } | SourceKind::Video { path, .. } => *path = file.clone(),
-            SourceKind::Slideshow { folder, .. } => *folder = Some(file.clone()),
             _ => return Cow::Borrowed(&self.kind),
         }
         Cow::Owned(kind)
@@ -808,12 +874,10 @@ impl Source {
 }
 
 impl SourceKind {
-    /// Whether it can have a file per theme (FB-20).
+    /// Whether it can have a file per theme (FB-20). Not slideshows: their
+    /// designed slides follow themes through their own layers (FB-10).
     pub fn themeable(&self) -> bool {
-        matches!(
-            self,
-            Self::Image { .. } | Self::Video { .. } | Self::Slideshow { .. }
-        )
+        matches!(self, Self::Image { .. } | Self::Video { .. })
     }
 }
 
@@ -840,20 +904,9 @@ pub enum SourceKind {
         #[serde(default = "default_true")]
         looping: bool,
     },
-    /// Images one after the other: every image of `folder` in name order
-    /// (files added or removed there join or leave the show by themselves),
-    /// or the `files` listed when there is no folder.
-    Slideshow {
-        #[serde(default)]
-        folder: Option<PathBuf>,
-        #[serde(default)]
-        files: Vec<PathBuf>,
-        /// How long each slide stays.
-        interval_ms: u32,
-        /// The dissolve into the next slide (0: cut).
-        #[serde(default = "default_slide_fade")]
-        fade_ms: u32,
-    },
+    /// Slides one after the other (FB-10): designed slides with their own
+    /// layers, every image of a folder, or a list of images.
+    Slideshow(crate::slideshow::Slideshow),
     Text,
     /// Shows a timer (M3-01); its look is set per placement.
     Timer {
@@ -950,10 +1003,6 @@ pub struct CaptureFormat {
 pub struct CaptureWindow {
     pub app: String,
     pub title: String,
-}
-
-fn default_slide_fade() -> u32 {
-    1000
 }
 
 /// A video's trim points and end (FB-29). Its position on air counts from

@@ -25,26 +25,30 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use probs_core::clock;
-use probs_core::ids::{ItemId, SceneId, SourceId, ThemeId};
-use probs_core::live::{LiveState, Panic, ScreenLive, slide_index};
+use probs_core::ids::{ItemId, SceneId, SlideId, SourceId, ThemeId};
+use probs_core::live::{LiveState, Panic, ScreenLive, SlideStep, slide_index};
 use probs_core::model::{
     BlendMode, Project, SceneItem, Screen, Source, SourceKind, TransitionKind, VideoEnd,
 };
 use probs_core::props::{PropValue, PropertyBag, keys};
+use probs_core::slideshow::{SlideContent, Slideshow};
 use probs_core::timers::{self, TimeFormat};
 
 pub use compositor::{Blend, CANVAS_FORMAT, Compositor, Content, Layer, TexId, linear};
 use text::{TextRenderer, TextStyle};
 
-/// The files of a slideshow: its folder's listing, or its own list.
-pub fn slide_files<'a>(
-    folder: Option<&Path>,
-    files: &'a [PathBuf],
+/// The image a step of a slideshow shows (FB-10): an image of a folder
+/// slide (from the folder's listing) or of an images slide; `None` for a
+/// designed slide.
+pub fn slide_image<'a>(
+    show: &'a Slideshow,
+    step: &SlideStep,
     folders: &'a HashMap<PathBuf, Arc<Vec<PathBuf>>>,
-) -> &'a [PathBuf] {
-    match folder {
-        Some(folder) => folders.get(folder).map_or(&[], |f| f.as_slice()),
-        None => files,
+) -> Option<&'a PathBuf> {
+    match &show.slides.get(step.slide)?.content {
+        SlideContent::Folder { folder } => folders.get(folder)?.get(step.image),
+        SlideContent::Images { files } => files.get(step.image),
+        SlideContent::Designed { .. } => None,
     }
 }
 
@@ -156,9 +160,18 @@ pub struct Renderer {
     live: LiveState,
     now_ms: u64,
     wall_ms: u64,
-    /// The last slide each slideshow showed, kept up while the next one
-    /// still loads.
+    /// The last image slide each slideshow showed, kept up while the next
+    /// one still loads.
     shown_slides: HashMap<SourceId, PathBuf>,
+    /// The canvas each designed slide is drawn into (FB-10), at its
+    /// slideshow's size, and the frame it was last used in.
+    slide_canvases: HashMap<(SourceId, SlideId), (TexId, u64)>,
+    /// The designed slides the layers just built show, drawn into their
+    /// canvases before those layers are: slideshow, slide (index), and
+    /// when the slide came up.
+    pending_slides: Vec<(SourceId, usize, u64)>,
+    /// A slide's layers are being built: slideshows on it are skipped.
+    in_slide: bool,
     /// When what was drawn since [`Renderer::begin_draw`] changes by itself
     /// next (a slide change or a dissolve); `u64::MAX`: never.
     wake_ms: u64,
@@ -196,6 +209,9 @@ impl Renderer {
             now_ms: 0,
             wall_ms: 0,
             shown_slides: HashMap::new(),
+            slide_canvases: HashMap::new(),
+            pending_slides: Vec::new(),
+            in_slide: false,
             wake_ms: u64::MAX,
         }
     }
@@ -277,43 +293,33 @@ impl Renderer {
     ) -> BTreeSet<PathBuf> {
         let mut wanted: BTreeSet<PathBuf> = Self::image_paths(project).into_iter().collect();
         for source in project.sources.values() {
-            // Every theme's folder, so a theme change finds its slides.
-            for kind in source.all_kinds() {
-                let SourceKind::Slideshow {
-                    folder,
-                    files,
-                    interval_ms,
-                    fade_ms,
-                } = kind.as_ref()
-                else {
-                    continue;
-                };
-                let files = slide_files(folder.as_deref(), files, folders);
-                let pos = live.slideshow(source.id).at(now_ms, *interval_ms, *fade_ms);
-                let around = (pos.current - 1..=pos.current + SLIDES_AHEAD).chain(pos.previous);
-                for n in around {
-                    if let Some(i) = slide_index(n, files.len()) {
-                        wanted.insert(files[i].clone());
-                    }
+            let SourceKind::Slideshow(show) = &source.kind else {
+                continue;
+            };
+            let steps = show.timeline(live.slide_facts.get(&source.id));
+            let pos = live.slideshow(source.id).at(now_ms, &steps);
+            let around = (pos.current - 1..=pos.current + SLIDES_AHEAD).chain(pos.previous);
+            for n in around {
+                let image =
+                    slide_index(n, steps.len()).and_then(|i| slide_image(show, &steps[i], folders));
+                if let Some(path) = image {
+                    wanted.insert(path.clone());
                 }
             }
         }
         wanted
     }
 
-    /// The folders of the project's slideshows, every theme's included.
+    /// The folders the project's slideshows show.
     pub fn slide_folders(project: &Project) -> BTreeSet<PathBuf> {
         project
             .sources
             .values()
-            .flat_map(Source::all_kinds)
-            .filter_map(|kind| match kind.as_ref() {
-                SourceKind::Slideshow {
-                    folder: Some(folder),
-                    ..
-                } => Some(folder.clone()),
+            .filter_map(|source| match &source.kind {
+                SourceKind::Slideshow(show) => Some(show.folders().map(Path::to_path_buf)),
                 _ => None,
             })
+            .flatten()
             .collect()
     }
 
@@ -427,8 +433,89 @@ impl Renderer {
     ) {
         self.theme = theme;
         let layers = self.scene_layers(project, screen, scene);
+        self.draw_slides(encoder, project);
         self.theme = self.live.theme;
         self.compositor.draw_into(encoder, target, BLACK, &layers);
+    }
+
+    /// Draws one slide of a slideshow into `target` (a render target of
+    /// the slideshow's size): the canvas editor of a slide (FB-10).
+    pub fn render_slide(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: TexId,
+        project: &Project,
+        source: SourceId,
+        slide: SlideId,
+    ) {
+        let items = match project.sources.get(&source).map(|s| &s.kind) {
+            Some(SourceKind::Slideshow(show)) => show
+                .slide(slide)
+                .map(|s| s.items().to_vec())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        // Themes change nothing on a slide (FB-10).
+        let theme = std::mem::replace(&mut self.theme, ThemeId::DEFAULT);
+        self.in_slide = true;
+        let layers = self.items_layers(project, &items);
+        self.in_slide = false;
+        self.theme = theme;
+        self.compositor.draw_into(encoder, target, BLACK, &layers);
+    }
+
+    /// Draws the designed slides the layers built last show into their
+    /// canvases (FB-10), before those layers are drawn. A slide's layers
+    /// that hide after a while count from when the slide came up.
+    fn draw_slides(&mut self, encoder: &mut wgpu::CommandEncoder, project: &Project) {
+        let pending = std::mem::take(&mut self.pending_slides);
+        let mut drawn = HashSet::new();
+        for (source, index, since) in pending {
+            if !drawn.insert((source, index)) {
+                continue;
+            }
+            let Some(SourceKind::Slideshow(show)) = project.sources.get(&source).map(|s| &s.kind)
+            else {
+                continue;
+            };
+            let Some(slide) = show.slides.get(index) else {
+                continue;
+            };
+            let Some(&(canvas, _)) = self.slide_canvases.get(&(source, slide.id)) else {
+                continue;
+            };
+            let on_air = self.on_air;
+            self.on_air = on_air.map(|(_, now)| (since, now));
+            // Themes change nothing on a slide.
+            let theme = std::mem::replace(&mut self.theme, ThemeId::DEFAULT);
+            self.in_slide = true;
+            let layers = self.items_layers(project, slide.items());
+            self.in_slide = false;
+            self.on_air = on_air;
+            self.theme = theme;
+            // Clear: where the slide has nothing, what is under the
+            // slideshow's layer shows through.
+            self.compositor
+                .draw_into(encoder, canvas, [0.0; 4], &layers);
+        }
+    }
+
+    /// The canvas a designed slide is drawn into, at `size`; a new one when
+    /// the slideshow's size changed.
+    fn slide_canvas(&mut self, source: SourceId, slide: SlideId, size: [u32; 2]) -> TexId {
+        let frame = self.frame;
+        if let Some((id, used)) = self.slide_canvases.get_mut(&(source, slide)) {
+            if self.compositor.size(*id) == Some(size) {
+                *used = frame;
+                return *id;
+            }
+            self.compositor.release(*id);
+        }
+        let id = self
+            .compositor
+            .render_target(size[0].max(1), size[1].max(1));
+        self.slide_canvases.insert((source, slide), (id, frame));
+        id
     }
 
     /// Draws what a screen shows on air at `now_ms`: its program, mid-
@@ -529,6 +616,15 @@ impl Renderer {
         }
         let texts = &self.texts;
         self.last_text.retain(|_, key| texts.contains_key(key));
+        // Slide canvases not drawn for a while go (FB-10).
+        let compositor = &mut self.compositor;
+        self.slide_canvases.retain(|_, (id, used)| {
+            let keep = frame.saturating_sub(*used) <= TEXT_TTL;
+            if !keep {
+                compositor.release(*id);
+            }
+            keep
+        });
     }
 
     /// The image files the given project shows, for the media loader: every
@@ -590,9 +686,14 @@ impl Renderer {
         let Some(instance) = scene.and_then(|s| screen.instances.get(&s)) else {
             return Vec::new();
         };
-        let mut layers = Vec::with_capacity(instance.items.len());
+        self.items_layers(project, &instance.items)
+    }
+
+    /// The layers of a scene's or a slide's items, bottom first.
+    fn items_layers(&mut self, project: &Project, items: &[SceneItem]) -> Vec<Layer> {
+        let mut layers = Vec::with_capacity(items.len());
         let theme = self.theme;
-        for item in instance.items.iter().filter(|i| {
+        for item in items.iter().filter(|i| {
             i.visible
                 && i.opacity > 0.0
                 && project
@@ -618,7 +719,8 @@ impl Renderer {
             }
             let start = layers.len();
             match project.sources.get(&item.source).map(|s| &s.kind) {
-                Some(SourceKind::Slideshow { .. }) => self.slide_layers(project, item, &mut layers),
+                Some(SourceKind::Slideshow(_)) if self.in_slide => {}
+                Some(SourceKind::Slideshow(_)) => self.slide_layers(project, item, &mut layers),
                 Some(SourceKind::StageMessage) => self.message_layers(project, item, &mut layers),
                 Some(SourceKind::LyricsCurrent) => {
                     self.lyrics_layers(project, item, false, &mut layers);
@@ -643,60 +745,97 @@ impl Renderer {
         layers
     }
 
-    /// A slideshow's slide, fitted inside the layer (keeping its aspect), and
-    /// while it dissolves in, the slide before it underneath.
+    /// A slideshow's slide, fitted inside the layer (keeping its aspect),
+    /// and while it changes in, the slide before it: under it (a fade) or
+    /// through a colour (a dip). A designed slide is drawn into its own
+    /// canvas first (FB-10).
     fn slide_layers(&mut self, project: &Project, item: &SceneItem, out: &mut Vec<Layer>) {
         let Some(source) = project.sources.get(&item.source) else {
             return;
         };
-        let kind = source.kind_in(self.theme);
-        let SourceKind::Slideshow {
-            folder,
-            files,
-            interval_ms,
-            fade_ms,
-        } = kind.as_ref()
-        else {
+        let SourceKind::Slideshow(show) = &source.kind else {
             return;
         };
-        let files = slide_files(folder.as_deref(), files, &self.slide_folders).to_vec();
-        let state = self.live.slideshow(source.id);
-        let pos = state.at(self.now_ms, *interval_ms, *fade_ms);
-        self.wake_ms = self.wake_ms.min(pos.next_change_ms);
-        let loaded = |renderer: &Self, n: Option<i64>| {
-            let path = &files[slide_index(n?, files.len())?];
-            renderer.images.contains_key(path).then(|| path.clone())
+        let steps = show.timeline(self.live.slide_facts.get(&source.id));
+        let pos = self.live.slideshow(source.id).at(self.now_ms, &steps);
+        self.wake_at(pos.next_change_ms);
+        let step = |n: i64| slide_index(n, steps.len()).map(|i| steps[i]);
+        let Some(current_step) = step(pos.current) else {
+            return;
         };
-        let current = loaded(self, Some(pos.current));
-        let previous = loaded(self, pos.previous);
-        let current = match current {
-            Some(path) => {
-                self.shown_slides.insert(source.id, path.clone());
-                Some(path)
-            }
-            // Still loading: keep the last slide up rather than going black.
+        let current = match self.slide_picture(source.id, show, &current_step, pos.since_ms) {
+            Some(picture) => Some(picture),
+            // An image still loading: keep the last one up rather than
+            // going black.
             None => self
                 .shown_slides
                 .get(&source.id)
-                .filter(|p| self.images.contains_key(*p))
-                .cloned(),
+                .and_then(|p| self.images.get(p))
+                .map(|id| (*id, false)),
         };
+        let previous = pos.previous.and_then(step).and_then(|s| {
+            let since = pos.since_ms.saturating_sub(s.time_ms);
+            self.slide_picture(source.id, show, &s, since)
+        });
         let fade = if previous.is_some() && previous != current {
             pos.fade
         } else {
             1.0
         };
-        if let Some(previous) = previous.filter(|_| fade < 1.0) {
-            out.extend(self.fitted_image(&previous, item, 1.0));
+        let transition = show.transition_of(&show.slides[current_step.slide]);
+        let place = |r: &Self, picture: Option<(TexId, bool)>, opacity: f32| {
+            picture.and_then(|(id, premultiplied)| r.fitted(id, premultiplied, item, opacity))
+        };
+        if fade < 1.0 && transition.kind == TransitionKind::Dip {
+            // Into the colour and out again, over the layer's box.
+            let c = transition.color;
+            let t = &item.transform;
+            out.push(Layer {
+                rotation: t.rotation,
+                opacity: item.opacity,
+                blend: blend(item.blend),
+                ..Layer::solid([t.x, t.y, t.width, t.height], [c.r, c.g, c.b, 255])
+            });
+            let (picture, level) = if fade < 0.5 {
+                (previous, 1.0 - 2.0 * fade)
+            } else {
+                (current, 2.0 * fade - 1.0)
+            };
+            out.extend(place(self, picture, level));
+            return;
         }
-        if let Some(current) = current {
-            out.extend(self.fitted_image(&current, item, fade));
+        if fade < 1.0 {
+            out.extend(place(self, previous, 1.0));
         }
+        out.extend(place(self, current, fade));
+    }
+
+    /// What one step of a slideshow shows: an image when it is loaded, or a
+    /// designed slide's canvas (drawn before the layers that show it).
+    /// With whether the texture is premultiplied.
+    fn slide_picture(
+        &mut self,
+        source: SourceId,
+        show: &Slideshow,
+        step: &SlideStep,
+        since: u64,
+    ) -> Option<(TexId, bool)> {
+        let slide = show.slides.get(step.slide)?;
+        if let SlideContent::Designed { .. } = slide.content {
+            let size = [show.size.width, show.size.height];
+            let canvas = self.slide_canvas(source, slide.id, size);
+            self.pending_slides.push((source, step.slide, since));
+            return Some((canvas, true));
+        }
+        let path = slide_image(show, step, &self.slide_folders)?.clone();
+        let id = *self.images.get(&path)?;
+        self.shown_slides.insert(source, path);
+        Some((id, false))
     }
 
     /// A video's end (FB-29): fading to clear lowers its opacity, fading to
     /// black darkens it, over the fade before its cut-off point.
-    fn video_end(&mut self, source: &Source, theme: ThemeId, layer: &mut Layer) {
+    fn video_end(&mut self, project: &Project, source: &Source, theme: ThemeId, layer: &mut Layer) {
         let SourceKind::Video {
             looping, playback, ..
         } = &source.kind
@@ -706,7 +845,7 @@ impl Renderer {
         let Some(duration) = self.video_lengths.get(&(source.id, theme)).copied() else {
             return;
         };
-        let state = self.live.media(source.id);
+        let state = probs_core::live::media_state(project, &self.live, source.id, self.now_ms);
         let media_ms = state.media_ms(self.now_ms);
         let level = playback.end_level(duration, media_ms, *looping);
         if level < 1.0 {
@@ -758,16 +897,21 @@ impl Renderer {
         else {
             return None;
         };
-        let state = self.live.media(video);
+        let state = probs_core::live::media_state(project, &self.live, video, self.now_ms);
         let theme = source.theme_key(self.live.theme);
         let duration = *self.video_lengths.get(&(video, theme))?;
         let left = playback.left(duration, state.media_ms(self.now_ms), *looping);
         Some((left, state.playing))
     }
 
-    /// An image fitted inside an item's rectangle, centred.
-    fn fitted_image(&self, path: &Path, item: &SceneItem, opacity: f32) -> Option<Layer> {
-        let id = *self.images.get(path)?;
+    /// A texture fitted inside an item's rectangle, centred.
+    fn fitted(
+        &self,
+        id: TexId,
+        premultiplied: bool,
+        item: &SceneItem,
+        opacity: f32,
+    ) -> Option<Layer> {
         let [w, h] = self.compositor.size(id)?;
         let t = &item.transform;
         let scale = (t.width / w.max(1) as f32).min(t.height / h.max(1) as f32);
@@ -782,6 +926,7 @@ impl Renderer {
             rotation: t.rotation,
             opacity: item.opacity * opacity,
             blend: blend(item.blend),
+            premultiplied,
             ..Layer::texture(id, [0.0; 4])
         })
     }
@@ -799,6 +944,7 @@ impl Renderer {
             tint: [1.0; 4],
             opacity: item.opacity,
             blend: blend(item.blend),
+            premultiplied: false,
         };
         match &source.kind {
             SourceKind::Color => {
@@ -841,7 +987,7 @@ impl Renderer {
                     uv,
                     ..base(Content::Texture(id))
                 };
-                self.video_end(source, theme, &mut layer);
+                self.video_end(project, source, theme, &mut layer);
                 Some(layer)
             }
             SourceKind::VideoCountdown { video } => {

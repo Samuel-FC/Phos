@@ -56,6 +56,9 @@ pub struct Layer {
     pub tint: [f32; 4],
     pub opacity: f32,
     pub blend: Blend,
+    /// The texture holds premultiplied colour (a canvas drawn by the
+    /// compositor, such as a designed slide), not straight alpha.
+    pub premultiplied: bool,
 }
 
 impl Layer {
@@ -68,6 +71,7 @@ impl Layer {
             tint: linear(srgba),
             opacity: 1.0,
             blend: Blend::Normal,
+            premultiplied: false,
         }
     }
 
@@ -122,7 +126,7 @@ pub struct Compositor {
 
 /// Uniform stride: dynamic offsets must be 256-byte aligned.
 const STRIDE: u64 = 256;
-const LAYER_BYTES: usize = 64;
+const LAYER_BYTES: usize = 80;
 
 impl Compositor {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
@@ -579,6 +583,10 @@ impl Compositor {
                 canvas[1] as f32,
                 rotation,
                 layer.opacity.clamp(0.0, 1.0),
+                if layer.premultiplied { 1.0 } else { 0.0 },
+                0.0,
+                0.0,
+                0.0,
             ];
             for (j, v) in values.iter().enumerate() {
                 uniforms[start + j * 4..start + j * 4 + 4].copy_from_slice(&v.to_ne_bytes());

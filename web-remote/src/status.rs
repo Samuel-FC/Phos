@@ -24,6 +24,28 @@ pub struct Status {
     pub themes: Vec<Theme>,
     /// The theme on air.
     pub theme: String,
+    /// The slideshows, by name (FB-10).
+    pub slideshows: Vec<Slideshow>,
+}
+
+/// A slideshow: its slides by name, the one shown, whether it plays.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Slideshow {
+    pub id: String,
+    pub name: String,
+    pub slides: Vec<SlideName>,
+    /// The slide shown (in `slides`).
+    pub slide: Option<usize>,
+    pub playing: bool,
+    pub on_air: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SlideName {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -216,11 +238,15 @@ mod tests {
                 ],
                 "sections": [{"id": "x", "name": "Worship", "color": null, "collapsed": false}],
                 "lyrics": {"slides": [{"label": "V1", "text": "one", "color": "#3b82f6"}], "position": 0, "on_air": true,
-                    "playlist": [{"id": "e1", "title": "Opening"}, {"id": "e2", "title": "Closing"}], "entry": "e2"}
+                    "playlist": [{"id": "e1", "title": "Opening"}, {"id": "e2", "title": "Closing"}], "entry": "e2"},
+                "slideshows": [{"id": "p", "name": "Announcements", "slides": [{"id": "s", "name": "Welcome"}],
+                    "slide": 0, "playing": true, "on_air": false}]
             }"##,
         )
         .unwrap_or_default();
         assert_eq!(status.revision, 3);
+        assert_eq!(status.slideshows[0].slides[0].name, "Welcome");
+        assert_eq!(status.slideshows[0].slide, Some(0));
         assert_eq!(status.scene_state("a"), SceneState::Live);
         assert_eq!(status.scene_state("b"), SceneState::Cued);
         assert_eq!(status.scene_state("c"), SceneState::Idle);

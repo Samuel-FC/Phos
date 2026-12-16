@@ -203,15 +203,19 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-35 | Built-in elements in the library | Core Model | L (rc.16) | Every project has its built-in elements from the start; the library lists them (Text, Timer). |
 | FB-36 | Hide after x seconds | Render Engine | M (rc.17) | A layer fades out a set time after its scene went on air (a livestream banner for 30 s). Follow-up N (rc.18): its layer row greys out once it has faded. |
 | FB-37 | Web remote in Direct mode | UI/UX | M (rc.17) | The remote hides Transition All and the PREVIEW tag in Direct mode. |
-| FB-38 | Text additions | Core Model | O (rc.19) | Text can be empty; text from outside (a URL that ProBS fetches, or pushed through the API); padding in Text style ▸ Layout. |
-| FB-39 | Enter saves a rename | UI/UX | O (rc.19) | Return saves and closes every name popup, and Escape cancels. |
+| FB-38 | Text additions | Core Model | O (v0.9.0-rc.1) | Text can be empty; text from outside (a URL that ProBS fetches, or pushed through the API); padding in Text style ▸ Layout. |
+| FB-39 | Enter saves a rename | UI/UX | O (v0.9.0-rc.1) | Return saves and closes every name popup, and Escape cancels. |
+| FB-40 | Inspector keeps the clicked screen in view | UI/UX | P (after FB-10) | When a selection opens the Inspector, the columns scroll so the clicked screen's right edge meets the Inspector; nothing else moves. |
+| FB-41 | Dante audio: a Live sound element | Audio | Q (with L-03) | A "Live sound" element from any Mac sound input (Dante Virtual Soundcard), a channel pair, level and delay; heard on its screen's sound, NDI and stream while its scene is on air. |
+| FB-42 | Projects between Macs: media folder and path replace | Core Model | after Q | A media folder per Mac (paths inside saved relative to it), and a replace dialog for missing files plus File → Replace File Paths… (`project.replace_paths`, one undo). |
+| FB-43 | DeckLink: the screen unscaled at the top left of a standard mode | Outputs | P (after FB-10) | Place: Scaled to fit or Top left 1:1; with Top left, "Screen's" mode is the smallest that holds the screen (3072×1152@50 → 2160p50), rest black. |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
 |---|---|---|
 | L-01 | MCP server (rmcp), with tools generated from the Command schema | API & Control |
 | L-02 | Full audio mixer (inputs, faders, meters, filters, routing matrix) | Audio |
-| L-03 | Built-in RTMP/SRT streaming and recording (VideoToolbox) | Outputs |
+| L-03 | Built-in RTMP/SRT streaming and recording (VideoToolbox). **Brought forward (2026-12-16) into batch Q with FB-41:** RTMP(S) to YouTube as a Stream output with its own Start/Stop; no recording or SRT yet. Plan on the card. | Outputs |
 | L-04 | Windows port (DX12, Media Foundation, Windows updater) | Foundation |
 | L-05 | Stinger, slide and wipe transitions | Render Engine |
 | L-06 | Syphon output | Outputs |

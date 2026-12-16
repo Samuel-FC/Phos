@@ -5,7 +5,7 @@ import type { CompanionFeedbackDefinitions } from '@companion-module/base'
 import { sceneField, screenField } from './actions.js'
 import type ProbsInstance from './main.js'
 import type { ModuleSchema } from './main.js'
-import { matches, sceneOn, type Status } from './state.js'
+import { matches, sceneOn, slideShown, type Status } from './state.js'
 
 /** The app's own colours: red is on air, green is cued. */
 export const LIVE = 0xc62a2f
@@ -27,6 +27,16 @@ export function feedbackDefinitions(self: ProbsInstance, status: Status): Compan
 		allowCustom: true,
 	}
 	const findTimer = (wanted: string) => now().timers.find((t) => matches(t, wanted))
+	const slideshows = status.slideshows ?? []
+	const slideshow = {
+		id: 'slideshow',
+		type: 'dropdown' as const,
+		label: 'Slideshow',
+		choices: slideshows.map((s) => ({ id: s.id, label: s.name })),
+		default: slideshows[0]?.id ?? '',
+		allowCustom: true,
+	}
+	const slideNames = [...new Set(slideshows.flatMap((s) => s.slides.map((sl) => sl.name)))]
 	return {
 		scene_live: {
 			type: 'boolean',
@@ -67,6 +77,32 @@ export function feedbackDefinitions(self: ProbsInstance, status: Status): Compan
 			defaultStyle: { bgcolor: ACTIVE, color: WHITE },
 			options: [],
 			callback: () => now().bible.on_air,
+		},
+		slideshow_slide: {
+			type: 'boolean',
+			name: 'Slideshow shows a slide',
+			description: 'Lit while the slideshow shows the slide with this name.',
+			defaultStyle: { bgcolor: ACTIVE, color: WHITE },
+			options: [
+				slideshow,
+				{
+					id: 'slide',
+					type: 'dropdown',
+					label: 'Slide',
+					choices: slideNames.map((name) => ({ id: name, label: name })),
+					default: slideNames[0] ?? '',
+					allowCustom: true,
+				},
+			],
+			callback: ({ options }) => slideShown(now(), str(options, 'slideshow'), str(options, 'slide')),
+		},
+		slideshow_playing: {
+			type: 'boolean',
+			name: 'Slideshow moves on by itself',
+			defaultStyle: { bgcolor: CUED, color: WHITE },
+			options: [slideshow],
+			callback: ({ options }) =>
+				now().slideshows?.find((s) => matches(s, str(options, 'slideshow')))?.playing ?? false,
 		},
 		timer_running: {
 			type: 'boolean',

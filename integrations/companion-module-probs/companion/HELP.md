@@ -1,6 +1,6 @@
 # ProBS
 
-Controls [ProBS](https://github.com/Samuel-FC/ProBS): scenes on every screen, transitions, lyrics, Bible passages, timers and stage messages. Buttons light up when what they control is on air.
+Controls [ProBS](https://github.com/Samuel-FC/ProBS): scenes on every screen, transitions, lyrics, Bible passages, slideshows, timers and stage messages. Buttons light up when what they control is on air.
 
 ## Connecting
 
@@ -12,25 +12,26 @@ The connection status turns green once Companion has the first status from ProBS
 
 ## Presets
 
-Presets are built from the open ProBS project, and update when scenes, screens, timers, messages or themes change:
+Presets are built from the open ProBS project, and update when scenes, screens, timers, messages, themes or slideshows change:
 
 - **Scenes**: one button per scene, grouped like the scene list, in the scene's colour. Red while on air, green while cued.
 - **Transition**: Transition All, and a Take button per screen that shows the cued scene.
 - **Lyrics** and **Bible**: previous, next, clear, and a button that shows the text on screen (press for next); previous and next song or passage of the playlist, the Next button naming the one it selects.
 - **Timers**: start/stop with the time on the button (green while running, red at zero), and reset.
+- **Slideshows** (ProBS 0.9+): per slideshow, previous, play/pause with the slide shown on the button (green while it moves on by itself), next, and a button per slide, lit while it shows.
 - **Stage messages**: show each saved message, and hide.
 - **Themes**: a button per theme (when the project has themes), lit while on air.
 - **Panic**: black, logo, restore.
 
 ## Actions
 
-Scene take and cue (on its linked screens or one screen), Transition All, take a screen's cued scene, clear, panic and restore; lyrics next/previous/clear, show slide number or section, select a song; playlist next/previous song or Bible passage, select song or passage number (ProBS 0.8+; selecting shows nothing until a slide is shown); Bible show passage, next/previous/clear, show slide number; timers start, stop, start-or-stop, reset, add time; stage messages show, show text, hide; set theme (ProBS 0.8+). **Any ProBS command (JSON)** sends any command from the ProBS API docs.
+Scene take and cue (on its linked screens or one screen), Transition All, take a screen's cued scene, clear, panic and restore; lyrics next/previous/clear, show slide number or section, select a song; playlist next/previous song or Bible passage, select song or passage number (ProBS 0.8+; selecting shows nothing until a slide is shown); Bible show passage, next/previous/clear, show slide number; timers start, stop, start-or-stop, reset, add time; stage messages show, show text, hide; set theme (ProBS 0.8+); slideshow next, previous, show slide by name, play, pause, play-or-pause (ProBS 0.9+). **Any ProBS command (JSON)** sends any command from the ProBS API docs.
 
 Scenes, screens, timers and messages are stored by id, so buttons keep working after a rename. A name typed in a dropdown works too.
 
 ## Feedbacks
 
-Scene on air, scene cued, lyrics on screen, a lyrics slide on screen, Bible on screen, timer running, timer at zero, stage message on screen, theme on air, panic active, outputs on air.
+Scene on air, scene cued, lyrics on screen, a lyrics slide on screen, Bible on screen, timer running, timer at zero, stage message on screen, theme on air, a slideshow's slide shown, a slideshow playing, panic active, outputs on air.
 
 ## Variables
 
@@ -40,5 +41,6 @@ Scene on air, scene cued, lyrics on screen, a lyrics slide on screen, Bible on s
 - `message`, `presenting` (lyrics or bible), `outputs_engaged`, `theme` (the theme on air)
 - Per screen: `screen_<name>_program` and `screen_<name>_preview` (scene names)
 - Per timer: `timer_<name>` (the time as shown) and `timer_<name>_running`
+- Per slideshow: `slideshow_<name>_slide` (the name of the slide shown), `slideshow_<name>_position` ("2/5") and `slideshow_<name>_playing`
 
 Names become lower case with underscores: the screen "LED Wall" gives `screen_led_wall_program`.
