@@ -217,7 +217,11 @@ fn mcp(ui: &mut egui::Ui, view: &mut ApiView, port: u16) {
             egui::Label::new(RichText::new(&url).monospace().color(palette::TEXT)).selectable(true),
         )
         .on_hover_text(t("api-mcp-hint"));
-        if ui.button(t("copy")).on_hover_text(t("api-mcp-copy")).clicked() {
+        if ui
+            .button(t("copy"))
+            .on_hover_text(t("api-mcp-copy"))
+            .clicked()
+        {
             ui.ctx().copy_text(url.clone());
         }
     });
