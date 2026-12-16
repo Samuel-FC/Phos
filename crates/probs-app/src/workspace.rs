@@ -54,6 +54,7 @@ mod multi;
 mod paths;
 mod screen_header;
 mod screens;
+mod service_import;
 mod slides;
 
 pub(crate) use bible::open_bibles;
@@ -349,6 +350,12 @@ pub(crate) struct Workspace {
     /// This Mac's Bible library (`None` if it could not be opened).
     bibles: Option<Arc<probs_bible::Bibles>>,
     bible: bible::BibleView,
+    /// Where Voordienst and Vertaling are (FB-49); set by the shell from
+    /// Settings → Integrations.
+    pub(crate) addresses: crate::integrations::SharedAddresses,
+    /// The Voordienst and Vertaling import windows, when open (FB-49).
+    setlist_import: Option<service_import::SetlistImport>,
+    sermon_import: Option<service_import::SermonImport>,
 }
 
 impl Workspace {
@@ -425,6 +432,9 @@ impl Workspace {
             lyrics: lyrics::LyricsView::default(),
             bibles,
             bible: bible::BibleView::default(),
+            addresses: crate::integrations::SharedAddresses::default(),
+            setlist_import: None,
+            sermon_import: None,
         }
     }
 
@@ -3577,6 +3587,7 @@ impl Workspace {
         self.themes_window(ctx, snap);
         self.song_dialogs(ctx, snap);
         self.bible_dialogs(ctx, snap);
+        self.import_windows(ctx, snap);
         if let Some(duplicate) = self.duplicate.take() {
             self.duplicate_dialog(ctx, &snap.project, duplicate);
         }

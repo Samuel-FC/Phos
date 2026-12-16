@@ -782,6 +782,20 @@ pub enum Command {
         #[serde(default)]
         index: Option<usize>,
     },
+    /// Fills a playlist at once (FB-49: a Voordienst setlist, a sermon's
+    /// references from Vertaling): songs of this Mac's library (ids or
+    /// titles) or passages ("JHN 3:16-18"), in order, at the end or, with
+    /// `replace`, in place of everything the playlist holds. One undo step;
+    /// nothing changes when one of them cannot be found. Replies with the
+    /// new entries' ids, in `replies`.
+    #[serde(rename = "playlist.import")]
+    PlaylistImport {
+        #[serde(default)]
+        list: PlaylistKind,
+        items: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
+    },
     /// Takes an entry out of its playlist; the song stays in the library.
     #[serde(rename = "playlist.remove")]
     PlaylistRemove { entry: EntryId },
@@ -1011,6 +1025,7 @@ impl Command {
             self,
             Self::PlaylistAddSong { .. }
                 | Self::PlaylistAddPassage { .. }
+                | Self::PlaylistImport { .. }
                 | Self::PlaylistRemove { .. }
                 | Self::PlaylistMove { .. }
                 | Self::PlaylistSetArrangement { .. }

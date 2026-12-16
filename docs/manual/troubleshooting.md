@@ -67,6 +67,17 @@ ProBS shows these messages on the element's tile in the Elements tab and in the 
 
 **I changed an image, but the screen still shows the old one.** ProBS waits until the file is completely written and keeps the last good picture meanwhile. If the file is online-only in Dropbox, make it available offline.
 
+## Voordienst and Vertaling
+
+| Message | What to do |
+|---|---|
+| **Add your … API key in ProBS → Settings → Integrations** | Make a key in that app and paste it in **Settings → Integrations** (see the [Setup guide](setup-guide.md#voordienst-and-vertaling)). |
+| **… refused the API key** | The key was revoked or mistyped. Make a new one, paste it, and click **Test**. |
+| **Could not reach …** | The Mac is offline, the address is wrong, or the app is down. Check the **Address** and click **Test**. |
+| **Vertaling is still reading the sermon: try again in a minute** | A long sermon took more than 3 minutes. Click **Try Again** a little later. |
+
+**A song stays amber with "not in this Mac's library: skipped".** ProBS looks for a song with the same title, or Voordienst's original title, ignoring case, accents and punctuation. Import the song into the Song Library, or rename it to match, and open the window again.
+
 ## Projects from another Mac
 
 **The Missing files window opens.** The project uses files that aren't at the same place on this Mac. Click **Locate…** next to a folder and show where it is here: ProBS finds its files and the other missing files under the same place. To avoid this, set the same media folder (for example the church Dropbox) on every Mac in **Settings → Media**. See [The media folder](setup-guide.md#the-media-folder-and-moving-projects-between-macs).

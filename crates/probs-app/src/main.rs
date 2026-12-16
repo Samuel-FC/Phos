@@ -15,6 +15,8 @@ mod fonts;
 mod gpu;
 mod i18n;
 mod inputs;
+mod integrations;
+mod integrations_ui;
 mod licences;
 mod live_sound;
 mod logging;

@@ -13,7 +13,7 @@ use crate::ids::EntryId;
 use crate::model::{PassageEntry, PlaylistKind, Project, SongEntry};
 use crate::songs::{self, LyricsLive, SongLibrary};
 
-/// Applies `playlist.add_*`, `.remove`, `.move` and `.set_arrangement` to
+/// Applies `playlist.add_*`, `.import`, `.remove`, `.move` and `.set_*` to
 /// the project. Songs are looked up in `songs`; passages are read in the
 /// translation in use (`bible`).
 pub fn apply_edit(
@@ -55,6 +55,58 @@ pub fn apply_edit(
             let id = entry.id;
             insert(&mut lists.passages, *index, entry);
             Ok(Reply::created(id))
+        }
+        Command::PlaylistImport {
+            list,
+            items,
+            replace,
+        } => {
+            let ids = match list {
+                PlaylistKind::Songs => {
+                    let mut entries = Vec::with_capacity(items.len());
+                    for item in items {
+                        let song = songs::resolve_song(songs, &Ref(item.clone()))?;
+                        entries.push(SongEntry {
+                            id: EntryId::new(),
+                            song: song.id,
+                            title: song.title,
+                            arrangement: None,
+                        });
+                    }
+                    if *replace {
+                        lists.songs.clear();
+                    }
+                    let ids: Vec<EntryId> = entries.iter().map(|e| e.id).collect();
+                    lists.songs.extend(entries);
+                    ids
+                }
+                PlaylistKind::Passages => {
+                    let translation = bible::pick_translation(bibles, bible, None)?;
+                    let mut entries = Vec::with_capacity(items.len());
+                    for item in items {
+                        let reference = item.trim();
+                        let passage = bibles
+                            .passage(&translation, reference)
+                            .map_err(|e| CommandError::invalid(format!("{reference:?}: {e}")))?;
+                        entries.push(PassageEntry {
+                            id: EntryId::new(),
+                            reference: passage.spec.clone(),
+                            title: passage.title(),
+                            translation: None,
+                        });
+                    }
+                    if *replace {
+                        lists.passages.clear();
+                    }
+                    let ids: Vec<EntryId> = entries.iter().map(|e| e.id).collect();
+                    lists.passages.extend(entries);
+                    ids
+                }
+            };
+            Ok(Reply {
+                replies: ids.into_iter().map(Reply::created).collect(),
+                ..Reply::default()
+            })
         }
         Command::PlaylistRemove { entry } => {
             let before = lists.songs.len() + lists.passages.len();
@@ -664,5 +716,43 @@ mod tests {
         resync(&s.project, &OneBible, &mut s.bible, 0);
         assert_eq!(reads(&s), ("NBV".into(), Some("NBV".into())));
         assert!(!s.bible.own);
+    }
+
+    /// FB-49: a Voordienst setlist or a sermon's references fill a playlist
+    /// at once, in place of what it held or at the end; one unknown item
+    /// changes nothing.
+    #[test]
+    fn a_playlist_is_imported_at_once() {
+        let mut s = Service::new(&["Opening", "Closing", "Offering"]);
+        s.add(r#"{"type":"playlist.add_song","song":"Offering"}"#);
+        let reply = s
+            .edit(r#"{"type":"playlist.import","items":["closing","Opening"],"replace":true}"#)
+            .unwrap();
+        assert_eq!(reply.replies.len(), 2);
+        assert_eq!(s.songs(), ["Closing", "Opening"]);
+        s.edit(r#"{"type":"playlist.import","items":["Offering"]}"#)
+            .unwrap();
+        assert_eq!(s.songs(), ["Closing", "Opening", "Offering"]);
+        assert!(
+            s.edit(r#"{"type":"playlist.import","items":["Opening","Unknown"],"replace":true}"#)
+                .is_err()
+        );
+        assert_eq!(s.songs(), ["Closing", "Opening", "Offering"], "unchanged");
+
+        s.add(r#"{"type":"playlist.add_passage","reference":"Joh 3:16-17"}"#);
+        s.edit(
+            r#"{"type":"playlist.import","list":"passages","items":["JHN 3:16-17","Joh 3:16-17"],"replace":true}"#,
+        )
+        .unwrap();
+        let passages = &s.project.playlists.passages;
+        assert_eq!(passages.len(), 2);
+        assert_eq!(passages[0].reference, "JHN 3:16-17");
+        assert_eq!(passages[1].title, "Johannes 3:16-17");
+        assert!(
+            s.edit(r#"{"type":"playlist.import","list":"passages","items":["Nope 1"]}"#)
+                .is_err()
+        );
+        assert_eq!(s.project.playlists.passages.len(), 2, "unchanged");
+        assert_eq!(s.songs().len(), 3, "the song playlist is left alone");
     }
 }

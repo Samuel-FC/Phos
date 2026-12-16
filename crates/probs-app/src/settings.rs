@@ -27,6 +27,9 @@ pub(crate) struct Settings {
     /// This Mac's media folder (FB-42), e.g. the church Dropbox: projects
     /// record it, and paths under another Mac's media folder move here.
     pub(crate) media_folder: Option<PathBuf>,
+    /// Where Voordienst and Vertaling are (FB-49). Their keys are in the
+    /// Keychain.
+    pub(crate) integrations: crate::integrations::Addresses,
 }
 
 impl Default for Settings {
@@ -37,6 +40,7 @@ impl Default for Settings {
             check_automatically: true,
             api: ApiSettings::default(),
             media_folder: None,
+            integrations: crate::integrations::Addresses::default(),
         }
     }
 }
