@@ -304,9 +304,17 @@ pub enum Command {
     SlideshowNext { source: Ref },
     #[serde(rename = "slideshow.previous")]
     SlideshowPrevious { source: Ref },
-    /// Shows slide `slide` (counted from 0, in the slideshow's order).
+    /// Shows slide `slide`, counted from 0 in the order shown (each image
+    /// of a folder or images slide counts as one); or, with `name`, the
+    /// first image of the slide with that name or id (FB-10).
     #[serde(rename = "slideshow.go_to")]
-    SlideshowGoTo { source: Ref, slide: usize },
+    SlideshowGoTo {
+        source: Ref,
+        #[serde(default)]
+        slide: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Moves on by itself every interval (the default).
     #[serde(rename = "slideshow.play")]
     SlideshowPlay { source: Ref },

@@ -1043,6 +1043,76 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "slideshow");
 
+        // FB-10: a designed slide first, with a colour and a text layer, its
+        // own name and time, selected in the list; then in the slide editor.
+        let created = |json: serde_json::Value| -> String {
+            let command: probs_core::Command = serde_json::from_value(json).unwrap();
+            h.execute(command, probs_core::Origin::Ui)
+                .unwrap()
+                .created
+                .unwrap_or_default()
+        };
+        let source = show_id.to_string();
+        let slide: probs_core::ids::SlideId = created(serde_json::json!({
+            "type":"slideshow.slide_add","source":source,"at":0}))
+        .parse()
+        .unwrap();
+        created(
+            serde_json::json!({"type":"slideshow.item_create","source":source,
+            "slide":slide,"kind":{"type":"color"},"name":"Backdrop",
+            "props":{"color":{"color":"#203050"}}}),
+        );
+        created(
+            serde_json::json!({"type":"slideshow.item_create","source":source,
+            "slide":slide,"kind":{"type":"text"},"name":"Welcome text",
+            "props":{"text":{"text":"Welcome home"}}}),
+        );
+        created(
+            serde_json::json!({"type":"slideshow.slide_update","source":source,
+            "slide":slide,"name":"Welcome","time":{"ms":10000}}),
+        );
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_slide_for_test(show_id, slide);
+        }
+        show(&mut workspace, &mut new_updates(), "slideshow-slides");
+        let edited = probs_render::thread::EditTarget::Slide(show_id, slide);
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::Editor(Some(edited)))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while render
+            .editor
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|v| v.target != edited)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let view = render.editor.lock().unwrap().clone();
+        assert!(
+            view.as_ref().is_some_and(|v| v.target == edited),
+            "the slide is drawn for the editor"
+        );
+        painter
+            .borrow_mut()
+            .sync_editor(&gpu, view.as_ref(), &mut editor);
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.editor_canvas = editor.map(|e| (e.target, e.texture));
+            w.edit_slide_for_test(show_id, slide);
+        }
+        show(&mut workspace, &mut new_updates(), "slide-editor");
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::Editor(None))
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(show_id);
+        }
+
         // Timers & Messages, with a running countdown, a stopwatch, a saved
         // message on air, and a timer element selected (its Text style).
         for json in [

@@ -689,10 +689,19 @@ pub fn apply(
             let next = match command {
                 Command::SlideshowNext { .. } => state.jump(shown + 1, now, &steps),
                 Command::SlideshowPrevious { .. } => state.jump(shown - 1, now, &steps),
-                Command::SlideshowGoTo { slide, .. } => {
+                Command::SlideshowGoTo { slide, name, .. } => {
+                    let slide = match name {
+                        Some(name) => {
+                            let show = slideshow_mut(project, source)?;
+                            show.find(name)
+                                .and_then(|i| show.first_step(i, live.slide_facts.get(&id)))
+                                .ok_or_else(|| CommandError::not_found("slide", name))?
+                        }
+                        None => *slide,
+                    };
                     // The same round of slides as the one shown, so the
                     // change goes the short way.
-                    let target = i64::try_from(*slide).unwrap_or(0);
+                    let target = i64::try_from(slide).unwrap_or(0);
                     let target = match i64::try_from(steps.len()) {
                         Ok(count) if count > 0 => shown.div_euclid(count) * count + target,
                         _ => target,
@@ -3029,6 +3038,25 @@ mod tests {
             state.slide,
             "stays on the slide shown"
         );
+
+        // Go to a slide by name (remotes, FB-10): the first image of the
+        // folder is step 0, the designed slide after its 5 images is 5.
+        let welcome = f
+            .ok(r#"{"type":"slideshow.slide_add","source":"Photos"}"#)
+            .expect("added");
+        f.ok(&format!(
+            r#"{{"type":"slideshow.slide_update","source":"Photos","slide":"{welcome}","name":"Welcome"}}"#
+        ));
+        f.ok(r#"{"type":"slideshow.go_to","source":"Photos","name":" welcome "}"#);
+        let at = crate::live::slide_index(f.live.slideshow(show).slide, 6);
+        assert_eq!(at, Some(5));
+        f.ok(r#"{"type":"slideshow.go_to","source":"Photos","name":"Photos"}"#);
+        let at = crate::live::slide_index(f.live.slideshow(show).slide, 6);
+        assert_eq!(at, Some(0), "a folder slide is named after its folder");
+        let missing: Command =
+            serde_json::from_str(r#"{"type":"slideshow.go_to","source":"Photos","name":"Coffee"}"#)
+                .expect("valid");
+        assert!(f.run(missing).is_err());
     }
 
     #[test]

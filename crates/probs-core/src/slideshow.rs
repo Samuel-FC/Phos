@@ -90,6 +90,25 @@ impl Slide {
         }
     }
 
+    /// Its name as lists show it: its own, else its folder's, its one
+    /// image's, or "Slide n" (`index` counted from 0).
+    pub fn label(&self, index: usize) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
+        let file = |path: &Path| {
+            path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        };
+        match &self.content {
+            SlideContent::Folder { folder } => file(folder),
+            SlideContent::Images { files } if files.len() == 1 => file(&files[0]),
+            _ => format!("Slide {}", index + 1),
+        }
+    }
+
     /// The slide's layers (designed slides only).
     pub fn items(&self) -> &[SceneItem] {
         match &self.content {
@@ -180,6 +199,15 @@ impl Slideshow {
     /// How `slide` comes in.
     pub fn transition_of(&self, slide: &Slide) -> TransitionSpec {
         slide.transition.unwrap_or(self.transition)
+    }
+
+    /// The slide called `name` (its label, case and spaces aside) or with
+    /// that id: its index.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        let wanted = name.trim().to_lowercase();
+        self.slides.iter().enumerate().position(|(i, slide)| {
+            slide.id.to_string() == name.trim() || slide.label(i).trim().to_lowercase() == wanted
+        })
     }
 
     pub fn slide(&self, id: SlideId) -> Option<&Slide> {

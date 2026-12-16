@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 use crate::bible::RefStyle;
 use crate::command::Presenting;
 use crate::engine::Snapshot;
-use crate::ids::{EntryId, MessageId, SceneId, ScreenId, SectionId, SongId, ThemeId, TimerId};
+use crate::ids::{
+    EntryId, MessageId, SceneId, ScreenId, SectionId, SlideId, SongId, SourceId, ThemeId, TimerId,
+};
 use crate::live::Panic;
-use crate::model::{Mode, SceneSection, Theme, TimerKind};
+use crate::model::{Mode, SceneSection, SourceKind, Theme, TimerKind};
 use crate::props::Rgba;
 use crate::timers::{self, TimeFormat};
 
@@ -42,6 +44,31 @@ pub struct Status {
     /// The theme on air.
     #[serde(default)]
     pub theme: ThemeId,
+    /// The slideshows, by name (FB-10).
+    #[serde(default)]
+    pub slideshows: Vec<SlideshowStatus>,
+}
+
+/// A slideshow: its slides by name, the one shown and whether it plays.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SlideshowStatus {
+    pub id: SourceId,
+    pub name: String,
+    /// In the slideshow's order.
+    pub slides: Vec<SlideshowSlideStatus>,
+    /// The slide shown (in `slides`); `None` when it shows nothing.
+    pub slide: Option<usize>,
+    /// Moves on by itself.
+    pub playing: bool,
+    /// In a scene on some screen's program.
+    pub on_air: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SlideshowSlideStatus {
+    pub id: SlideId,
+    /// Its own name, else its folder's, its image's or "Slide n".
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -246,7 +273,49 @@ pub fn status(snapshot: &Snapshot, now_ms: u64, wall_ms: u64) -> Status {
         .chain(project.themes.iter().cloned())
         .collect(),
         theme: live.theme,
+        slideshows: slideshows(snapshot, now_ms),
     }
+}
+
+fn slideshows(snapshot: &Snapshot, now_ms: u64) -> Vec<SlideshowStatus> {
+    let project = &snapshot.project;
+    let live = &snapshot.live;
+    let mut shows: Vec<SlideshowStatus> = project
+        .sources
+        .values()
+        .filter_map(|source| {
+            let SourceKind::Slideshow(show) = &source.kind else {
+                return None;
+            };
+            let steps = show.timeline(live.slide_facts.get(&source.id));
+            let state = live.slideshow(source.id);
+            let pos = state.at(now_ms, &steps);
+            let on_air = project.screens.iter().any(|screen| {
+                live.screen(screen.id)
+                    .program
+                    .and_then(|scene| screen.instances.get(&scene))
+                    .is_some_and(|i| i.items.iter().any(|i| i.visible && i.source == source.id))
+            });
+            Some(SlideshowStatus {
+                id: source.id,
+                name: source.name.clone(),
+                slides: show
+                    .slides
+                    .iter()
+                    .enumerate()
+                    .map(|(i, slide)| SlideshowSlideStatus {
+                        id: slide.id,
+                        name: slide.label(i),
+                    })
+                    .collect(),
+                slide: crate::live::slide_index(pos.current, steps.len()).map(|i| steps[i].slide),
+                playing: state.playing,
+                on_air,
+            })
+        })
+        .collect();
+    shows.sort_by_key(|s| s.name.to_lowercase());
+    shows
 }
 
 fn lyrics(snapshot: &Snapshot) -> LyricsStatus {
@@ -398,5 +467,36 @@ mod tests {
         assert_eq!(status.bible, BibleStatus::default());
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["lyrics"]["song"]["title"], "Morning Light");
+    }
+
+    #[test]
+    fn slideshows_list_their_slides_by_name() {
+        let mut project = crate::model::Project::default();
+        let show = crate::slideshow::Slideshow::new(vec![
+            crate::slideshow::Slide::new(crate::slideshow::SlideContent::Designed {
+                items: Vec::new(),
+            }),
+            crate::slideshow::Slide::new(crate::slideshow::SlideContent::Folder {
+                folder: "/Media/Photos".into(),
+            }),
+        ]);
+        let source = crate::model::Source::new("Announcements", SourceKind::Slideshow(show));
+        let id = source.id;
+        project.sources.insert(id, source);
+        let snapshot = Snapshot {
+            project,
+            ..Snapshot::default()
+        };
+        let status = status(&snapshot, 1_000, 0);
+        let show = &status.slideshows[0];
+        assert_eq!(show.id, id);
+        let names: Vec<&str> = show.slides.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Slide 1", "Photos"]);
+        assert_eq!(
+            show.slide,
+            Some(0),
+            "the designed slide; the folder has no images yet"
+        );
+        assert!(show.playing && !show.on_air);
     }
 }

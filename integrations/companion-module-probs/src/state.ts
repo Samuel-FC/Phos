@@ -19,6 +19,19 @@ export interface Status {
 	themes?: ThemeStatus[]
 	/** The theme on air. */
 	theme?: string
+	/** The slideshows, by name (FB-10; absent before ProBS 0.9). */
+	slideshows?: SlideshowStatus[]
+}
+
+export interface SlideshowStatus {
+	id: string
+	name: string
+	/** In the slideshow's order: its own name, its folder's, or "Slide n". */
+	slides: { id: string; name: string }[]
+	/** The slide shown (in `slides`). */
+	slide: number | null
+	playing: boolean
+	on_air: boolean
 }
 
 export interface ThemeStatus {
@@ -189,6 +202,13 @@ export function variableDefinitions(status: Status): VariableDefinition[] {
 		defs.push({ id: `timer_${t}`, name: `Timer ${timer.name}: time shown` })
 		defs.push({ id: `timer_${t}_running`, name: `Timer ${timer.name}: running (true/false)` })
 	}
+	const shows = slugs(status.slideshows ?? [])
+	for (const show of status.slideshows ?? []) {
+		const s = shows.get(show.id)
+		defs.push({ id: `slideshow_${s}_slide`, name: `Slideshow ${show.name}: slide shown` })
+		defs.push({ id: `slideshow_${s}_position`, name: `Slideshow ${show.name}: slide number and count ("2/5")` })
+		defs.push({ id: `slideshow_${s}_playing`, name: `Slideshow ${show.name}: moves on by itself (true/false)` })
+	}
 	return defs
 }
 
@@ -247,7 +267,22 @@ export function variableValues(status: Status): VariableValues {
 		values[`timer_${t}`] = timer.text
 		values[`timer_${t}_running`] = timer.running
 	}
+	const shows = slugs(status.slideshows ?? [])
+	for (const show of status.slideshows ?? []) {
+		const s = shows.get(show.id)
+		values[`slideshow_${s}_slide`] = show.slide === null ? '' : (show.slides[show.slide]?.name ?? '')
+		values[`slideshow_${s}_position`] = position(show.slide, show.slides.length)
+		values[`slideshow_${s}_playing`] = show.playing
+	}
 	return values
+}
+
+/** Whether `slide` (a name or id) is the one `show` shows now. */
+export function slideShown(status: Status, show: string, slide: string): boolean {
+	const found = (status.slideshows ?? []).find((s) => matches(s, show))
+	if (!found || found.slide === null) return false
+	const current = found.slides[found.slide]
+	return current !== undefined && matches(current, slide)
 }
 
 /**
@@ -262,6 +297,7 @@ export function definitionKey(status: Status): string {
 		status.timers.map((t) => [t.id, t.name]),
 		status.messages.map((m) => [m.id, m.name]),
 		(status.themes ?? []).map((t) => [t.id, t.name]),
+		(status.slideshows ?? []).map((s) => [s.id, s.name, s.slides.map((sl) => sl.name)]),
 	])
 }
 

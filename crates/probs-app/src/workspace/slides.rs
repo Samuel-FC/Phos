@@ -37,16 +37,7 @@ struct SlideLayerDrag(ItemId);
 
 /// A slide's name: its own, else its folder's, its image's or "Slide n".
 pub(crate) fn slide_name(slide: &Slide, index: usize) -> String {
-    if let Some(name) = &slide.name {
-        return name.clone();
-    }
-    match &slide.content {
-        SlideContent::Folder { folder } => file_name(folder),
-        SlideContent::Images { files } if files.len() == 1 => file_name(&files[0]),
-        SlideContent::Images { .. } | SlideContent::Designed { .. } => {
-            tf("slide-default-name", &[("n", &(index + 1))])
-        }
-    }
+    slide.label(index)
 }
 
 fn file_name(path: &Path) -> String {
@@ -336,6 +327,7 @@ impl Workspace {
                     self.run(Command::SlideshowGoTo {
                         source: Ref::from(source),
                         slide: step,
+                        name: None,
                     });
                 }
             }

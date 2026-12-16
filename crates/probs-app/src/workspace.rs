@@ -434,6 +434,28 @@ impl Workspace {
         self.selected_source
     }
 
+    /// Selects a slide of a slideshow (its settings in the Inspector), for
+    /// the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn select_slide_for_test(
+        &mut self,
+        source: SourceId,
+        slide: probs_core::ids::SlideId,
+    ) {
+        self.select_source_for_test(source);
+        self.selected_slide = Some((source, slide));
+    }
+
+    /// Opens a designed slide in the canvas editor, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn edit_slide_for_test(
+        &mut self,
+        source: SourceId,
+        slide: probs_core::ids::SlideId,
+    ) {
+        self.open_slide_editor(source, slide);
+    }
+
     /// Selects an element and closes the canvas editor, for the UI snapshot
     /// test.
     #[cfg(test)]
