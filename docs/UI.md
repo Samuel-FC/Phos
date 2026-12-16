@@ -150,6 +150,11 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Inspector → Input:** a camera's device and **format** ("Device default", or e.g. "1920×1080 · 50 fps"); a capture's display or window and **Show pointer**; an NDI input's source. Below it, the state: a green dot with the picture size when live, or Starting…, No signal, Not connected, Camera / Screen Recording access is off (with **Open System Settings**), NDI Runtime not installed (with **Download…**), Not in a scene (an input runs while it is placed in a scene). Choosing another device renames an element still named after the old one.
 - **NDI out:** a screen's settings have **Add NDI** (once per screen): the output is "NDI · ProBS – <screen>", engaged and disengaged like a display; on air it shows how many receivers watch.
 
+## Implemented (FB-10b: slide tiles, v0.9.0-rc.6)
+- **Inspector of a slideshow → SLIDES:** a grid of tiles, as many to a row as fit (at least 104 pt each), at the slideshow's aspect. Each tile shows the slide's picture (a designed slide as designed; a folder or images slide's first image), its number top left, its name and its time below. The slide on air has a red edge and a red number; the selected one a blue edge. Hover shows its kind, time and what a click does.
+- Click shows the slide and selects it, double-click edits a designed slide, right-click opens its menu, and a drag reorders (a blue line left or right of the tile shows where it goes).
+- Past 60 slides the rest show as rows (number, name, kind and time).
+
 ## Implemented (L-02: a strip per sound source, v0.9.0-rc.5)
 - **Audio tab:** after the screens' strips and a divider, a strip for each element with sound, in library order: its name, kind (and "· playing" while it sounds somewhere), a meter, a level fader (−60 to +12 dB, double-click for 0 dB), the level in dB and **Mute** (red when on; the meter keeps showing the input so a muted mic can be checked). Live sound and inputs also have **Delay** (ms). Without such elements a line explains which elements get a strip.
 - The strip and the Inspector's Sound controls (FB-41) are the same setting (`source.set_sound`), so the API, Companion and the web remote see one value.
@@ -177,7 +182,7 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Edit Slide:** the canvas editor at the slideshow's size: "Edit Slide · Announcements · 1. Welcome · 1920×1080", ON AIR while that slide is live, ‹ › to step to the designed slide before or after, Safe areas, Snap and Done. Its LAYERS have eye, lock, drag to restack and a right-click menu (Rename…, format, Bring Forward, Send Backward, Remove Layer), and a **+** like a scene's (no slideshow inside a slide). Library elements and files from Finder can be dropped on the layers or the canvas (folders are skipped there). A selected layer shows in the Inspector like a scene's layer.
 - **On air:** each slide's videos start from their cut-in point when the slide comes up; the next slide's videos and live inputs are opened ahead. Themes change nothing on a slideshow.
 - **Web remote and Companion:** a SLIDESHOWS panel on the remote (per slideshow: the slide shown, ◀ Prev, Play/Pause, Next ▶, and a chip per slide, lit while shown). Companion: actions next, previous, show slide by name, play, pause, play or pause; feedbacks "Slideshow shows a slide" and "Slideshow moves on by itself"; variables `slideshow_<name>_slide`, `_position`, `_playing`; a preset page per slideshow.
-- *Not yet:* slide thumbnails in the Inspector (the rows show number, name, kind and time).
+- *Since rc.5 (FB-10b):* the slides show as tiles (see below).
 
 ## Implemented (feedback batch O, v0.9.0-rc.1)
 - **Empty text (FB-38):** a text element's text, and a layer's text override, can be cleared. Then nothing shows.

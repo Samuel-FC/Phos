@@ -287,6 +287,11 @@ pub(crate) struct Workspace {
     pub(crate) editor_canvas: Option<(EditTarget, egui::TextureId)>,
     /// The images of each slideshow folder, in show order.
     pub(crate) slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
+    /// The slide tiles' pictures as the render thread draws them (FB-10b):
+    /// the slideshow, and a texture per slide.
+    pub(crate) slide_tiles: Option<(SourceId, HashMap<probs_core::ids::SlideId, egui::TextureId>)>,
+    /// The slideshow whose slides the Inspector showed this frame.
+    tiles_shown: Option<SourceId>,
     /// The slide whose settings the Inspector shows (FB-10).
     selected_slide: Option<(SourceId, probs_core::ids::SlideId)>,
     /// The length of each played video, or why it does not play.
@@ -373,6 +378,8 @@ impl Workspace {
             displays: Vec::new(),
             canvas_editor: None,
             editor_canvas: None,
+            slide_tiles: None,
+            tiles_shown: None,
             slide_folders: HashMap::new(),
             selected_slide: None,
             video_status: HashMap::new(),
@@ -438,6 +445,11 @@ impl Workspace {
     /// The scene or slide the canvas editor shows, for the render thread.
     pub(crate) fn editor_target(&self) -> Option<EditTarget> {
         self.canvas_editor.as_ref().map(|e| e.target)
+    }
+
+    /// The slideshow whose slide tiles the Inspector shows (FB-10b).
+    pub(crate) fn slide_tiles_target(&self) -> Option<SourceId> {
+        self.tiles_shown
     }
 
     fn open_editor(&mut self, screen: ScreenId, scene: SceneId) {
@@ -594,6 +606,7 @@ impl Workspace {
         self.files_begin(ui.ctx());
         self.shortcuts(ui.ctx(), &snap);
         self.toolbar(ui, &snap);
+        self.tiles_shown = None;
         self.inspector_rect = None;
         if self.inspector_visible(&snap) {
             let panel = egui::Panel::right("inspector")
