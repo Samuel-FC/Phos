@@ -1,6 +1,8 @@
 //! Sound in the workspace (M7-08): the Audio tab with a strip per screen
-//! (meter, fader, mute, its sound outputs), the thin meter beside each
-//! LIVE monitor, and an input's "Play its sound" in the Inspector.
+//! (meter, fader, mute, its sound outputs) and, beside them, a strip per
+//! element with sound (L-02: meter, level, mute, delay), the thin meter
+//! beside each LIVE monitor, and an input's "Play its sound" in the
+//! Inspector.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -234,8 +236,15 @@ impl Workspace {
         paint_meter(ui.painter(), rect, level);
     }
 
-    /// The Audio tab: a strip per screen, in column order.
+    /// The Audio tab: a strip per screen, in column order, then a strip per
+    /// element with sound, in library order (L-02).
     pub(super) fn audio_tab(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let sounding: Vec<&Source> = snap
+            .project
+            .sources
+            .values()
+            .filter(|s| s.kind.plays_sound())
+            .collect();
         egui::ScrollArea::horizontal()
             .id_salt("audio-strips")
             .show(ui, |ui| {
@@ -252,8 +261,117 @@ impl Workspace {
                                 });
                             });
                     }
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    if sounding.is_empty() {
+                        ui.vertical(|ui| {
+                            ui.set_width(220.0);
+                            ui.label(
+                                RichText::new(t("audio-sources-none"))
+                                    .small()
+                                    .color(palette::TEXT_DIM),
+                            );
+                        });
+                    }
+                    for source in sounding {
+                        egui::Frame::NONE
+                            .fill(palette::BG_PANEL)
+                            .stroke(egui::Stroke::new(1.0, palette::BORDER))
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(112.0);
+                                    self.source_strip(ui, source);
+                                });
+                            });
+                    }
                 });
             });
+        if let Some(after) = self.source_meters.next_look() {
+            ui.ctx().request_repaint_after(after);
+        }
+    }
+
+    /// An element's strip (L-02): name and kind, meter, level fader, mute,
+    /// and for live sound its delay (a file plays in step with its picture).
+    fn source_strip(&mut self, ui: &mut egui::Ui, source: &Source) {
+        let sound = source.sound;
+        let set = |gain_db, muted, delay_ms| Command::SourceSetSound {
+            source: Ref::from(source.id),
+            gain_db,
+            muted,
+            delay_ms,
+        };
+        ui.add(egui::Label::new(RichText::new(&source.name).strong()).truncate())
+            .on_hover_text(&source.name);
+        let level = self.source_meters.level(source.id);
+        ui.label(
+            RichText::new(if level.is_some() {
+                tf("audio-source-playing", &[("kind", &source.kind.label())])
+            } else {
+                source.kind.label().to_owned()
+            })
+            .small()
+            .color(palette::TEXT_DIM),
+        );
+        let height = (ui.available_height() - 74.0).clamp(60.0, 200.0);
+        ui.horizontal_top(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(12.0, height), Sense::hover());
+            paint_meter(ui.painter(), rect, level.unwrap_or([FLOOR_DB; 2]));
+            if let Some(gain) = fader(ui, sound.gain_db, height, !sound.muted) {
+                self.run(set(Some(gain), None, None));
+            }
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(format!("{:+.1} dB", sound.gain_db))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+                let muted = sound.muted;
+                let mute = egui::Button::new(RichText::new(t("audio-mute")).color(if muted {
+                    Color32::WHITE
+                } else {
+                    palette::TEXT
+                }))
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .fill(if muted {
+                    palette::LIVE
+                } else {
+                    palette::BG_HOVER
+                });
+                if ui.add(mute).clicked() {
+                    self.run(set(None, Some(!muted), None));
+                }
+            });
+        });
+        let live = !matches!(
+            source.kind,
+            SourceKind::Video { .. } | SourceKind::Audio { .. }
+        );
+        if live {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(t("sound-delay"))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+                let mut delay = sound.delay_ms;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut delay)
+                            .range(0..=SourceSound::MAX_DELAY_MS)
+                            .suffix(" ms")
+                            .speed(1.0),
+                    )
+                    .on_hover_text(t("sound-delay-hint"))
+                    .changed()
+                {
+                    self.run(set(None, None, Some(delay)));
+                }
+            });
+        }
     }
 
     fn audio_strip(&mut self, ui: &mut egui::Ui, snap: &Snapshot, screen: &Screen) {

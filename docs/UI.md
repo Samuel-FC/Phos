@@ -150,6 +150,10 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Inspector → Input:** a camera's device and **format** ("Device default", or e.g. "1920×1080 · 50 fps"); a capture's display or window and **Show pointer**; an NDI input's source. Below it, the state: a green dot with the picture size when live, or Starting…, No signal, Not connected, Camera / Screen Recording access is off (with **Open System Settings**), NDI Runtime not installed (with **Download…**), Not in a scene (an input runs while it is placed in a scene). Choosing another device renames an element still named after the old one.
 - **NDI out:** a screen's settings have **Add NDI** (once per screen): the output is "NDI · ProBS – <screen>", engaged and disengaged like a display; on air it shows how many receivers watch.
 
+## Implemented (L-02: a strip per sound source, v0.9.0-rc.5)
+- **Audio tab:** after the screens' strips and a divider, a strip for each element with sound, in library order: its name, kind (and "· playing" while it sounds somewhere), a meter, a level fader (−60 to +12 dB, double-click for 0 dB), the level in dB and **Mute** (red when on; the meter keeps showing the input so a muted mic can be checked). Live sound and inputs also have **Delay** (ms). Without such elements a line explains which elements get a strip.
+- The strip and the Inspector's Sound controls (FB-41) are the same setting (`source.set_sound`), so the API, Companion and the web remote see one value.
+
 ## Implemented (FB-42: projects between Macs, v0.9.0-rc.5)
 - **Settings → Media:** this Mac's media folder (Choose…, Clear), e.g. the church Dropbox. Set it on every Mac: a project saved on one opens on another with every file under it found.
 - **Missing files:** when a project opens with files that aren't on this Mac, a window lists the folders they were in with how many are missing ("12 missing") and **Locate…** per folder. The folder's new place fixes its files and every other missing file found in the same place under it ("16 files found"); the list updates. **Replace File Paths…** and **Not now** close it.
