@@ -211,6 +211,8 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-43 | DeckLink: the screen unscaled at the top left of a standard mode | Outputs | P (after FB-10) | Place: Scaled to fit or Top left 1:1; with Top left, "Screen's" mode is the smallest that holds the screen (3072×1152@50 → 2160p50), rest black. |
 | FB-44 | Scale to fit as the default for media | Render Engine | R (v0.9.0-rc.9) | New image and video layers take the media's own shape, fitted in the canvas; a per-layer Scale (Fit, Fill, Stretch; Fit for new media); Reset to Original restores proportions and rotation |
 | FB-45 | Alphabetical order | UI/UX | R (v0.9.0-rc.9) | Elements tab (built-ins first), Audio strips, From Library and pickers in natural A–Z order |
+| FB-46 | ↑/↓ between songs | Lyrics | S (v0.9.0-rc.10) | ↓/↑ next/previous song or passage with its first slide on air; `playlist.next`/`.previous` `show` |
+| FB-47 | Simpler web remote | API & Control | S (v0.9.0-rc.10) | Stream icon instead of Start/Stop; Slideshows tab with slide pictures (`/api/v1/slideshows/{s}/slides/{slide}/thumbnail.jpg`) |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

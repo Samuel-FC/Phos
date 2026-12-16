@@ -143,7 +143,7 @@ To show a song:
 
 1. Click the song in the playlist.
 2. Click the first slide. It appears on every screen with a lyrics element.
-3. Press **→**, **↓**, **Space** or **Page Down** for the next slide, and **←**, **↑** or **Page Up** for the previous one.
+3. Press **→**, **Space** or **Page Down** for the next slide, and **←** or **Page Up** for the previous one. Press **↓** for the next song in the playlist and **↑** for the previous one: its first slide goes on air at once. At the end of the playlist ↓ does nothing, so the slide on air stays.
 4. Click **Clear** to take the lyrics off.
 
 The arrow keys work anywhere in the window, except while you type in a field or work in the canvas editor. If they don't respond, press **Esc** first.
@@ -175,10 +175,10 @@ To show a passage:
 
 1. Click the passage in the playlist.
 2. Click a verse tile.
-3. Use the arrow keys, **Space** or the page keys to step through the verses.
+3. Use **→** and **←**, **Space** or the page keys to step through the verses. **↓** and **↑** go to the next or previous passage in the playlist, with its first verse on air.
 4. Click **Clear** to take it off.
 
-The arrow keys step whatever you showed last: the lyrics or the Bible.
+The arrow keys work on whatever you showed last: the lyrics or the Bible.
 
 **Add a passage:** click **+ Passage**. Type a reference such as `John 3:16-18`, `Ps 23` or `1 Kor 13` (English or Dutch book names). ProBS previews what it found, such as "John 3:16-18 · 3 verses". Press **Enter** or click **Add**. You can also search for words and click **+** next to a verse.
 
@@ -224,7 +224,7 @@ Below the tiles, each followed folder has a row "Follows Photos" with **Stop Fol
 
 Add layers with the **+** next to LAYERS or drop elements and files on the canvas, move and resize them, then click **Done** (or press **Esc**). A slideshow can't go on a slide: it is greyed out in the + menu. **ON AIR** warns that the slide is live and every change shows at once. The Inspector shows the selected layer, or the slideshow and the edited slide.
 
-The same slideshow shows the same slide on every screen. Themes don't change slideshows. The web remote and Companion can step slideshows too.
+The same slideshow shows the same slide on every screen. Themes don't change slideshows. The web remote (its **Slideshows** tab, with a picture of every slide) and Companion can step slideshows too.
 
 ## Timers and stage messages
 
@@ -378,8 +378,9 @@ Right-click a scene → **Duplicate…**. Type a name (left empty, the name ends
 | **⌘.** | Disengage All Outputs |
 | **⌘Z** / **⇧⌘Z** | Undo / Redo (when no text field is active) |
 | **⌥⌘I** | Show or hide the Inspector |
-| **→**, **↓**, **Space**, **Page Down** | Next lyrics slide or Bible verse (whichever you showed last) |
-| **←**, **↑**, **Page Up** | Previous lyrics slide or Bible verse |
+| **→**, **Space**, **Page Down** | Next lyrics slide or Bible verse (whichever you showed last) |
+| **←**, **Page Up** | Previous lyrics slide or Bible verse |
+| **↓** / **↑** | Next / previous song or passage in the playlist, with its first slide on air |
 | **Esc** | Leave a text field or control, so the keys above step slides again; close the canvas editor and most windows |
 | **⌘C** | Copy the selected layers |
 | **⌘V** | Paste them as the same elements |

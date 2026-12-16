@@ -3,6 +3,10 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
+- **FB-46 and FB-47 (session 12, 2026-12-16; v0.9.0-rc.10):** two more inbox cards.
+  - FB-46: ↓/↑ go to the next/previous song or passage with its first slide on air (`playlist.next`/`.previous` `show: true`, also in Companion). ← → step slides.
+  - FB-47: the web remote drops stream Start/Stop for a coloured stream icon top left. Slideshows move into a third tab: slideshows used in scenes in scene/screen/layer order (status `order`), the picked one with Prev/Play-Pause/Next and slide pictures from the new `GET /api/v1/slideshows/{s}/slides/{slide}/thumbnail.jpg` (render thread `SlideThumbnail`, images decoded on request through `WantedSlides`, per-slide `rev` in the status).
+  - Tests: `down_shows_the_next_songs_first_slide`, `slideshows_are_ordered_as_the_scenes_use_them`, golden `slide_thumbnails_show_the_slide`, the documented-routes test with a slideshow, and the remote's status test. Checked in headless Chrome at iPad and phone sizes against a demo API.
 - **FB-44 and FB-45 (session 12, 2026-12-16; v0.9.0-rc.9):** two new inbox cards, built after rc.8.
   - FB-44: new images and videos take their own shape, fitted and centred (the app reads the shape when placing). A per-layer **Scale** (Fit / Fill / Stretch; `keys::FIT`, Fit for new pictures, Stretch for older layers) and the element's Scale under Global defaults. **Reset to Original** (Inspector and right-click) restores proportions, rotation and crop, keeping the centre and width.
   - FB-45: the Elements tab and From Library show built-ins first, then A–Z (natural order). The Audio strips, timers, saved messages and timer pickers are A–Z.
@@ -102,6 +106,7 @@ See `REQUIREMENTS.md` §4.
 ## Session log
 
 ### Session 12 (2026-12-16): new account, inbox, FB-10 resumed
+- FB-46/FB-47 (inbox, after rc.9): Samuel chose ↓/↑ showing the first slide at once, and a tapped thumbnail going to its slide. Slide pictures need the slide's images decoded, which normally happens only for what is on air or in the Inspector, so the API host marks requested slides for the media thread (30 s) and the render thread waits up to 4 s for them. Samuel's ProBS was running on port 7070, so the remote was checked against a throwaway demo API on 7171 (not committed) with headless Chrome over the DevTools protocol.
 - FB-44/FB-45 (inbox, after rc.8): Samuel chose own shape fitted, Reset keeping the centre and width, built-ins first then A–Z with no sort menu. The picture's shape is read in the app at placement (ImageIO small decode or the video track), because the engine has no media access; commands from outside keep the whole-canvas box with the picture fitted. The UI test now searches for "logo" in the Elements tab, since A–Z moved its tile below the fold.
 - Slideshow feedback (inbox card): Samuel chose "Keep following" for folders and "Mini scene with the image" for image slides. Folder sync is a live command so it adds no undo steps; `known` keeps hand-deleted slides from returning and heals after an undo; a folder that doesn't exist is never synced. Slide images were named after their files and made "Logo" ambiguous in the UI test: name lookups now skip slide-only elements. Released as v0.9.0-rc.8.
 - L-01: MCP is Streamable HTTP on the API's port (no stdio), stateless, a tool per command (ADR-027). M8-05: `Release-As: 1.0.0` is how 1.0.0 will be asked for (before 1.0 a breaking change only bumps the minor version).

@@ -882,7 +882,8 @@ impl Renderer {
     }
 
     /// Whether every image on `slide` is decoded.
-    fn images_loaded(&self, project: &Project, slide: &Slide) -> bool {
+    /// Whether every image of `slide` is decoded.
+    pub fn images_loaded(&self, project: &Project, slide: &Slide) -> bool {
         slide.items().iter().all(
             |item| match project.sources.get(&item.source).map(|s| &s.kind) {
                 Some(SourceKind::Image { path }) => self.images.contains_key(path),

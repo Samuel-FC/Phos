@@ -1443,6 +1443,71 @@ fn thumbnails_are_the_program_scaled_down() {
     assert!(answer.recv().unwrap().is_none());
 }
 
+/// FB-47: the remote's picture of a slide, drawn by the render thread at
+/// the slideshow's shape, whether or not the slideshow is on air.
+#[test]
+fn slide_thumbnails_show_the_slide() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("skipped: no GPU");
+        return;
+    };
+    let engine = probs_core::Engine::start(
+        Project::default(),
+        None,
+        probs_core::EngineConfig::default(),
+    );
+    let handle = engine.handle();
+    let run = |json: &str| {
+        let command: Command = serde_json::from_str(json).unwrap();
+        handle.execute(command, probs_core::Origin::Api).unwrap()
+    };
+    run(r#"{"type":"source.create","name":"Show","kind":{"type":"slideshow"}}"#);
+    let slide = run(r#"{"type":"slideshow.slide_add","source":"Show"}"#)
+        .created
+        .unwrap();
+    run(&format!(
+        r##"{{"type":"slideshow.item_create","source":"Show","slide":"{slide}","kind":{{"type":"color"}},"props":{{"color":{{"color":"#00ff00"}}}},"transform":{{"x":0,"y":0,"width":960,"height":1080}}}}"##
+    ));
+    let source = handle
+        .snapshot()
+        .project
+        .sources
+        .values()
+        .find(|s| s.name == "Show")
+        .unwrap()
+        .id;
+    let render = probs_render::thread::RenderThread::start(device, queue, handle, Box::new(|| {}));
+    let ask = |slide: probs_core::ids::SlideId| {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::SlideThumbnail {
+                source,
+                slide,
+                width: 320,
+                reply,
+            })
+            .unwrap();
+        answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    let thumb = ask(slide.parse().unwrap()).expect("the slide exists");
+    assert_eq!([thumb.width, thumb.height], [320, 180]);
+    assert!(
+        near(pixel(&thumb.rgba, 320, 80, 90), [0, 255, 0, 255], 2),
+        "the colour layer"
+    );
+    assert!(
+        near(pixel(&thumb.rgba, 320, 240, 90), [0, 0, 0, 255], 2),
+        "black beside it"
+    );
+    assert!(
+        ask(probs_core::ids::SlideId::new()).is_none(),
+        "no such slide"
+    );
+}
+
 /// Taps (M7-04): a tapped screen's program comes back at full size, at once
 /// and after every change, without the render thread waiting on the reader.
 #[test]
