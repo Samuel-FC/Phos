@@ -214,6 +214,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-46 | ↑/↓ between songs | Lyrics | S (v0.9.0-rc.10) | ↓/↑ next/previous song or passage with its first slide on air; `playlist.next`/`.previous` `show` |
 | FB-47 | Simpler web remote | API & Control | S (v0.9.0-rc.10) | Stream icon instead of Start/Stop; Slideshows tab with slide pictures (`/api/v1/slideshows/{s}/slides/{slide}/thumbnail.jpg`) |
 | FB-48 | Vertical video upright | Inputs & Media | T (v0.9.0-rc.11) | Apply the video track's rotation (`Turn` from `preferredTransform`): upright size and frames |
+| FB-49 | Playlists from Voordienst and Vertaling | Lyrics, Bible, API & Control | U (v0.9.0-rc.12) | `playlist.import`; `integrations` (ureq clients, matching, 202 polling, `Job`); import windows; Settings → Integrations with Keychain keys (ADR-029) |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

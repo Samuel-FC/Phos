@@ -460,6 +460,8 @@ fn output_dot(ui: &mut egui::Ui, state: OutputState, streams: &[StreamView]) -> 
 pub(super) enum Icon {
     Link,
     Gear,
+    /// A round arrow: import a playlist (FB-49).
+    Refresh,
 }
 
 /// A small square button with a drawn icon; `active` fills it with the accent.
@@ -512,6 +514,28 @@ pub(super) fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::
             }
             painter.circle_filled(c, 5.2, color);
             painter.circle_filled(c, 2.1, background);
+        }
+        Icon::Refresh => {
+            // Most of a circle, clockwise from the top right, with an arrow
+            // head where it ends.
+            let radius = 6.0;
+            let (from, to) = (-FRAC_PI_4, -FRAC_PI_4 + 1.6 * PI);
+            let points: Vec<Pos2> = (0..=24)
+                .map(|i| c + Vec2::angled(from + (to - from) * i as f32 / 24.0) * radius)
+                .collect();
+            painter.add(Shape::line(points, Stroke::new(1.6, color)));
+            let tip = c + Vec2::angled(to) * radius;
+            let along = Vec2::angled(to + FRAC_PI_2);
+            let out = Vec2::angled(to);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    tip + along * 3.2,
+                    tip - along * 1.2 + out * 3.0,
+                    tip - along * 1.2 - out * 3.0,
+                ],
+                color,
+                Stroke::NONE,
+            ));
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)

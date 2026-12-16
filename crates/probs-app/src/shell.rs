@@ -167,8 +167,12 @@ impl App {
         });
         let mut ui = ui::UiState::new();
         ui.media_folder = media_folder;
+        let addresses: crate::integrations::SharedAddresses =
+            Arc::new(std::sync::RwLock::new(settings.integrations.clone()));
+        ui.addresses = Arc::clone(&addresses);
         let api = start_api(&handle, &api_host, &settings.api, &mut ui);
         let mut workspace = Workspace::new(handle, prefs, library, bibles);
+        workspace.addresses = addresses;
         workspace.dialog = notice;
         workspace.check_missing_files();
         ui.workspace = Some(workspace);

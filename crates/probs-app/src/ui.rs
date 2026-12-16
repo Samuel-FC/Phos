@@ -50,6 +50,9 @@ pub(crate) struct UiState {
     pub(crate) api: crate::api_ui::ApiView,
     /// This Mac's media folder, shared with the engine (FB-42).
     pub(crate) media_folder: probs_core::engine::MediaFolder,
+    /// Where Voordienst and Vertaling are (FB-49), shared with the
+    /// workspace's import windows.
+    pub(crate) addresses: crate::integrations::SharedAddresses,
 }
 
 /// The tabs of the Settings dialog, in order.
@@ -58,6 +61,7 @@ pub(crate) enum SettingsTab {
     #[default]
     RemoteControl,
     Media,
+    Integrations,
     Updates,
     #[cfg(target_os = "macos")]
     Permissions,
@@ -67,6 +71,7 @@ impl SettingsTab {
     pub(crate) const ALL: &[Self] = &[
         Self::RemoteControl,
         Self::Media,
+        Self::Integrations,
         Self::Updates,
         #[cfg(target_os = "macos")]
         Self::Permissions,
@@ -76,6 +81,7 @@ impl SettingsTab {
         match self {
             Self::RemoteControl => t("remote-control"),
             Self::Media => t("media"),
+            Self::Integrations => t("integrations"),
             Self::Updates => t("updates"),
             #[cfg(target_os = "macos")]
             Self::Permissions => t("permissions"),
@@ -141,6 +147,7 @@ pub(crate) fn show(
             &mut state.api,
             &mut state.settings_tab,
             &state.media_folder,
+            &state.addresses,
         );
         if !state.settings_open {
             state.api.closed();
@@ -157,6 +164,7 @@ fn settings_dialog(
     api: &mut crate::api_ui::ApiView,
     tab: &mut SettingsTab,
     media_folder: &probs_core::engine::MediaFolder,
+    addresses: &crate::integrations::SharedAddresses,
 ) -> bool {
     let mut keep_open = true;
     let response = egui::Modal::new(egui::Id::unique("probs.settings")).show(ctx, |ui| {
@@ -182,6 +190,9 @@ fn settings_dialog(
             match *tab {
                 SettingsTab::RemoteControl => crate::api_ui::section(ui, updates, api),
                 SettingsTab::Media => media_section(ui, updates, media_folder),
+                SettingsTab::Integrations => {
+                    crate::integrations_ui::section(ui, updates, addresses);
+                }
                 SettingsTab::Updates => update_dialog::settings_section(ui, updates),
                 #[cfg(target_os = "macos")]
                 SettingsTab::Permissions => {

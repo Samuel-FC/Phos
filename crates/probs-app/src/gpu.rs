@@ -1418,6 +1418,20 @@ mod tests {
             w.open_bible_windows_for_test("Ps 23");
         }
         show(&mut workspace, &mut new_updates(), "bible-windows");
+        // FB-49: a sermon's references from Vertaling.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.close_bible_windows_for_test();
+            w.open_sermon_import_for_test();
+        }
+        show(&mut workspace, &mut new_updates(), "import-vertaling");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.open_setlist_import_for_test();
+            w.show_tab_for_test(crate::workspace::Tab::Lyrics);
+        }
+        show(&mut workspace, &mut new_updates(), "import-voordienst");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.close_imports_for_test();
+        }
         if let Some(w) = workspace.workspace.as_mut() {
             w.open_song_library_for_test();
             w.show_tab_for_test(crate::workspace::Tab::Lyrics);
@@ -1901,6 +1915,7 @@ mod tests {
         for (tab, name) in [
             (ui::SettingsTab::RemoteControl, "settings-remote"),
             (ui::SettingsTab::Media, "settings-media"),
+            (ui::SettingsTab::Integrations, "settings-integrations"),
             (ui::SettingsTab::Updates, "settings-updates"),
             (ui::SettingsTab::Permissions, "settings-permissions"),
         ] {
