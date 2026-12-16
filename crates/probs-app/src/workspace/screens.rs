@@ -20,7 +20,7 @@ use probs_core::Snapshot;
 use probs_core::command::{Command, Ref};
 use probs_core::ids::{OutputId, ScreenId, SourceId};
 use probs_core::model::{FrameRate, Mode, ModeOverride, Screen, SourceKind};
-use probs_core::outputs::{OutputBinding, OutputTarget};
+use probs_core::outputs::{DeckLinkPlacement, OutputBinding, OutputTarget};
 use probs_platform_macos::audio::AudioDevice;
 
 use super::screen_header::OutputState;
@@ -859,11 +859,17 @@ fn output_state(
                     )
                     .on_hover_text(t("decklink-missed-hint"));
                 }
-                state_label(
-                    ui,
-                    &tf("decklink-playing", &[("mode", mode)]),
-                    palette::PREVIEW,
-                );
+                let mut shown = tf("decklink-playing", &[("mode", mode)]);
+                if matches!(
+                    binding.target,
+                    OutputTarget::DeckLink {
+                        placement: DeckLinkPlacement::TopLeft,
+                        ..
+                    }
+                ) {
+                    shown = tf("decklink-playing-top-left", &[("playing", &shown)]);
+                }
+                state_label(ui, &shown, palette::PREVIEW);
             }
             DeckLinkOutStatus::NoDriver(why) | DeckLinkOutStatus::Failed(why) => {
                 state_label(ui, why, palette::WARN);
@@ -982,6 +988,7 @@ fn add_buttons(
                             device: connector.id.clone(),
                             name: connector.name.clone(),
                             mode: String::new(),
+                            placement: DeckLinkPlacement::Fit,
                         },
                     });
                     ui.close();
@@ -1037,8 +1044,10 @@ fn add_buttons(
     );
 }
 
-/// A DeckLink output's video mode, on its row: the screen's (the one that
-/// fits its canvas and frame rate), or one the connector offers.
+/// A DeckLink output's video mode and placement, on its row: the screen's
+/// mode (the one that fits its canvas and frame rate, or with Top left the
+/// smallest that holds it) or one the connector offers; the screen scaled
+/// to fit, or 1:1 at the top left (FB-43).
 fn decklink_mode(
     ui: &mut egui::Ui,
     binding: &OutputBinding,
@@ -1046,22 +1055,29 @@ fn decklink_mode(
     screen: &Screen,
     commands: &mut Vec<Command>,
 ) {
-    let OutputTarget::DeckLink { device, name, mode } = &binding.target else {
+    let OutputTarget::DeckLink {
+        device,
+        name,
+        mode,
+        placement,
+    } = &binding.target
+    else {
         return;
     };
     let canvas = [screen.canvas.width, screen.canvas.height];
-    let fitting = decklink::output_mode(connector, "", canvas, screen.fps);
+    let fitting = decklink::output_mode(connector, "", *placement, canvas, screen.fps);
     let fitting = match fitting {
         Some(m) => m.name.as_str(),
         None => t("decklink-mode-none"),
     };
     let screens = tf("decklink-mode-screen", &[("mode", &fitting)]);
+    let playing = decklink::output_mode(connector, mode, *placement, canvas, screen.fps);
     let selected = if mode.is_empty() {
         screens.clone()
     } else {
-        decklink::output_mode(connector, mode, canvas, screen.fps)
-            .map_or_else(|| mode.clone(), |m| m.name.clone())
+        playing.map_or_else(|| mode.clone(), |m| m.name.clone())
     };
+    // Right to left: the placement goes left of the mode.
     let mut chosen: Option<String> = None;
     egui::ComboBox::from_id_salt(("decklink-mode", binding.id))
         .width(150.0)
@@ -1080,15 +1096,47 @@ fn decklink_mode(
         })
         .response
         .on_hover_text(t("decklink-mode-hint"));
-    if let Some(chosen) = chosen
-        && chosen != *mode
+    let mut placed = *placement;
+    let label = |p: DeckLinkPlacement| match p {
+        DeckLinkPlacement::Fit => t("decklink-place-fit"),
+        DeckLinkPlacement::TopLeft => t("decklink-place-top-left"),
+    };
+    egui::ComboBox::from_id_salt(("decklink-place", binding.id))
+        .width(110.0)
+        .selected_text(label(placed))
+        .show_ui(ui, |ui| {
+            for p in [DeckLinkPlacement::Fit, DeckLinkPlacement::TopLeft] {
+                ui.selectable_value(&mut placed, p, label(p));
+            }
+        })
+        .response
+        .on_hover_text(t("decklink-place-hint"));
+    if *placement == DeckLinkPlacement::TopLeft
+        && let Some(m) = playing
+        && (canvas[0] > m.width || canvas[1] > m.height)
     {
+        ui.label(
+            RichText::new(t("decklink-cut-off"))
+                .small()
+                .color(palette::WARN),
+        )
+        .on_hover_text(tf(
+            "decklink-cut-off-hint",
+            &[
+                ("screen", &format!("{}×{}", canvas[0], canvas[1])),
+                ("mode", &m.name),
+            ],
+        ));
+    }
+    let new_mode = chosen.unwrap_or_else(|| mode.clone());
+    if new_mode != *mode || placed != *placement {
         commands.push(Command::OutputUpdate {
             output: binding.id,
             target: OutputTarget::DeckLink {
                 device: device.clone(),
                 name: name.clone(),
-                mode: chosen,
+                mode: new_mode,
+                placement: placed,
             },
         });
     }

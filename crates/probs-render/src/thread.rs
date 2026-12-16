@@ -151,12 +151,14 @@ pub enum RenderMessage {
     /// (and the current one at once). A frame the receiver has no room for
     /// is skipped: the render thread never waits. With a `size` other than
     /// the screen's, the program is scaled to fit it (on the GPU), black
-    /// around it where the shapes differ.
+    /// around it where the shapes differ; or with `top_left` (FB-43) placed
+    /// pixel for pixel at the top left, black to the right and below.
     Tap {
         output: OutputId,
         screen: ScreenId,
         sink: Sender<TapFrame>,
         size: Option<[u32; 2]>,
+        top_left: bool,
     },
     Untap(OutputId),
     /// A screen's program at most `width` pixels wide (never larger than the
@@ -188,6 +190,8 @@ struct Tap {
     sink: Sender<TapFrame>,
     /// The size to read at, when not the screen's.
     size: Option<[u32; 2]>,
+    /// The program 1:1 at the top left of `size`, not scaled to fit it.
+    top_left: bool,
     /// The texture the program is scaled into, for `size`.
     scaled: Option<(TexId, [u32; 2])>,
     /// Read the current frame even if nothing was drawn (just tapped).
@@ -403,6 +407,7 @@ impl Loop {
                 screen,
                 sink,
                 size,
+                top_left,
             } => {
                 let old = self.taps.insert(
                     output,
@@ -410,6 +415,7 @@ impl Loop {
                         screen,
                         sink,
                         size: size.filter(|[w, h]| *w > 0 && *h > 0),
+                        top_left,
                         scaled: None,
                         fresh: true,
                         free: Vec::new(),
@@ -750,13 +756,18 @@ impl Loop {
                     let Some(view) = compositor.view(target).cloned() else {
                         continue;
                     };
+                    let rect = if tap.top_left {
+                        [0.0, 0.0, program[0] as f32, program[1] as f32]
+                    } else {
+                        fit(program, size)
+                    };
                     compositor.draw(
                         encoder,
                         &view,
                         crate::CANVAS_FORMAT,
                         size,
                         Some([0.0, 0.0, 0.0, 1.0]),
-                        &[crate::Layer::texture(screen.program, fit(program, size))],
+                        &[crate::Layer::texture(screen.program, rect)],
                     );
                     (target, size)
                 }

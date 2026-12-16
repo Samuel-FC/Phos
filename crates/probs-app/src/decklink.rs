@@ -3,7 +3,9 @@
 //! **Outputs.** Every engaged DeckLink output plays its screen's program
 //! out of its connector, in its mode: the one that fits the screen (same
 //! size and rate) unless the output names another. The render thread reads
-//! the program back at the mode's size (scaled on the GPU when it differs),
+//! the program back at the mode's size (scaled on the GPU when it differs,
+//! or with Top left, FB-43, placed 1:1 at the top left of the smallest mode
+//! that holds it),
 //! and the card's scheduled playback takes the newest picture each time it
 //! has shown a frame, so the card's clock paces the output. A picture is
 //! converted (to BGRA, or 4:2:2 where the card wants that) only when it
@@ -21,7 +23,7 @@ use crossbeam_channel::{Receiver, Sender};
 use probs_core::Snapshot;
 use probs_core::ids::{OutputId, ScreenId};
 use probs_core::model::FrameRate;
-use probs_core::outputs::OutputTarget;
+use probs_core::outputs::{DeckLinkPlacement, OutputTarget};
 use probs_decklink_sys::{
     DeckLink, Device, DisplayMode, FrameMut, LoadError, OpenError, Output, PixelFormat, VideoIn,
     convert,
@@ -73,16 +75,21 @@ impl Driver {
 }
 
 /// The mode an output plays: the one it names, else the one that fits its
-/// screen.
+/// screen (placed top left: the smallest one that holds it).
 pub(crate) fn output_mode<'a>(
     device: &'a Device,
     mode: &str,
+    placement: DeckLinkPlacement,
     canvas: [u32; 2],
     rate: FrameRate,
 ) -> Option<&'a DisplayMode> {
     if mode.is_empty() {
         let (num, den) = rate.ratio();
-        probs_decklink_sys::pick(
+        let pick = match placement {
+            DeckLinkPlacement::Fit => probs_decklink_sys::pick,
+            DeckLinkPlacement::TopLeft => probs_decklink_sys::pick_holding,
+        };
+        pick(
             &device.output_modes,
             canvas[0],
             canvas[1],
@@ -118,6 +125,7 @@ struct Key {
     screen: ScreenId,
     device: String,
     mode: String,
+    placement: DeckLinkPlacement,
     canvas: [u32; 2],
     rate: FrameRate,
 }
@@ -163,7 +171,13 @@ impl DeckLinkOutputs {
     pub(crate) fn follow(&mut self, snap: &Snapshot) -> bool {
         let mut wanted: HashMap<OutputId, Key> = HashMap::new();
         for binding in &snap.outputs.bindings {
-            let OutputTarget::DeckLink { device, mode, .. } = &binding.target else {
+            let OutputTarget::DeckLink {
+                device,
+                mode,
+                placement,
+                ..
+            } = &binding.target
+            else {
                 continue;
             };
             if !snap.live.engaged.contains(&binding.id) {
@@ -178,6 +192,7 @@ impl DeckLinkOutputs {
                     screen: screen.id,
                     device: device.clone(),
                     mode: mode.clone(),
+                    placement: *placement,
                     canvas: [screen.canvas.width, screen.canvas.height],
                     rate: screen.fps,
                 },
@@ -227,7 +242,7 @@ impl DeckLinkOutputs {
         let Some(device) = devices.iter().find(|d| d.id == key.device) else {
             return failed(DeckLinkOutStatus::NotConnected);
         };
-        let Some(mode) = output_mode(device, &key.mode, key.canvas, key.rate) else {
+        let Some(mode) = output_mode(device, &key.mode, key.placement, key.canvas, key.rate) else {
             return failed(DeckLinkOutStatus::Failed(format!(
                 "{} has no {} mode",
                 device.name, key.mode
@@ -240,6 +255,7 @@ impl DeckLinkOutputs {
             screen: key.screen,
             sink,
             size: Some([mode.width, mode.height]),
+            top_left: key.placement == DeckLinkPlacement::TopLeft,
         });
         let mut filler = Filler::new(frames);
         let fill = Box::new(move |frame: &mut FrameMut<'_>| filler.fill(frame));
@@ -408,7 +424,8 @@ mod tests {
             detects_input_format: true,
         };
         let code = |mode: &str, canvas, rate| {
-            output_mode(&device, mode, canvas, rate).map(DisplayMode::fourcc)
+            output_mode(&device, mode, DeckLinkPlacement::Fit, canvas, rate)
+                .map(DisplayMode::fourcc)
         };
         assert_eq!(
             code("", [1920, 1080], FrameRate::Fps50).as_deref(),
@@ -427,6 +444,15 @@ mod tests {
             Some("4k50")
         );
         assert_eq!(code("Hp60", [1920, 1080], FrameRate::Fps50), None);
+        // FB-43: a 3072×1152 LED wall placed top left plays 2160p50.
+        let top_left = output_mode(
+            &device,
+            "",
+            DeckLinkPlacement::TopLeft,
+            [3072, 1152],
+            FrameRate::Fps50,
+        );
+        assert_eq!(top_left.map(DisplayMode::fourcc).as_deref(), Some("4k50"));
     }
 
     #[test]
