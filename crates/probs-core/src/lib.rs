@@ -20,6 +20,7 @@ pub mod ids;
 pub mod live;
 pub mod model;
 pub mod outputs;
+pub mod paths;
 pub mod persist;
 pub mod playlist;
 pub mod props;

@@ -25,6 +25,8 @@ pub(crate) enum MenuAction {
     Open,
     Save,
     SaveAs,
+    /// File → Replace File Paths… (FB-42).
+    ReplacePaths,
     /// View → Studio / Direct: the project's mode (FB-12).
     ModeStudio,
     ModeDirect,
@@ -39,11 +41,12 @@ pub(crate) enum MenuAction {
 }
 
 impl MenuAction {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::New,
         Self::Open,
         Self::Save,
         Self::SaveAs,
+        Self::ReplacePaths,
         Self::ModeStudio,
         Self::ModeDirect,
         Self::EngageOutputs,
@@ -63,6 +66,7 @@ impl MenuAction {
             Self::Open => "probs.open",
             Self::Save => "probs.save",
             Self::SaveAs => "probs.save-as",
+            Self::ReplacePaths => "probs.replace-paths",
             Self::ModeStudio => "probs.mode-studio",
             Self::ModeDirect => "probs.mode-direct",
             Self::EngageOutputs => "probs.engage-outputs",
@@ -152,6 +156,8 @@ impl AppMenu {
                         Code::KeyS,
                     )),
                 ),
+                &separator(),
+                &MenuAction::ReplacePaths.item("Replace File Paths…", None),
             ],
         )?;
 

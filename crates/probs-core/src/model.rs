@@ -47,6 +47,11 @@ pub struct Project {
     /// The themes besides the default one, in menu order (FB-20).
     #[serde(default)]
     pub themes: Vec<Theme>,
+    /// The media folder of the Mac that saved the file (FB-42): opening it
+    /// on a Mac with another media folder moves the paths under this one
+    /// there ([`crate::persist::load_on_this_mac`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_folder: Option<PathBuf>,
 }
 
 /// A theme (FB-20): a named look, such as "Sermon". Image, video and
@@ -140,6 +145,7 @@ impl Default for Project {
             settings: ProjectSettings::default(),
             playlists: Playlists::default(),
             themes: Vec::new(),
+            media_folder: None,
         }
     }
 }

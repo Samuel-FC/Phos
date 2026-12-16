@@ -45,6 +45,8 @@ pub(crate) struct UiState {
     pub(crate) api_status: Option<String>,
     /// Settings → Remote control.
     pub(crate) api: crate::api_ui::ApiView,
+    /// This Mac's media folder, shared with the engine (FB-42).
+    pub(crate) media_folder: probs_core::engine::MediaFolder,
 }
 
 /// The tabs of the Settings dialog, in order.
@@ -52,6 +54,7 @@ pub(crate) struct UiState {
 pub(crate) enum SettingsTab {
     #[default]
     RemoteControl,
+    Media,
     Updates,
     #[cfg(target_os = "macos")]
     Permissions,
@@ -60,6 +63,7 @@ pub(crate) enum SettingsTab {
 impl SettingsTab {
     pub(crate) const ALL: &[Self] = &[
         Self::RemoteControl,
+        Self::Media,
         Self::Updates,
         #[cfg(target_os = "macos")]
         Self::Permissions,
@@ -68,6 +72,7 @@ impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
             Self::RemoteControl => t("remote-control"),
+            Self::Media => t("media"),
             Self::Updates => t("updates"),
             #[cfg(target_os = "macos")]
             Self::Permissions => t("permissions"),
@@ -127,8 +132,13 @@ pub(crate) fn show(
         state.licences_open = crate::licences::dialog(ui.ctx());
     }
     if state.settings_open {
-        state.settings_open =
-            settings_dialog(ui.ctx(), updates, &mut state.api, &mut state.settings_tab);
+        state.settings_open = settings_dialog(
+            ui.ctx(),
+            updates,
+            &mut state.api,
+            &mut state.settings_tab,
+            &state.media_folder,
+        );
         if !state.settings_open {
             state.api.closed();
         }
@@ -143,6 +153,7 @@ fn settings_dialog(
     updates: &mut UpdateController,
     api: &mut crate::api_ui::ApiView,
     tab: &mut SettingsTab,
+    media_folder: &probs_core::engine::MediaFolder,
 ) -> bool {
     let mut keep_open = true;
     let response = egui::Modal::new(egui::Id::unique("probs.settings")).show(ctx, |ui| {
@@ -167,6 +178,7 @@ fn settings_dialog(
             ui.set_min_height(180.0);
             match *tab {
                 SettingsTab::RemoteControl => crate::api_ui::section(ui, updates, api),
+                SettingsTab::Media => media_section(ui, updates, media_folder),
                 SettingsTab::Updates => update_dialog::settings_section(ui, updates),
                 #[cfg(target_os = "macos")]
                 SettingsTab::Permissions => {
@@ -189,6 +201,46 @@ fn settings_dialog(
         );
     });
     keep_open && !response.should_close()
+}
+
+/// Settings → Media (FB-42): this Mac's media folder.
+fn media_section(
+    ui: &mut egui::Ui,
+    updates: &mut UpdateController,
+    shared: &probs_core::engine::MediaFolder,
+) {
+    ui.label(RichText::new(t("media-folder")).strong());
+    let current = updates.settings.media_folder.clone();
+    ui.horizontal(|ui| match &current {
+        Some(folder) => {
+            ui.label(RichText::new(folder.display().to_string()).monospace())
+                .on_hover_text(folder.display().to_string());
+        }
+        None => {
+            ui.label(RichText::new(t("media-folder-none")).color(palette::TEXT_DIM));
+        }
+    });
+    let mut chosen: Option<Option<std::path::PathBuf>> = None;
+    ui.horizontal(|ui| {
+        if ui.button(t("media-folder-choose")).clicked()
+            && let Some(folder) = rfd::FileDialog::new()
+                .set_title(t("media-folder"))
+                .pick_folder()
+        {
+            chosen = Some(Some(folder));
+        }
+        if current.is_some() && ui.button(t("media-folder-clear")).clicked() {
+            chosen = Some(None);
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new(t("media-folder-hint")).color(palette::TEXT_DIM));
+    if let Some(folder) = chosen {
+        *shared
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = folder.clone();
+        updates.set_media_folder(folder);
+    }
 }
 
 fn status_bar(

@@ -1709,6 +1709,33 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "audio");
 
+        // FB-42: a project from another Mac, its files missing here; then
+        // File → Replace File Paths….
+        if let Some(w) = &mut workspace.workspace {
+            w.show_missing_for_test(vec![
+                probs_core::paths::MissingFolder {
+                    folder: "/Users/samuel/Dropbox/Kerk/Media/Achtergronden".into(),
+                    missing: 12,
+                },
+                probs_core::paths::MissingFolder {
+                    folder: "/Users/samuel/Dropbox/Kerk/Media/Videos".into(),
+                    missing: 3,
+                },
+                probs_core::paths::MissingFolder {
+                    folder: "/Users/samuel/Pictures/Logos".into(),
+                    missing: 1,
+                },
+            ]);
+        }
+        show(&mut workspace, &mut new_updates(), "missing-files");
+        if let Some(w) = &mut workspace.workspace {
+            w.show_replace_paths_for_test(
+                "/Users/samuel/Dropbox",
+                "/Users/kerk/Library/CloudStorage/Dropbox",
+            );
+        }
+        show(&mut workspace, &mut new_updates(), "replace-paths");
+
         let mut settings = ui::UiState {
             settings_open: true,
             ..Default::default()
@@ -1717,10 +1744,13 @@ mod tests {
         let mut checked = new_updates();
         checked.settings.api.require_token = true;
         checked.settings.api.token = "5f0c2e9a8b7d4c13a6e1f0b2d3c4e5f6".into();
+        checked.settings.media_folder =
+            Some("/Users/kerk/Library/CloudStorage/Dropbox-Kerk/Media".into());
         checked.phase = Phase::UpToDate;
         checked.last_checked = std::time::Instant::now().checked_sub(Duration::from_secs(180));
         for (tab, name) in [
             (ui::SettingsTab::RemoteControl, "settings-remote"),
+            (ui::SettingsTab::Media, "settings-media"),
             (ui::SettingsTab::Updates, "settings-updates"),
             (ui::SettingsTab::Permissions, "settings-permissions"),
         ] {
