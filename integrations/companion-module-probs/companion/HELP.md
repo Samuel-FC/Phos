@@ -22,23 +22,24 @@ Presets are built from the open ProBS project, and update when scenes, screens, 
 - **Stage messages**: show each saved message, and hide.
 - **Themes**: a button per theme (when the project has themes), lit while on air.
 - **Panic**: black, logo, restore.
+- **Livestream** (ProBS 0.9+, when this Mac has a Stream output): GO LIVE (amber while it connects, red while live) and END STREAM, on separate buttons so one press never ends a stream by mistake.
 
 ## Actions
 
-Scene take and cue (on its linked screens or one screen), Transition All, take a screen's cued scene, clear, panic and restore; lyrics next/previous/clear, show slide number or section, select a song; playlist next/previous song or Bible passage, select song or passage number (ProBS 0.8+; selecting shows nothing until a slide is shown); Bible show passage, next/previous/clear, show slide number; timers start, stop, start-or-stop, reset, add time; stage messages show, show text, hide; set theme (ProBS 0.8+); slideshow next, previous, show slide by name, play, pause, play-or-pause (ProBS 0.9+). **Any ProBS command (JSON)** sends any command from the ProBS API docs.
+Scene take and cue (on its linked screens or one screen), Transition All, take a screen's cued scene, clear, panic and restore; lyrics next/previous/clear, show slide number or section, select a song; playlist next/previous song or Bible passage, select song or passage number (ProBS 0.8+; selecting shows nothing until a slide is shown); Bible show passage, next/previous/clear, show slide number; timers start, stop, start-or-stop, reset, add time; stage messages show, show text, hide; set theme (ProBS 0.8+); slideshow next, previous, show slide by name, play, pause, play-or-pause (ProBS 0.9+); livestream start and stop, every stream or one (ProBS 0.9+). **Any ProBS command (JSON)** sends any command from the ProBS API docs.
 
 Scenes, screens, timers and messages are stored by id, so buttons keep working after a rename. A name typed in a dropdown works too.
 
 ## Feedbacks
 
-Scene on air, scene cued, lyrics on screen, a lyrics slide on screen, Bible on screen, timer running, timer at zero, stage message on screen, theme on air, a slideshow's slide shown, a slideshow playing, panic active, outputs on air.
+Scene on air, scene cued, lyrics on screen, a lyrics slide on screen, Bible on screen, timer running, timer at zero, stage message on screen, theme on air, a slideshow's slide shown, a slideshow playing, panic active, outputs on air, livestream live, livestream connecting or reconnecting.
 
 ## Variables
 
 - `lyrics_current`, `lyrics_next`, `lyrics_song`, `lyrics_section`, `lyrics_position` ("3/12"), `lyrics_on_air`
 - `bible_text`, `bible_reference`, `bible_passage`, `bible_translation`, `bible_position`, `bible_on_air`
 - `playlist_song`, `playlist_song_next` (the song Next Song selects), `playlist_song_position` ("2/5"), and the same for `playlist_passage`
-- `message`, `presenting` (lyrics or bible), `outputs_engaged`, `theme` (the theme on air)
+- `message`, `presenting` (lyrics or bible), `outputs_engaged`, `theme` (the theme on air), `stream_state` (off, connecting, live or reconnecting)
 - Per screen: `screen_<name>_program` and `screen_<name>_preview` (scene names)
 - Per timer: `timer_<name>` (the time as shown) and `timer_<name>_running`
 - Per slideshow: `slideshow_<name>_slide` (the name of the slide shown), `slideshow_<name>_position` ("2/5") and `slideshow_<name>_playing`

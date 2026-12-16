@@ -5,7 +5,7 @@ import type { CompanionFeedbackDefinitions } from '@companion-module/base'
 import { sceneField, screenField } from './actions.js'
 import type ProbsInstance from './main.js'
 import type { ModuleSchema } from './main.js'
-import { matches, sceneOn, slideShown, type Status } from './state.js'
+import { matches, sceneOn, slideShown, streamState, type Status } from './state.js'
 
 /** The app's own colours: red is on air, green is cued. */
 export const LIVE = 0xc62a2f
@@ -27,6 +27,13 @@ export function feedbackDefinitions(self: ProbsInstance, status: Status): Compan
 		allowCustom: true,
 	}
 	const findTimer = (wanted: string) => now().timers.find((t) => matches(t, wanted))
+	const stream = {
+		id: 'stream',
+		type: 'dropdown' as const,
+		label: 'Stream',
+		choices: [{ id: '', label: 'Any stream' }, ...(status.streams ?? []).map((s) => ({ id: s.id, label: s.name }))],
+		default: '',
+	}
 	const slideshows = status.slideshows ?? []
 	const slideshow = {
 		id: 'slideshow',
@@ -166,6 +173,23 @@ export function feedbackDefinitions(self: ProbsInstance, status: Status): Compan
 			callback: ({ options }) => {
 				const wanted = str(options, 'screen')
 				return now().screens.some((s) => (wanted === '' || matches(s, wanted)) && s.panic !== null)
+			},
+		},
+		stream_live: {
+			type: 'boolean',
+			name: 'Livestream is live',
+			defaultStyle: { bgcolor: LIVE, color: WHITE },
+			options: [stream],
+			callback: ({ options }) => streamState(now(), str(options, 'stream')) === 'live',
+		},
+		stream_trying: {
+			type: 'boolean',
+			name: 'Livestream is connecting or reconnecting',
+			defaultStyle: { bgcolor: WARN, color: 0x000000 },
+			options: [stream],
+			callback: ({ options }) => {
+				const state = streamState(now(), str(options, 'stream'))
+				return state === 'connecting' || state === 'reconnecting'
 			},
 		},
 		outputs_engaged: {

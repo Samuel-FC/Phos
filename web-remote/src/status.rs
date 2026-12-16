@@ -26,6 +26,40 @@ pub struct Status {
     pub theme: String,
     /// The slideshows, by name (FB-10).
     pub slideshows: Vec<Slideshow>,
+    /// This Mac's livestreams (L-03).
+    pub streams: Vec<Stream>,
+}
+
+/// A livestream: whether it runs and how it is doing.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Stream {
+    pub id: String,
+    pub name: String,
+    pub streaming: bool,
+    pub report: Option<StreamReport>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct StreamReport {
+    /// "connecting", "live" or "reconnecting".
+    pub state: String,
+    pub error: String,
+}
+
+impl Stream {
+    /// "LIVE", "Connecting…", "Reconnecting" or "Off", and its CSS class.
+    pub fn state(&self) -> (&'static str, &'static str) {
+        if !self.streaming {
+            return ("Off", "off");
+        }
+        match self.report.as_ref().map(|r| r.state.as_str()) {
+            Some("live") => ("● LIVE", "live"),
+            Some("reconnecting") => ("Reconnecting…", "trying"),
+            _ => ("Connecting…", "trying"),
+        }
+    }
 }
 
 /// A slideshow: its slides by name, the one shown, whether it plays.
@@ -240,13 +274,19 @@ mod tests {
                 "lyrics": {"slides": [{"label": "V1", "text": "one", "color": "#3b82f6"}], "position": 0, "on_air": true,
                     "playlist": [{"id": "e1", "title": "Opening"}, {"id": "e2", "title": "Closing"}], "entry": "e2"},
                 "slideshows": [{"id": "p", "name": "Announcements", "slides": [{"id": "s", "name": "Welcome"}],
-                    "slide": 0, "playing": true, "on_air": false}]
+                    "slide": 0, "playing": true, "on_air": false}],
+                "streams": [{"id": "o", "name": "YouTube", "screen": "s1", "streaming": true,
+                    "report": {"state": "live", "since_ms": 5000}}]
             }"##,
         )
         .unwrap_or_default();
         assert_eq!(status.revision, 3);
         assert_eq!(status.slideshows[0].slides[0].name, "Welcome");
         assert_eq!(status.slideshows[0].slide, Some(0));
+        assert_eq!(status.streams[0].state(), ("● LIVE", "live"));
+        let mut stopped = status.streams[0].clone();
+        stopped.streaming = false;
+        assert_eq!(stopped.state().1, "off");
         assert_eq!(status.scene_state("a"), SceneState::Live);
         assert_eq!(status.scene_state("b"), SceneState::Cued);
         assert_eq!(status.scene_state("c"), SceneState::Idle);

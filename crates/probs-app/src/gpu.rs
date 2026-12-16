@@ -1389,6 +1389,10 @@ mod tests {
             serde_json::json!({"type":"output.add","screen":"LED wall","target":{
                 "type":"decklink","device":"1234ABCD-0","name":"DeckLink 8K Pro (1)"}}),
             serde_json::json!({"type":"output.engage","screen":"LED wall"}),
+            // L-03: a livestream on air for 12 minutes.
+            serde_json::json!({"type":"output.add","screen":"LED wall","target":{
+                "type":"stream","name":"YouTube","server":"rtmps://a.rtmps.youtube.com:443/live2"}}),
+            serde_json::json!({"type":"stream.start"}),
         ] {
             let command: probs_core::Command = serde_json::from_value(command).unwrap();
             h.execute(command, probs_core::Origin::Ui).unwrap();
@@ -1431,7 +1435,22 @@ mod tests {
             input_modes: modes.clone(),
             detects_input_format: true,
         };
+        let stream_output = h
+            .snapshot()
+            .outputs
+            .bindings
+            .iter()
+            .find(|b| matches!(b.target, probs_core::outputs::OutputTarget::Stream { .. }))
+            .unwrap()
+            .id;
         if let Some(w) = &mut workspace.workspace {
+            w.stream_status.insert(
+                stream_output,
+                crate::stream_out::StreamOutStatus::Live {
+                    since: std::time::Instant::now() - std::time::Duration::from_secs(754),
+                    kbps: 6120,
+                },
+            );
             w.ndi_installed = true;
             w.ndi_status.insert(
                 ndi_output,
@@ -1566,10 +1585,18 @@ mod tests {
                 }],
                 windows: None,
                 ndi_sources: None,
-                sound_inputs: vec![probs_platform_macos::audio::AudioDevice {
-                    uid: "studio-audio".into(),
-                    name: "Studio camera".into(),
-                }],
+                sound_inputs: vec![
+                    probs_platform_macos::audio::AudioDevice {
+                        uid: "studio-audio".into(),
+                        name: "Studio camera".into(),
+                        channels: 2,
+                    },
+                    probs_platform_macos::audio::AudioDevice {
+                        uid: "dvs".into(),
+                        name: "Dante Virtual Soundcard".into(),
+                        channels: 64,
+                    },
+                ],
                 decklink: crate::decklink::Driver::default(),
             });
             w.input_status.insert(
@@ -1602,6 +1629,39 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Elements);
         }
         show(&mut workspace, &mut new_updates(), "live-video");
+
+        // Live sound (FB-41): channels 3–4 of a Dante Virtual Soundcard, at
+        // -6 dB with 120 ms of delay, its meter moving.
+        for json in [
+            serde_json::json!({"type":"source.create","name":"Band (Dante)","kind":{
+                "type":"live_sound","input":"dvs","name":"Dante Virtual Soundcard","channels":[2,3]}}),
+            serde_json::json!({"type":"source.set_sound","source":"Band (Dante)","gain_db":-6,"delay_ms":120}),
+        ] {
+            h.execute(
+                serde_json::from_value(json).unwrap(),
+                probs_core::Origin::Ui,
+            )
+            .unwrap();
+        }
+        let band = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Band (Dante)")
+            .unwrap()
+            .id;
+        if let Some(w) = &mut workspace.workspace {
+            w.input_sound.insert(
+                band,
+                crate::inputs::SoundIn::Recording("Dante Virtual Soundcard".into()),
+            );
+            w.source_meters
+                .feed(std::collections::HashMap::from([(band, [0.5, 0.3])]));
+            w.select_source_for_test(band);
+            w.show_tab_for_test(crate::workspace::Tab::Elements);
+        }
+        show(&mut workspace, &mut new_updates(), "live-sound");
 
         // Multi-select (FB-18): two scenes picked in the first column, and
         // three text elements sharing one style editor.

@@ -3711,6 +3711,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-video-toolbox"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05bf9a3c14831a7d9641b0d81d87dd913ee238a012b2fde27db5a84b56f5df3e"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+]
+
+[[package]]
 name = "oco_ref"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4065,6 +4077,7 @@ dependencies = [
  "probs-ndi-sys",
  "probs-platform-macos",
  "probs-render",
+ "probs-stream",
  "probs-updater",
  "rfd",
  "semver",
@@ -4153,10 +4166,13 @@ version = "0.0.0"
 dependencies = [
  "block2 0.6.2",
  "cpal",
+ "crossbeam-channel",
  "dispatch2",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
  "objc2-av-foundation",
+ "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-media",
@@ -4164,9 +4180,11 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-image-io",
  "objc2-screen-capture-kit",
+ "objc2-video-toolbox",
  "png",
  "probs-media",
  "raw-window-handle",
+ "security-framework",
  "tracing",
 ]
 
@@ -4181,6 +4199,17 @@ dependencies = [
  "probs-core",
  "serde_json",
  "wgpu",
+]
+
+[[package]]
+name = "probs-stream"
+version = "0.0.0"
+dependencies = [
+ "crossbeam-channel",
+ "rustls",
+ "rustls-platform-verifier",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

@@ -518,6 +518,30 @@ pub enum Command {
         #[serde(default)]
         output: Option<OutputId>,
     },
+    /// Starts livestreams (L-03): one `output`, every livestream of a
+    /// `screen`, or all of them. They run apart from engaging.
+    #[serde(rename = "stream.start")]
+    StreamStart {
+        #[serde(default)]
+        screen: Option<Ref>,
+        #[serde(default)]
+        output: Option<OutputId>,
+    },
+    #[serde(rename = "stream.stop")]
+    StreamStop {
+        #[serde(default)]
+        screen: Option<Ref>,
+        #[serde(default)]
+        output: Option<OutputId>,
+    },
+    /// How a running livestream is doing (sent by the app; `null`: not
+    /// started yet).
+    #[serde(rename = "stream.report")]
+    StreamReport {
+        output: OutputId,
+        #[serde(default)]
+        report: Option<crate::outputs::StreamReport>,
+    },
     /// A screen's audio: gain in dB and mute (only the fields given).
     #[serde(rename = "screen.set_audio")]
     ScreenSetAudio {
@@ -551,6 +575,18 @@ pub enum Command {
         name: Option<String>,
         #[serde(default)]
         kind: Option<SourceKind>,
+    },
+    /// An element's sound (FB-41): level in dB, mute and a delay in ms that
+    /// lines it up with the picture (only the fields given).
+    #[serde(rename = "source.set_sound")]
+    SourceSetSound {
+        source: Ref,
+        #[serde(default)]
+        gain_db: Option<f32>,
+        #[serde(default)]
+        muted: Option<bool>,
+        #[serde(default)]
+        delay_ms: Option<u32>,
     },
     /// Sets a global default: every item without an override follows.
     #[serde(rename = "source.set_prop")]
@@ -890,7 +926,10 @@ impl Command {
             | Self::OutputUpdate { .. }
             | Self::OutputRemove { .. }
             | Self::OutputEngage { .. }
-            | Self::OutputDisengage { .. } => Effect::Outputs,
+            | Self::OutputDisengage { .. }
+            | Self::StreamStart { .. }
+            | Self::StreamStop { .. }
+            | Self::StreamReport { .. } => Effect::Outputs,
             _ => Effect::Document,
         }
     }

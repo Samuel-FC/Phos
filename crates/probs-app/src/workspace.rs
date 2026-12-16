@@ -293,6 +293,8 @@ pub(crate) struct Workspace {
     pub(crate) ndi_status: HashMap<OutputId, NdiOutStatus>,
     /// How each engaged DeckLink output is doing.
     pub(crate) decklink_status: HashMap<OutputId, DeckLinkOutStatus>,
+    /// How each started livestream is doing (L-03).
+    pub(crate) stream_status: HashMap<OutputId, crate::stream_out::StreamOutStatus>,
     /// The cameras, windows, NDI sources and DeckLink connectors the
     /// pickers offer.
     pub(crate) devices: Arc<Devices>,
@@ -308,6 +310,8 @@ pub(crate) struct Workspace {
     themes: themes::ThemesView,
     /// The sound meters (M7-08), fed by the shell every frame.
     pub(crate) meters: audio::Meters,
+    /// Each Live sound element's meter (FB-41), shown in its Inspector.
+    pub(crate) source_meters: audio::Meters<SourceId>,
     /// How each camera's sound is doing (M7-08).
     pub(crate) input_sound: HashMap<SourceId, crate::inputs::SoundIn>,
     /// Rows picked with Shift or ⌘ (FB-18).
@@ -368,6 +372,7 @@ impl Workspace {
             input_status: HashMap::new(),
             ndi_status: HashMap::new(),
             decklink_status: HashMap::new(),
+            stream_status: HashMap::new(),
             devices: Arc::default(),
             ndi_installed: false,
             wants_windows: false,
@@ -375,6 +380,7 @@ impl Workspace {
             quick_message: String::new(),
             themes: themes::ThemesView::default(),
             meters: audio::Meters::default(),
+            source_meters: audio::Meters::default(),
             input_sound: HashMap::new(),
             picks: multi::Picks::default(),
             library,
@@ -779,6 +785,7 @@ impl Workspace {
                     .on_hover_text(t("transition-default-hint"));
                     ui.add_space(8.0);
                     self.theme_picker(ui, snap);
+                    self.stream_indicator(ui, snap);
                     // To Black and To Logo are API-only now (FB-12); a panic
                     // started there can still be undone here.
                     let panicked = snap.live.screens.values().any(|s| s.panic.is_some());
@@ -823,6 +830,92 @@ impl Workspace {
                     });
                 });
             });
+    }
+
+    /// L-03: the livestreams in the toolbar, when there are any. "Go live"
+    /// starts them all; while one runs, a red "LIVE 12:34" (or how it is
+    /// trying) whose menu stops them after a confirm.
+    fn stream_indicator(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let streams: Vec<OutputId> = snap
+            .outputs
+            .bindings
+            .iter()
+            .filter(|b| {
+                matches!(b.target, OutputTarget::Stream { .. })
+                    && snap.project.screen(b.screen).is_some()
+            })
+            .map(|b| b.id)
+            .collect();
+        if streams.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        let running: Vec<OutputId> = streams
+            .iter()
+            .copied()
+            .filter(|id| snap.live.streaming.contains(id))
+            .collect();
+        if running.is_empty() {
+            if ui
+                .button(t("toolbar-go-live"))
+                .on_hover_text(t("toolbar-go-live-hint"))
+                .clicked()
+            {
+                self.run(Command::StreamStart {
+                    screen: None,
+                    output: None,
+                });
+            }
+            return;
+        }
+        use crate::stream_out::StreamOutStatus;
+        // The longest on air, else the first that is trying.
+        let live = running
+            .iter()
+            .filter_map(|id| match self.stream_status.get(id) {
+                Some(StreamOutStatus::Live { since, .. }) => Some(*since),
+                _ => None,
+            })
+            .min();
+        let (label, fill, text) = match live {
+            Some(since) => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(1));
+                let time = screens::stream_time(since.elapsed().as_secs());
+                (
+                    tf("toolbar-live", &[("time", &time)]),
+                    palette::LIVE,
+                    Color32::WHITE,
+                )
+            }
+            None => {
+                let waiting = running.iter().find_map(|id| self.stream_status.get(id));
+                let label = match waiting {
+                    Some(StreamOutStatus::NoKey) => t("stream-no-key"),
+                    Some(StreamOutStatus::Reconnecting(_)) => t("stream-reconnecting"),
+                    Some(StreamOutStatus::Failed(_)) => t("toolbar-stream-failed"),
+                    _ => t("stream-connecting"),
+                };
+                (format!("● {label}"), palette::WARN, Color32::BLACK)
+            }
+        };
+        let button = egui::Button::new(RichText::new(label).color(text).strong()).fill(fill);
+        egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+            ui.label(RichText::new(t("stream-stop-question")).strong());
+            let stop = egui::Button::new(
+                RichText::new(t("stream-stop-confirm"))
+                    .color(Color32::WHITE)
+                    .strong(),
+            )
+            .fill(palette::LIVE);
+            if ui.add(stop).clicked() {
+                self.run(Command::StreamStop {
+                    screen: None,
+                    output: None,
+                });
+                ui.close();
+            }
+        });
     }
 
     // ── Screen columns ─────────────────────────────────────────────────
@@ -2210,6 +2303,7 @@ impl Workspace {
                 self.media_file(ui, source);
                 self.theme_files(ui, project, source);
                 self.live_input(ui, source);
+                self.live_sound(ui, source);
                 self.video_controls(ui, project, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
                 self.component_info(ui, project, source);
@@ -2430,6 +2524,7 @@ impl Workspace {
         self.media_file(ui, source);
         self.theme_files(ui, project, source);
         self.live_input(ui, source);
+        self.live_sound(ui, source);
         self.video_controls(ui, project, live, source);
         self.slideshow(ui, live, source);
         self.component_info(ui, project, source);
@@ -2686,6 +2781,7 @@ impl Workspace {
             }
             OutputTarget::Ndi { .. } => self.ndi_installed,
             OutputTarget::DeckLink { device, .. } => self.devices.decklink.device(device).is_some(),
+            OutputTarget::Stream { .. } => true,
         }
     }
 
@@ -3558,7 +3654,10 @@ impl ElementFilter {
             ),
             Self::Image => matches!(kind, SourceKind::Image { .. }),
             Self::Video => matches!(kind, SourceKind::Video { .. }),
-            Self::Audio => matches!(kind, SourceKind::Audio { .. }),
+            Self::Audio => matches!(
+                kind,
+                SourceKind::Audio { .. } | SourceKind::LiveSound { .. }
+            ),
             Self::Slideshow => matches!(kind, SourceKind::Slideshow(_)),
             Self::Colour => matches!(kind, SourceKind::Color),
             Self::Timer => matches!(
@@ -3802,6 +3901,7 @@ fn kind_label(ui: &mut egui::Ui, kind: &SourceKind, text: String) {
         SourceKind::ScreenCapture { .. } => "capture-element-hint",
         SourceKind::NdiIn { .. } => "ndi-element-hint",
         SourceKind::NoInput { .. } => "live-video-element-hint",
+        SourceKind::LiveSound { .. } => "live-sound-element-hint",
         _ => return,
     };
     label.on_hover_text(t(hint));
@@ -4023,13 +4123,24 @@ pub(super) fn text_field(
     current: &str,
     blank: bool,
 ) -> Option<String> {
+    text_field_wide(ui, id, current, blank, 150.0)
+}
+
+/// [`text_field`] `width` points wide.
+pub(super) fn text_field_wide(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    current: &str,
+    blank: bool,
+    width: f32,
+) -> Option<String> {
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_owned());
     let response = ui.add(
         egui::TextEdit::singleline(&mut text)
             .id(id)
-            .desired_width(150.0),
+            .desired_width(width),
     );
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));

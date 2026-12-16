@@ -969,6 +969,37 @@ pub fn apply(
             }
             Reply::default()
         }
+        Command::SourceSetSound {
+            source,
+            gain_db,
+            muted,
+            delay_ms,
+        } => {
+            let id = resolve_source(project, source)?;
+            let source = project
+                .sources
+                .get_mut(&id)
+                .ok_or_else(|| CommandError::not_found("element", id))?;
+            if !source.kind.plays_sound() {
+                return Err(CommandError::invalid(format!(
+                    "{} has no sound",
+                    source.name
+                )));
+            }
+            if let Some(gain) = gain_db {
+                if !gain.is_finite() {
+                    return Err(CommandError::invalid("the gain must be a number"));
+                }
+                source.sound.gain_db = gain.clamp(-96.0, 24.0);
+            }
+            if let Some(muted) = muted {
+                source.sound.muted = *muted;
+            }
+            if let Some(delay) = delay_ms {
+                source.sound.delay_ms = (*delay).min(crate::model::SourceSound::MAX_DELAY_MS);
+            }
+            Reply::default()
+        }
         Command::SourceSetProp { source, key, value } => {
             let id = resolve_source(project, source)?;
             source_mut(project, id)?
@@ -1407,7 +1438,10 @@ pub fn apply(
         | Command::OutputUpdate { .. }
         | Command::OutputRemove { .. }
         | Command::OutputEngage { .. }
-        | Command::OutputDisengage { .. } => {
+        | Command::OutputDisengage { .. }
+        | Command::StreamStart { .. }
+        | Command::StreamStop { .. }
+        | Command::StreamReport { .. } => {
             return Err(CommandError::invalid(
                 "output commands are applied by the engine",
             ));
@@ -2822,6 +2856,62 @@ mod tests {
 
     /// FB-10: slides with their own layers, times and transitions, all by
     /// command (so undoable and in the API).
+    /// FB-41: a Live sound element plays the channels it names, with its
+    /// own level, mute and delay, on the screens where it is on air.
+    #[test]
+    fn live_sound_has_channels_a_level_and_a_delay() {
+        let mut f = Fixture::new();
+        f.ok(r#"{"type":"screen.create","name":"Stream"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Service"}"#);
+        f.ok(r#"{"type":"scene.create","name":"Break"}"#);
+        let dante: SourceId = f
+            .ok(r#"{"type":"source.create","name":"Dante","kind":{"type":"live_sound","input":"dvs","name":"Dante Virtual Soundcard","channels":[2,3]}}"#)
+            .expect("created")
+            .parse()
+            .expect("id");
+        let empty: SourceId = f
+            .ok(r#"{"type":"source.create","name":"Mic","kind":{"type":"live_sound"}}"#)
+            .expect("created")
+            .parse()
+            .expect("id");
+        assert!(matches!(
+            &f.project.sources[&empty].kind,
+            SourceKind::LiveSound { input, channels: [0, 1], .. } if input.is_empty()
+        ));
+        f.ok(r#"{"type":"source.set_sound","source":"Dante","gain_db":-6,"delay_ms":120}"#);
+        f.ok(r#"{"type":"source.set_sound","source":"Dante","muted":true,"delay_ms":5000}"#);
+        let sound = f.project.sources[&dante].sound;
+        assert_eq!(
+            (sound.gain_db, sound.muted, sound.delay_ms),
+            (-6.0, true, 1000)
+        );
+        assert!((sound.level() - 0.501).abs() < 0.01, "{}", sound.level());
+        f.ok(r#"{"type":"source.create","name":"Red","kind":{"type":"color"}}"#);
+        assert!(
+            f.run(
+                serde_json::from_str(r#"{"type":"source.set_sound","source":"Red","gain_db":-6}"#)
+                    .expect("json")
+            )
+            .is_err(),
+            "a colour has no sound"
+        );
+        // Written out only when set.
+        let json = serde_json::to_string(&f.project.sources[&empty]).expect("json");
+        assert!(!json.contains("\"sound\""), "{json}");
+        // On air with its scene only.
+        f.ok(r#"{"type":"item.add","screen":"Stream","scene":"Service","source":"Dante"}"#);
+        f.ok(r#"{"type":"scene.take","scene":"Service"}"#);
+        let stream = f.project.screens[0].id;
+        let on_air = crate::live::sound_on_air_by_screen(&f.project, &f.live);
+        assert!(on_air[&stream].contains(&dante));
+        f.ok(r#"{"type":"scene.take","scene":"Break"}"#);
+        if let Some(slot) = f.live.screens.get_mut(&stream) {
+            slot.transition = None;
+        }
+        let on_air = crate::live::sound_on_air_by_screen(&f.project, &f.live);
+        assert!(!on_air.get(&stream).is_some_and(|s| s.contains(&dante)));
+    }
+
     #[test]
     fn slides_are_built_by_commands() {
         use crate::slideshow::SlideTime;

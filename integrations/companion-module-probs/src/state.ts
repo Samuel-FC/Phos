@@ -21,6 +21,27 @@ export interface Status {
 	theme?: string
 	/** The slideshows, by name (FB-10; absent before ProBS 0.9). */
 	slideshows?: SlideshowStatus[]
+	/** This Mac's livestreams (L-03; absent before ProBS 0.9). */
+	streams?: StreamStatus[]
+}
+
+export interface StreamStatus {
+	id: string
+	name: string
+	screen: string
+	/** Started (stream.start) and not stopped. */
+	streaming: boolean
+	/** How it is doing while it runs. */
+	report?: { state: 'connecting' | 'live' | 'reconnecting'; since_ms: number; error?: string } | null
+}
+
+/** "off", "connecting", "live" or "reconnecting": the best of the streams named (all when `stream` is ""). */
+export function streamState(status: Status, stream = ''): 'off' | 'connecting' | 'live' | 'reconnecting' {
+	const running = (status.streams ?? []).filter((s) => s.streaming && (stream === '' || matches(s, stream)))
+	if (running.length === 0) return 'off'
+	if (running.some((s) => s.report?.state === 'live')) return 'live'
+	if (running.some((s) => s.report?.state === 'reconnecting')) return 'reconnecting'
+	return 'connecting'
 }
 
 export interface SlideshowStatus {
@@ -189,6 +210,7 @@ export function variableDefinitions(status: Status): VariableDefinition[] {
 		{ id: 'presenting', name: 'What next/previous steps through (lyrics or bible)' },
 		{ id: 'outputs_engaged', name: 'Outputs on air (true/false)' },
 		{ id: 'theme', name: 'Theme on air' },
+		{ id: 'stream_state', name: 'Livestream: off, connecting, live or reconnecting' },
 	]
 	const screens = slugs(status.screens)
 	for (const screen of status.screens) {
@@ -254,6 +276,7 @@ export function variableValues(status: Status): VariableValues {
 		presenting: status.presenting,
 		outputs_engaged: status.outputs_engaged,
 		theme: status.themes?.find((t) => t.id === status.theme)?.name ?? '',
+		stream_state: streamState(status),
 	}
 	const screens = slugs(status.screens)
 	for (const screen of status.screens) {
@@ -298,6 +321,7 @@ export function definitionKey(status: Status): string {
 		status.messages.map((m) => [m.id, m.name]),
 		(status.themes ?? []).map((t) => [t.id, t.name]),
 		(status.slideshows ?? []).map((s) => [s.id, s.name, s.slides.map((sl) => sl.name)]),
+		(status.streams ?? []).map((s) => [s.id, s.name]),
 	])
 }
 
