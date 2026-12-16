@@ -56,7 +56,7 @@
 - **M0-16 exit test:** passed on Samuel's Mac, except the clean standard-account run (Next steps).
 - **Code:** `probs-core`, `probs-lyrics`, `probs-bible`, `probs-api`, `probs-render`, `probs-media`, `probs-app`, `probs-updater`, `probs-platform-macos`, `probs-ndi-sys`, `probs-decklink-sys`, `xtask`, `web-remote` (wasm), and `integrations/companion-module-probs` (TypeScript). 190 Rust tests (including offscreen GPU renders of the workspace, every dialog state, and the Timers, Lyrics and Bible tabs). Rust 1.100.1 is pinned.
 - **CI/CD:** `ci.yml` (Linux, macOS with the web remote via trunk, Companion module), `pr-guard.yml`, `release.yml` (Release rc/stable with the Companion package attached, Sync main into dev). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
-- **Branches:** `main` = v0.8.0 (2026-12-15); `test` = v0.9.0-rc.13 (session 12: rc.2–rc.13 as in Next steps; v0.9.0-rc.1 was batch O; before it batch N in rc.18, FB-12 and the session 11 follow-ups up to rc.4, M7 rc 1 in rc.5, batch F in rc.6, FB-20 in rc.7, M7 rc 2 in rc.8, FB-21 in rc.9, FB-18 in rc.10, M7 rc 3 DeckLink in rc.11 (PR #34), batch H in rc.12, batch I in rc.13, batch J in rc.14, batch K in rc.15, batch L in rc.16, batch M in rc.17, batch N in rc.18); `dev` = test plus docs. Work continues on `dev`.
+- **Branches:** `main` = v0.8.0 (2026-12-15); `test` = v0.9.0-rc.14 (session 12: rc.2–rc.14 as in Next steps; v0.9.0-rc.1 was batch O; before it batch N in rc.18, FB-12 and the session 11 follow-ups up to rc.4, M7 rc 1 in rc.5, batch F in rc.6, FB-20 in rc.7, M7 rc 2 in rc.8, FB-21 in rc.9, FB-18 in rc.10, M7 rc 3 DeckLink in rc.11 (PR #34), batch H in rc.12, batch I in rc.13, batch J in rc.14, batch K in rc.15, batch L in rc.16, batch M in rc.17, batch N in rc.18); `dev` = test plus docs. Work continues on `dev`.
 - **Repo:** public at `github.com/Samuel-FC/ProBS`.
 - **Trello:** https://trello.com/b/cGOZCpgv/probs. M0–M5 and the tested FB/M6 cards are in Done; FB-08, FB-12, M6-02, M6-03 and M6-04 are in Testing again (v0.8.0-rc.2); FB-10 in Backlog. IDs are in `TRACKING.md`.
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
@@ -74,7 +74,8 @@
    - rc.10: FB-46, FB-47;
    - rc.11: FB-48;
    - rc.12: FB-49 (ADR-029); Samuel tested it with his real apps;
-   - rc.13: his four FB-49 tweaks.
+   - rc.13: his four FB-49 tweaks;
+   - rc.14: the Settings → Integrations hints removed (his second comment).
 
    **Waiting on Samuel:**
    - test the rcs, then `test` → `main`;
