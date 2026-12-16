@@ -4123,13 +4123,24 @@ pub(super) fn text_field(
     current: &str,
     blank: bool,
 ) -> Option<String> {
+    text_field_wide(ui, id, current, blank, 150.0)
+}
+
+/// [`text_field`] `width` points wide.
+pub(super) fn text_field_wide(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    current: &str,
+    blank: bool,
+    width: f32,
+) -> Option<String> {
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_owned());
     let response = ui.add(
         egui::TextEdit::singleline(&mut text)
             .id(id)
-            .desired_width(150.0),
+            .desired_width(width),
     );
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));

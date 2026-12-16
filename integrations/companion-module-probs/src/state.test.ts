@@ -2,7 +2,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { EMPTY_STATUS, definitionKey, playlistValues, rgb, sceneOn, slideShown, slugs, target, textOn, variableDefinitions, variableValues, type Status } from './state.js'
+import { EMPTY_STATUS, definitionKey, playlistValues, rgb, sceneOn, slideShown, streamState, slugs, target, textOn, variableDefinitions, variableValues, type Status } from './state.js'
 
 const status: Status = {
 	...EMPTY_STATUS,
@@ -138,4 +138,22 @@ test('slideshows: the slide shown by name, its position and play state (FB-10)',
 	assert.ok(!slideShown(withShows, 'Announcements', 'Welcome'))
 	assert.ok(!slideShown(status, 'Announcements', 'Photos'), 'an older ProBS')
 	assert.notEqual(definitionKey(withShows), definitionKey(status))
+})
+
+test('the stream state is the best of the streams running', () => {
+	assert.equal(streamState(status), 'off', 'no streams')
+	const streaming: Status = {
+		...status,
+		streams: [
+			{ id: 'o1', name: 'YouTube', screen: 's1', streaming: true, report: { state: 'reconnecting', since_ms: 1, error: 'gone' } },
+			{ id: 'o2', name: 'Facebook', screen: 's1', streaming: true, report: null },
+			{ id: 'o3', name: 'Spare', screen: 's2', streaming: false },
+		],
+	}
+	assert.equal(streamState(streaming), 'reconnecting')
+	assert.equal(streamState(streaming, 'facebook'), 'connecting', 'by name, not started yet')
+	assert.equal(streamState(streaming, 'o3'), 'off')
+	streaming.streams![1]!.report = { state: 'live', since_ms: 5 }
+	assert.equal(streamState(streaming), 'live')
+	assert.equal(variableValues(streaming).stream_state, 'live')
 })

@@ -1389,6 +1389,10 @@ mod tests {
             serde_json::json!({"type":"output.add","screen":"LED wall","target":{
                 "type":"decklink","device":"1234ABCD-0","name":"DeckLink 8K Pro (1)"}}),
             serde_json::json!({"type":"output.engage","screen":"LED wall"}),
+            // L-03: a livestream on air for 12 minutes.
+            serde_json::json!({"type":"output.add","screen":"LED wall","target":{
+                "type":"stream","name":"YouTube","server":"rtmps://a.rtmps.youtube.com:443/live2"}}),
+            serde_json::json!({"type":"stream.start"}),
         ] {
             let command: probs_core::Command = serde_json::from_value(command).unwrap();
             h.execute(command, probs_core::Origin::Ui).unwrap();
@@ -1431,7 +1435,22 @@ mod tests {
             input_modes: modes.clone(),
             detects_input_format: true,
         };
+        let stream_output = h
+            .snapshot()
+            .outputs
+            .bindings
+            .iter()
+            .find(|b| matches!(b.target, probs_core::outputs::OutputTarget::Stream { .. }))
+            .unwrap()
+            .id;
         if let Some(w) = &mut workspace.workspace {
+            w.stream_status.insert(
+                stream_output,
+                crate::stream_out::StreamOutStatus::Live {
+                    since: std::time::Instant::now() - std::time::Duration::from_secs(754),
+                    kbps: 6120,
+                },
+            );
             w.ndi_installed = true;
             w.ndi_status.insert(
                 ndi_output,

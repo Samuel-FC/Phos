@@ -25,7 +25,8 @@ use probs_platform_macos::audio::AudioDevice;
 
 use super::screen_header::OutputState;
 use super::{
-    DisplayChoice, Workspace, inputs, render_stats, screen_update, text_field, transition_editor,
+    DisplayChoice, Workspace, inputs, render_stats, screen_update, text_field, text_field_wide,
+    transition_editor,
 };
 use crate::decklink::{self, DeckLinkOutStatus, Driver};
 use crate::i18n::{t, tf};
@@ -991,7 +992,7 @@ fn stream_settings(
             .on_hover_text(t("stream-server-hint"));
         ui.add_enabled_ui(!streaming, |ui| {
             let id = egui::Id::unique(("stream-server", binding.id));
-            if let Some(new) = text_field(ui, id, server, false) {
+            if let Some(new) = text_field_wide(ui, id, server, false, 300.0) {
                 let mut target = current.clone();
                 if let OutputTarget::Stream { server, .. } = &mut target {
                     *server = new.trim().to_owned();

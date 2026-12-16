@@ -84,6 +84,7 @@ h1 { margin: 0; font-size: 20px; font-weight: 700; }
 .scenes-part { order: 1; }
 .transition { order: 2; }
 .texts { order: 3; }
+.streams { order: 4; }
 .themes { order: 4; }
 .timers { order: 5; }
 .messages { order: 6; }
@@ -224,3 +225,17 @@ h3 { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-weight: 600; }
     font-size: 14px;
     box-shadow: 0 6px 24px rgb(0 0 0 / 50%);
 }
+
+/* Livestream (L-03): red while live, amber while it tries. */
+.stream { display: flex; flex-direction: column; gap: 8px; }
+.stream .what { display: flex; justify-content: space-between; gap: 8px; }
+.stream .name { font-weight: 600; }
+.stream .state { font-weight: 700; font-size: 13px; }
+.stream .state.live { color: var(--live-text); }
+.stream .state.trying { color: #f3c26b; }
+.stream .state.off { color: var(--muted); }
+.stream button { min-height: 44px; }
+.stream button.go-live { background: var(--live-bg); border-color: var(--live); color: var(--live-text); font-weight: 700; }
+.stream button.stop { flex: 1; background: var(--live); border-color: var(--live); color: #fff; font-weight: 700; }
+.stream .row button { flex: 1; }
+.stream .ask { margin: 0; color: var(--muted); font-size: 14px; }

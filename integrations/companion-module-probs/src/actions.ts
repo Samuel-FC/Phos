@@ -64,6 +64,17 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 		await self.link?.send(command)
 	}
 	const timer = listField('timer', 'Timer', status.timers)
+	const stream: CompanionInputFieldDropdown = {
+		id: 'stream',
+		type: 'dropdown',
+		label: 'Stream',
+		choices: [{ id: '', label: 'Every stream' }, ...(status.streams ?? []).map((s) => ({ id: s.id, label: s.name }))],
+		default: '',
+	}
+	const onStream = (options: Options): { output?: string } => {
+		const wanted = str(options, 'stream')
+		return wanted === '' ? {} : { output: wanted }
+	}
 	const message = listField('message', 'Message', status.messages)
 	const slideshows = status.slideshows ?? []
 	const slideshow = listField('slideshow', 'Slideshow', slideshows)
@@ -322,6 +333,18 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 			name: 'Stage message: hide',
 			options: [],
 			callback: async () => send({ type: 'message.hide' }),
+		},
+		stream_start: {
+			name: 'Livestream: start',
+			description: 'Goes live on the stream\'s server. Engage and Disengage leave streams alone.',
+			options: [stream],
+			callback: async ({ options }) => send({ type: 'stream.start', ...onStream(options) }),
+		},
+		stream_stop: {
+			name: 'Livestream: stop',
+			description: 'Ends the livestream: viewers see it end. Put it on a button of its own, away from others.',
+			options: [stream],
+			callback: async ({ options }) => send({ type: 'stream.stop', ...onStream(options) }),
 		},
 		theme_set: {
 			name: 'Theme: put on air',
