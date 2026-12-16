@@ -303,28 +303,112 @@ fn title_key(title: &str) -> String {
         .join(" ")
 }
 
-/// This Mac's song for each setlist song, found by its title or else its
-/// original title (case, accents and punctuation ignored); `None`: the
-/// library lacks it. `library` is in A–Z order, and the first of songs with
-/// the same title is taken.
-pub(crate) fn match_songs(
-    setlist: &[SetlistSong],
-    library: &[SongSummary],
-) -> Vec<Option<SongSummary>> {
-    let mut by_title: HashMap<String, &SongSummary> = HashMap::new();
-    for song in library {
-        by_title.entry(title_key(&song.title)).or_insert(song);
+/// How a setlist song was found in this Mac's library.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// The same title (case, accents and punctuation ignored).
+    Exact(SongSummary),
+    /// The library title closest to it: to be checked (FB-49).
+    Close(SongSummary),
+    /// Nothing near enough.
+    Missing,
+}
+
+impl Found {
+    #[cfg(test)]
+    pub(crate) fn song(&self) -> Option<&SongSummary> {
+        match self {
+            Self::Exact(song) | Self::Close(song) => Some(song),
+            Self::Missing => None,
+        }
+    }
+}
+
+/// How alike two titles must be (0 to 1, [`similarity`]) to count as the
+/// closest match.
+const CLOSE_ENOUGH: f32 = 0.6;
+
+/// This Mac's song for each setlist song: the same title or else original
+/// title (case, accents and punctuation ignored); otherwise the most alike
+/// title, if it is alike enough. `library` is in A–Z order, and the first
+/// of equally good songs is taken.
+pub(crate) fn match_songs(setlist: &[SetlistSong], library: &[SongSummary]) -> Vec<Found> {
+    let keys: Vec<(String, Vec<char>)> = library
+        .iter()
+        .map(|song| {
+            let key = title_key(&song.title);
+            let chars = key.chars().collect();
+            (key, chars)
+        })
+        .collect();
+    let mut by_title: HashMap<&str, &SongSummary> = HashMap::new();
+    for (song, (key, _)) in library.iter().zip(&keys) {
+        by_title.entry(key.as_str()).or_insert(song);
     }
     setlist
         .iter()
         .map(|song| {
-            std::iter::once(song.title.as_str())
+            let wanted: Vec<String> = std::iter::once(song.title.as_str())
                 .chain(song.original_title.as_deref())
                 .map(title_key)
                 .filter(|key| !key.is_empty())
-                .find_map(|key| by_title.get(&key).map(|s| (*s).clone()))
+                .collect();
+            if let Some(found) = wanted.iter().find_map(|key| by_title.get(key.as_str())) {
+                return Found::Exact((*found).clone());
+            }
+            let mut best: Option<(f32, &SongSummary)> = None;
+            for want in &wanted {
+                let want_chars: Vec<char> = want.chars().collect();
+                for (candidate, (key, chars)) in library.iter().zip(&keys) {
+                    let score = similarity(want, &want_chars, key, chars);
+                    if score >= CLOSE_ENOUGH && best.is_none_or(|(b, _)| score > b) {
+                        best = Some((score, candidate));
+                    }
+                }
+            }
+            best.map_or(Found::Missing, |(_, song)| Found::Close(song.clone()))
         })
         .collect()
+}
+
+/// How alike two title keys are, from 0 to 1: the best of their spelling
+/// (edit distance), their words in common, and one holding the whole of
+/// the other ("tienduizend redenen" in "opwekking 733 tienduizend redenen").
+fn similarity(a: &str, a_chars: &[char], b: &str, b_chars: &[char]) -> f32 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let longest = a_chars.len().max(b_chars.len()) as f32;
+    let spelling = 1.0 - edit_distance(a_chars, b_chars) as f32 / longest;
+    let a_words: std::collections::HashSet<&str> = a.split(' ').collect();
+    let b_words: std::collections::HashSet<&str> = b.split(' ').collect();
+    let common = a_words.intersection(&b_words).count() as f32;
+    let words = 2.0 * common / (a_words.len() + b_words.len()) as f32;
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let held = short.contains(' ')
+        && short.len() >= 8
+        && format!(" {long} ").contains(&format!(" {short} "));
+    let holds = if held { 0.9 } else { 0.0 };
+    spelling.max(words).max(holds)
+}
+
+/// The Levenshtein distance between two strings of characters.
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = if ca == cb {
+                diagonal
+            } else {
+                1 + diagonal.min(above).min(row[j])
+            };
+            diagonal = above;
+        }
+    }
+    row[b.len()]
 }
 
 // ── Vertaling ──────────────────────────────────────────────────────────
@@ -343,6 +427,30 @@ pub(crate) struct Service {
 pub(crate) struct SermonFile {
     pub(crate) id: String,
     pub(crate) name: String,
+    /// When it was last uploaded or changed (in Dropbox), ISO 8601.
+    #[serde(default)]
+    pub(crate) modified: Option<String>,
+}
+
+/// When a sermon file changed, in this Mac's time zone, and how many days
+/// before `today` that was: ("Fri 11 Dec · 22:14", 5). The time may carry
+/// a zone ("…Z", "…+01:00") or not (then it is local already).
+pub(crate) fn changed(
+    modified: &str,
+    zone: &jiff::tz::TimeZone,
+    today: jiff::civil::Date,
+) -> Option<(String, i32)> {
+    let modified = modified.trim();
+    let when = match modified.parse::<jiff::Timestamp>() {
+        Ok(at) => at.to_zoned_datetime(zone.clone()),
+        Err(_) => modified
+            .parse::<jiff::civil::DateTime>()
+            .ok()?
+            .to_zoned_datetime(zone.clone())
+            .ok()?,
+    };
+    let days = when.date().until(today).ok()?.get_days();
+    Some((when.strftime("%a %-d %b · %H:%M").to_string(), days))
 }
 
 /// The services, newest first.
@@ -703,7 +811,7 @@ mod tests {
         );
         let titles: Vec<_> = found
             .iter()
-            .map(|s| s.as_ref().map(|s| s.title.as_str()))
+            .map(|f| f.song().map(|s| s.title.as_str()))
             .collect();
         assert_eq!(
             titles,
@@ -714,6 +822,70 @@ mod tests {
                 Some("Amazing Grace")
             ]
         );
+        assert!(found.iter().all(|f| !matches!(f, Found::Close(_))));
+    }
+
+    /// FB-49: a title that is not the same finds the closest one, if it is
+    /// close enough.
+    #[test]
+    fn a_title_finds_the_closest_song() {
+        let song = |title: &str| SongSummary {
+            id: SongId::new(),
+            title: title.into(),
+            authors: String::new(),
+        };
+        let library = [
+            song("Heer, U bent mijn leven"),
+            song("Heer ik kom tot U"),
+            song("Tienduizend redenen"),
+            song("Wat een vriend"),
+        ];
+        let wanted = |title: &str| SetlistSong {
+            position: 0,
+            title: title.into(),
+            original_title: None,
+        };
+        let found = match_songs(
+            &[
+                wanted("Heer, jij bent mijn leven"),
+                wanted("Opwekking 733 - Tienduizend redenen"),
+                wanted("Tienduizend redene"),
+                wanted("Groot is uw trouw"),
+                wanted("Heer"),
+            ],
+            &library,
+        );
+        let close = |f: &Found| match f {
+            Found::Close(s) => Some(s.title.clone()),
+            _ => None,
+        };
+        let titles: Vec<_> = found.iter().map(close).collect();
+        assert_eq!(
+            titles,
+            [
+                Some("Heer, U bent mijn leven".into()),
+                Some("Tienduizend redenen".into()),
+                Some("Tienduizend redenen".into()),
+                None,
+                None
+            ]
+        );
+        assert_eq!(found[3], Found::Missing);
+    }
+
+    #[test]
+    fn a_change_is_told_in_local_time_and_days() {
+        let zone = jiff::tz::TimeZone::UTC;
+        let today = jiff::civil::date(2026, 12, 16);
+        assert_eq!(
+            changed("2026-12-11T22:14:03Z", &zone, today),
+            Some(("Fri 11 Dec · 22:14".into(), 5))
+        );
+        assert_eq!(
+            changed("2026-12-16T08:00:00", &zone, today),
+            Some(("Wed 16 Dec · 08:00".into(), 0))
+        );
+        assert_eq!(changed("yesterday", &zone, today), None);
     }
 
     #[test]
