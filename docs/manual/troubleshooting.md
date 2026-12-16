@@ -63,6 +63,8 @@ ProBS shows these messages on the element's tile in the Elements tab and in the 
 | **Nothing to show yet (its folders have no images)** | Add images to the folder; they appear by themselves. |
 | **No slides yet** | Add a slide with **+** next to Slides. |
 
+**A video filmed upright on a phone looks turned.** Since v0.9.0-rc.11, ProBS shows phone videos upright, the way Finder and QuickTime do. If you turned such a layer by hand in an older version, it now looks turned the other way: select the layer and click **Reset to Original**.
+
 **I changed an image, but the screen still shows the old one.** ProBS waits until the file is completely written and keeps the last good picture meanwhile. If the file is online-only in Dropbox, make it available offline.
 
 ## Projects from another Mac
