@@ -195,6 +195,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-16 | FB-10 and themes | **Themes change nothing on a slideshow.** Folder and images slides look the same in every theme; designed slides follow themes through their own layers' elements. (Before FB-10 a theme could swap a slideshow's folder; that is dropped.) |
 | 2026-12-16 | M8-04 user manual | **English, Markdown in the repo** (`docs/manual/`: operator guide and setup guide), opened from Help → ProBS Manual (on GitHub). |
 | 2026-12-16 | FB-42: projects moving between Macs | **Both:** a **media folder per Mac** (paths inside it are saved relative to it) and a **replace dialog** for missing files (and File → Replace File Paths…), one undo step. |
+| 2026-12-16 | L-03 feedback (Samuel's Trello remark after rc.4) | The stream lives **on its screen, not in the toolbar**: a small **stream icon** next to the screen's link and settings icons, only on screens with a stream output. Grey when off (a click starts the stream); **green** while it streams well, **orange** on a bad connection, **red** with no connection. Hover shows the time on air and the bitrate; a click shows the same with **Stop stream** at the bottom. The screen's **on-air dot** also starts the stream and turns green while it runs; turning the dot off while streaming asks *Stop the livestream?* and then **stops both** (outputs and stream). ⌘. still never stops a stream. |
 
 ## 3. Derived functional rules
 

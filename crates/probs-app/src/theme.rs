@@ -52,6 +52,11 @@ pub(crate) mod palette {
     /// A screen's dot when its outputs are on air (FB-12): a stronger green
     /// than the preview colour, so it stands out from the cue frames.
     pub(crate) const ON_AIR: Color32 = Color32::from_rgb(0x30, 0xd1, 0x58);
+    /// A livestream on a bad connection (L-03): it drops packets.
+    pub(crate) const ORANGE: Color32 = Color32::from_rgb(0xff, 0x9f, 0x0a);
+    /// A livestream without a connection (L-03): brighter than [`LIVE`], so
+    /// a small icon or word reads on a dark panel.
+    pub(crate) const ALERT: Color32 = Color32::from_rgb(0xff, 0x45, 0x3a);
 }
 
 use palette::*;

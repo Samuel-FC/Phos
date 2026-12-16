@@ -260,6 +260,18 @@ pub(crate) struct Workspace {
     /// Opens the first column's + of LAYERS once, for the UI snapshot test.
     #[cfg(test)]
     add_menu_for_test: bool,
+    /// Opens the first running stream icon's popup once, for the UI snapshot
+    /// test (L-03).
+    #[cfg(test)]
+    stream_popup_for_test: bool,
+    /// Asks to stop the first streaming screen, as a click on its dot does,
+    /// for the UI snapshot test (L-03).
+    #[cfg(test)]
+    stop_both_for_test: bool,
+    /// Where the header's buttons were drawn ("dot", "stream", and in their
+    /// popups "stop-both" and "stop-stream"), for the click tests.
+    #[cfg(test)]
+    pub(crate) test_rects: HashMap<(ScreenId, &'static str), egui::Rect>,
     /// Acts as if files from Finder hover, for the UI snapshot test.
     #[cfg(test)]
     pub(crate) hover_files_for_test: bool,
@@ -365,6 +377,12 @@ impl Workspace {
             replace_paths: None,
             #[cfg(test)]
             add_menu_for_test: false,
+            #[cfg(test)]
+            stream_popup_for_test: false,
+            #[cfg(test)]
+            stop_both_for_test: false,
+            #[cfg(test)]
+            test_rects: HashMap::new(),
             #[cfg(test)]
             hover_files_for_test: false,
             notice: None,
@@ -513,6 +531,22 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn open_screen_settings_for_test(&mut self, screen: ScreenId) {
         self.screen_settings = Some(screen);
+    }
+
+    /// Opens the popup of a running stream's icon, for the UI snapshot test
+    /// (L-03).
+    #[cfg(test)]
+    pub(crate) fn open_stream_popup_for_test(&mut self) {
+        self.screen_settings = None;
+        self.stream_popup_for_test = true;
+    }
+
+    /// Asks "Take … off air and stop the livestream?" under the dot of the
+    /// first streaming screen, for the UI snapshot test (L-03).
+    #[cfg(test)]
+    pub(crate) fn ask_stop_both_for_test(&mut self) {
+        self.screen_settings = None;
+        self.stop_both_for_test = true;
     }
 
     /// Opens the + of LAYERS in the first column, for the UI snapshot test
@@ -806,7 +840,6 @@ impl Workspace {
                     .on_hover_text(t("transition-default-hint"));
                     ui.add_space(8.0);
                     self.theme_picker(ui, snap);
-                    self.stream_indicator(ui, snap);
                     // To Black and To Logo are API-only now (FB-12); a panic
                     // started there can still be undone here.
                     let panicked = snap.live.screens.values().any(|s| s.panic.is_some());
@@ -851,92 +884,6 @@ impl Workspace {
                     });
                 });
             });
-    }
-
-    /// L-03: the livestreams in the toolbar, when there are any. "Go live"
-    /// starts them all; while one runs, a red "LIVE 12:34" (or how it is
-    /// trying) whose menu stops them after a confirm.
-    fn stream_indicator(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let streams: Vec<OutputId> = snap
-            .outputs
-            .bindings
-            .iter()
-            .filter(|b| {
-                matches!(b.target, OutputTarget::Stream { .. })
-                    && snap.project.screen(b.screen).is_some()
-            })
-            .map(|b| b.id)
-            .collect();
-        if streams.is_empty() {
-            return;
-        }
-        ui.add_space(8.0);
-        let running: Vec<OutputId> = streams
-            .iter()
-            .copied()
-            .filter(|id| snap.live.streaming.contains(id))
-            .collect();
-        if running.is_empty() {
-            if ui
-                .button(t("toolbar-go-live"))
-                .on_hover_text(t("toolbar-go-live-hint"))
-                .clicked()
-            {
-                self.run(Command::StreamStart {
-                    screen: None,
-                    output: None,
-                });
-            }
-            return;
-        }
-        use crate::stream_out::StreamOutStatus;
-        // The longest on air, else the first that is trying.
-        let live = running
-            .iter()
-            .filter_map(|id| match self.stream_status.get(id) {
-                Some(StreamOutStatus::Live { since, .. }) => Some(*since),
-                _ => None,
-            })
-            .min();
-        let (label, fill, text) = match live {
-            Some(since) => {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs(1));
-                let time = screens::stream_time(since.elapsed().as_secs());
-                (
-                    tf("toolbar-live", &[("time", &time)]),
-                    palette::LIVE,
-                    Color32::WHITE,
-                )
-            }
-            None => {
-                let waiting = running.iter().find_map(|id| self.stream_status.get(id));
-                let label = match waiting {
-                    Some(StreamOutStatus::NoKey) => t("stream-no-key"),
-                    Some(StreamOutStatus::Reconnecting(_)) => t("stream-reconnecting"),
-                    Some(StreamOutStatus::Failed(_)) => t("toolbar-stream-failed"),
-                    _ => t("stream-connecting"),
-                };
-                (format!("● {label}"), palette::WARN, Color32::BLACK)
-            }
-        };
-        let button = egui::Button::new(RichText::new(label).color(text).strong()).fill(fill);
-        egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-            ui.label(RichText::new(t("stream-stop-question")).strong());
-            let stop = egui::Button::new(
-                RichText::new(t("stream-stop-confirm"))
-                    .color(Color32::WHITE)
-                    .strong(),
-            )
-            .fill(palette::LIVE);
-            if ui.add(stop).clicked() {
-                self.run(Command::StreamStop {
-                    screen: None,
-                    output: None,
-                });
-                ui.close();
-            }
-        });
     }
 
     // ── Screen columns ─────────────────────────────────────────────────
@@ -4462,6 +4409,70 @@ mod tests {
         }
         assert!(workspace.inspector_shown());
         assert_eq!(workspace.column_rects[&wall], wall_at, "stays");
+    }
+
+    /// L-03 (Samuel's feedback): the dot puts the outputs on air and starts
+    /// the stream; off, it asks first and then stops both. The stream icon
+    /// starts the stream alone, and its popup stops it.
+    #[test]
+    fn the_dot_and_the_stream_icon_start_and_stop_the_stream() {
+        let (engine, mut workspace, _) = workspace();
+        let h = engine.handle();
+        for json in [
+            r#"{"type":"output.add","screen":"Wall","target":{"type":"ndi"}}"#,
+            r#"{"type":"output.add","screen":"Wall","target":{"type":"stream","name":"YouTube","server":"rtmp://127.0.0.1/live"}}"#,
+        ] {
+            let command: Command = serde_json::from_str(json).unwrap();
+            h.execute(command, Origin::Ui).unwrap();
+        }
+        let wall = h.snapshot().project.screens[0].id;
+        let ctx = context();
+        let mut n = 0;
+        let mut run = |workspace: &mut Workspace, events: Vec<egui::Event>| {
+            frame(&ctx, workspace, n, events);
+            n += 1;
+        };
+        let mut click = |workspace: &mut Workspace, what: &'static str| {
+            // A frame first, so the button (or its popup) is where it was
+            // last drawn.
+            run(workspace, Vec::new());
+            let at = workspace.test_rects[&(wall, what)].center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(workspace, vec![egui::Event::PointerMoved(at), button(true)]);
+            run(workspace, vec![button(false)]);
+            run(workspace, Vec::new());
+        };
+        let on_air = || {
+            let snap = h.snapshot();
+            let engaged = snap
+                .outputs
+                .of(wall)
+                .any(|b| snap.live.engaged.contains(&b.id));
+            let streaming = snap
+                .outputs
+                .of(wall)
+                .any(|b| snap.live.streaming.contains(&b.id));
+            (engaged, streaming)
+        };
+
+        click(&mut workspace, "dot");
+        assert_eq!(on_air(), (true, true), "the dot starts both");
+        click(&mut workspace, "dot");
+        assert_eq!(on_air(), (true, true), "it asks before stopping");
+        click(&mut workspace, "stop-both");
+        assert_eq!(on_air(), (false, false), "then stops both");
+
+        click(&mut workspace, "stream");
+        assert_eq!(on_air(), (false, true), "the icon starts only the stream");
+        click(&mut workspace, "stream");
+        assert_eq!(on_air(), (false, true), "a second click opens its popup");
+        click(&mut workspace, "stop-stream");
+        assert_eq!(on_air(), (false, false), "whose button stops it");
     }
 
     /// FB-05: on the main screen, a click on an empty spot deselects the
