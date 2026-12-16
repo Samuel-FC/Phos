@@ -387,6 +387,6 @@ pub(super) fn videos(project: &Project) -> Vec<&Source> {
         .values()
         .filter(|s| matches!(s.kind, SourceKind::Video { .. }))
         .collect();
-    videos.sort_by_key(|a| a.name.to_lowercase());
+    videos.sort_by(|a, b| super::by_name(&a.name, &b.name));
     videos
 }

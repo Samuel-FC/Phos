@@ -40,6 +40,12 @@ impl ImageDecoder for ImageIo {
     fn is_online_only(&self, path: &Path) -> bool {
         is_dataless(path)
     }
+
+    /// A small decode (ImageIO scales JPEG and HEIC while decoding) is
+    /// enough for the proportions.
+    fn shape(&self, path: &Path) -> Option<[u32; 2]> {
+        decode(path, 512).ok().map(|d| [d.width, d.height])
+    }
 }
 
 /// Whether the file is a Dropbox/iCloud placeholder (reading it downloads it).

@@ -387,7 +387,7 @@ impl Workspace {
             if project.timers.is_empty() {
                 ui.label(RichText::new(t("actions-no-timers")).color(palette::TEXT_DIM));
             }
-            for timer in project.timers.values() {
+            for timer in super::timers_by_name(project) {
                 ui.menu_button(&timer.name, |ui| {
                     for op in [TimerOp::Start, TimerOp::Stop, TimerOp::Reset, TimerOp::Set] {
                         if ui.button(op_label(op)).clicked() {
@@ -455,7 +455,7 @@ fn action_row(
                 .width((room - chrome - spacing_x(ui)) * 0.55)
                 .truncate()
                 .show_ui(ui, |ui| {
-                    for def in project.timers.values() {
+                    for def in super::timers_by_name(project) {
                         ui.selectable_value(timer, def.id, &def.name);
                     }
                 });
