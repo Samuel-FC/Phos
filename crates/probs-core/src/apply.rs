@@ -54,13 +54,16 @@ pub struct Reply {
     /// A `batch`'s replies, one per command (FB-18).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<Reply>,
+    /// How many things a command changed (`project.replace_paths`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<usize>,
 }
 
 impl Reply {
     pub(crate) fn created(id: impl ToString) -> Self {
         Self {
             created: Some(id.to_string()),
-            replies: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -74,6 +77,24 @@ pub fn apply(
 ) -> Result<Reply, CommandError> {
     let media_before = crate::live::scene_media_on_air(project, live);
     let reply = match command {
+        Command::ProjectReplacePaths {
+            from,
+            to,
+            only_found,
+        } => {
+            if !from.is_absolute() || !to.is_absolute() {
+                return Err(CommandError::invalid(
+                    "from and to must be whole paths, starting with /",
+                ));
+            }
+            let changed = project.replace_paths(from, to, |old, new| {
+                !*only_found || (!old.exists() && new.exists())
+            });
+            Reply {
+                changed: Some(changed),
+                ..Reply::default()
+            }
+        }
         Command::ProjectUpdate { mode, transition } => {
             if let Some(mode) = mode {
                 project.settings.mode = *mode;

@@ -38,6 +38,17 @@ impl<T: ToString> From<T> for Ref {
 #[serde(tag = "type")]
 pub enum Command {
     // ── Project ────────────────────────────────────────────────────────
+    /// Moves every file path under `from` to the same place under `to`
+    /// (FB-42), in one undo step: for a project made on another Mac. With
+    /// `only_found`, only paths whose file is missing and is found at the
+    /// new place change. The reply's `changed` says how many did.
+    #[serde(rename = "project.replace_paths")]
+    ProjectReplacePaths {
+        from: std::path::PathBuf,
+        to: std::path::PathBuf,
+        #[serde(default)]
+        only_found: bool,
+    },
     /// The mode of screens without their own, and the default transition.
     #[serde(rename = "project.update")]
     ProjectUpdate {

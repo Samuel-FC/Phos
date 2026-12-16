@@ -117,6 +117,9 @@ impl App {
             }
         };
         let bibles = crate::workspace::open_bibles(&support.join("Bibles.sqlite"));
+        let settings = Settings::load();
+        let media_folder: probs_core::engine::MediaFolder =
+            Arc::new(std::sync::RwLock::new(settings.media_folder.clone()));
         let config = EngineConfig {
             recovery_dir: Some(probs_core::engine::recovery_dir(&support)),
             // Which displays show which screens is stored per Mac (ADR-009).
@@ -127,6 +130,7 @@ impl App {
             bibles: bibles
                 .clone()
                 .map(|b| b as Arc<dyn probs_core::bible::BibleLibrary>),
+            media_folder: Arc::clone(&media_folder),
         };
         let (engine, notice) = start_engine(&prefs, config);
         let handle = engine.handle();
@@ -147,7 +151,6 @@ impl App {
                 }
             });
 
-        let settings = Settings::load();
         let render_slot = crate::api_host::RenderSlot::default();
         let api_host: Arc<dyn ApiHost> = Arc::new(crate::api_host::AppHost {
             songs: library.clone(),
@@ -155,9 +158,11 @@ impl App {
             render: Arc::clone(&render_slot),
         });
         let mut ui = ui::UiState::new();
+        ui.media_folder = media_folder;
         let api = start_api(&handle, &api_host, &settings.api, &mut ui);
         let mut workspace = Workspace::new(handle, prefs, library, bibles);
         workspace.dialog = notice;
+        workspace.check_missing_files();
         ui.workspace = Some(workspace);
         Self {
             proxy,
@@ -200,6 +205,12 @@ impl App {
             MenuAction::Open => self.file_action(FileAction::Open),
             MenuAction::Save => self.file_action(FileAction::Save),
             MenuAction::SaveAs => self.file_action(FileAction::SaveAs),
+            MenuAction::ReplacePaths => {
+                if let Some(workspace) = &mut self.ui.workspace {
+                    workspace.open_replace_paths();
+                }
+                self.schedule_repaint(Duration::ZERO);
+            }
             MenuAction::ModeStudio | MenuAction::ModeDirect => {
                 let mode = if action == MenuAction::ModeStudio {
                     probs_core::model::Mode::Studio
@@ -304,6 +315,11 @@ impl App {
             Ok(()) => {
                 workspace.prefs.last_project = engine.snapshot().path.clone();
                 workspace.prefs.save();
+                // FB-42: files that aren't on this Mac open the Missing
+                // files window.
+                if action == FileAction::Open {
+                    workspace.check_missing_files();
+                }
             }
             Err(error) => {
                 let key = if matches!(action, FileAction::Open) {
@@ -750,7 +766,12 @@ fn start_engine(prefs: &WorkspacePrefs, config: EngineConfig) -> (Engine, Option
         );
     }
     if let Some(path) = prefs.last_project.as_ref().filter(|p| p.exists()) {
-        match persist::load(path) {
+        let folder = config
+            .media_folder
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match persist::load_on_this_mac(path, folder.as_deref()) {
             Ok(project) => return (Engine::start(project, Some(path.clone()), config), None),
             Err(e) => {
                 tracing::warn!("could not open the last project: {e}");
