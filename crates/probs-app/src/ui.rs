@@ -15,6 +15,9 @@ use crate::update::UpdateController;
 use crate::update_dialog;
 
 pub(crate) const REPO_URL: &str = "https://github.com/Samuel-FC/ProBS";
+/// The user manual (M8-04): `docs/manual/` on the release branch.
+pub(crate) const MANUAL_URL: &str =
+    "https://github.com/Samuel-FC/ProBS/blob/main/docs/manual/README.md";
 
 /// Facts about this build and machine, shown in the UI.
 pub(crate) struct AppInfo {

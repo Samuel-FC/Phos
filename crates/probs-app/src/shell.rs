@@ -252,6 +252,13 @@ impl App {
             MenuAction::About => self.ui.about_open = true,
             MenuAction::Settings => self.ui.settings_open = true,
             MenuAction::CheckForUpdates => self.updates.check_from_menu(),
+            MenuAction::OpenManual => {
+                if let Some(window) = &self.window {
+                    window
+                        .egui_ctx
+                        .open_url(egui::OpenUrl::new_tab(ui::MANUAL_URL));
+                }
+            }
             MenuAction::OpenWebsite => {
                 if let Some(window) = &self.window {
                     window

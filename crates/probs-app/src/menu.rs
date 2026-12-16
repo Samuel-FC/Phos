@@ -35,13 +35,15 @@ pub(crate) enum MenuAction {
     About,
     Settings,
     CheckForUpdates,
+    /// Help → ProBS Manual (M8-04).
+    OpenManual,
     OpenWebsite,
     RevealLogs,
     Quit,
 }
 
 impl MenuAction {
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::New,
         Self::Open,
         Self::Save,
@@ -54,6 +56,7 @@ impl MenuAction {
         Self::About,
         Self::Settings,
         Self::CheckForUpdates,
+        Self::OpenManual,
         Self::OpenWebsite,
         Self::RevealLogs,
         Self::Quit,
@@ -74,6 +77,7 @@ impl MenuAction {
             Self::About => "probs.about",
             Self::Settings => "probs.settings",
             Self::CheckForUpdates => "probs.check-for-updates",
+            Self::OpenManual => "probs.open-manual",
             Self::OpenWebsite => "probs.open-website",
             Self::RevealLogs => "probs.reveal-logs",
             Self::Quit => "probs.quit",
@@ -195,6 +199,7 @@ impl AppMenu {
             "Help",
             true,
             &[
+                &MenuAction::OpenManual.item("ProBS Manual", None),
                 &MenuAction::OpenWebsite.item("ProBS on GitHub", None),
                 &separator(),
                 &MenuAction::RevealLogs.item("Reveal Logs in Finder", None),

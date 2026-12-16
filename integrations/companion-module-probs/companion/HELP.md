@@ -26,13 +26,13 @@ Presets are built from the open ProBS project, and update when scenes, screens, 
 
 ## Actions
 
-Scene take and cue (on its linked screens or one screen), Transition All, take a screen's cued scene, clear, panic and restore; lyrics next/previous/clear, show slide number or section, select a song; playlist next/previous song or Bible passage, select song or passage number (ProBS 0.8+; selecting shows nothing until a slide is shown); Bible show passage, next/previous/clear, show slide number; timers start, stop, start-or-stop, reset, add time; stage messages show, show text, hide; set theme (ProBS 0.8+); slideshow next, previous, show slide by name, play, pause, play-or-pause (ProBS 0.9+); livestream start and stop, every stream or one (ProBS 0.9+). **Any ProBS command (JSON)** sends any command from the ProBS API docs.
+Scene take and cue (on its linked screens or one screen), Transition All, take a screen's cued scene, clear, panic and restore; lyrics next/previous/clear, show slide number or section, select a song; playlist next/previous song or Bible passage, select song or passage number (ProBS 0.8+; selecting shows nothing until a slide is shown); Bible show passage, next/previous/clear, show slide number; timers start, stop, start-or-stop, reset, add time; stage messages show, show text, hide; put a theme on air (ProBS 0.8+); slideshow next, previous, show slide by name, play, pause, play-or-pause (ProBS 0.9+); livestream start and stop, every stream or one (ProBS 0.9+). **Any ProBS command (JSON)** sends any command from the ProBS API docs.
 
 Scenes, screens, timers and messages are stored by id, so buttons keep working after a rename. A name typed in a dropdown works too.
 
 ## Feedbacks
 
-Scene on air, scene cued, lyrics on screen, a lyrics slide on screen, Bible on screen, timer running, timer at zero, stage message on screen, theme on air, a slideshow's slide shown, a slideshow playing, panic active, outputs on air, livestream live, livestream connecting or reconnecting.
+Scene on air, scene cued, lyrics on screen, a lyrics slide on screen, Bible on screen, timer running, timer at zero, stage message on screen, a theme is on air, a slideshow's slide shown, a slideshow playing, panic active, outputs on air, livestream live, livestream connecting or reconnecting.
 
 ## Variables
 
