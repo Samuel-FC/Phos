@@ -35,6 +35,7 @@ impl Project {
                 | SourceKind::Video { path, .. }
                 | SourceKind::Audio { path, .. } => paths.push(path),
                 SourceKind::Slideshow(show) => {
+                    paths.extend(show.follows.iter().map(|f| f.folder.as_path()));
                     for slide in &show.slides {
                         match &slide.content {
                             SlideContent::Folder { folder } => paths.push(folder),
@@ -61,6 +62,7 @@ impl Project {
                 | SourceKind::Video { path, .. }
                 | SourceKind::Audio { path, .. } => paths.push(path),
                 SourceKind::Slideshow(show) => {
+                    paths.extend(show.follows.iter_mut().map(|f| &mut f.folder));
                     for slide in &mut show.slides {
                         match &mut slide.content {
                             SlideContent::Folder { folder } => paths.push(folder),
@@ -100,6 +102,19 @@ impl Project {
             {
                 *path = new;
                 changed += 1;
+            }
+        }
+        // The file each image slide was made from moves with its element
+        // (not counted twice), so a followed folder still knows its slides.
+        for source in self.sources.values_mut() {
+            if let SourceKind::Slideshow(show) = &mut source.kind {
+                for image in show.slides.iter_mut().filter_map(|s| s.image.as_mut()) {
+                    if let Some(new) = replace_prefix(&image.file, from, to)
+                        && keep(&image.file, &new)
+                    {
+                        image.file = new;
+                    }
+                }
             }
         }
         changed

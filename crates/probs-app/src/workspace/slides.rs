@@ -1,8 +1,12 @@
-//! A slideshow's slides (FB-10). The Inspector shows where a slideshow is,
-//! its controls and settings, its slides as tiles with their picture
-//! (FB-10b; a click shows one, a double-click edits a designed one, a drag
-//! reorders) and the selected slide's own time, transition and content. A designed slide is edited like a scene, in the
-//! canvas editor at the slideshow's size.
+//! A slideshow's slides (FB-10, slideshow feedback). Every slide is a mini
+//! scene: designed from empty, or made from an image (a slide per image of
+//! picked images, or of a folder the slideshow follows). The Inspector
+//! shows where a slideshow is, its controls and settings, its slides as
+//! tiles with their picture (FB-10b; a click shows one, a double-click
+//! edits it, a drag reorders), the folders it follows and the selected
+//! slide's own time and transition. Edit Slideshow opens the slideshow
+//! editor: the canvas editor at the slideshow's size, the slide's layers
+//! and, below them, its slides.
 
 use std::path::Path;
 use std::time::Duration;
@@ -15,6 +19,7 @@ use probs_core::ids::{ItemId, SlideId, SourceId};
 use probs_core::live::{LiveState, MIN_SLIDE_MS, SlideStep, slide_index};
 use probs_core::model::{Project, SceneItem, Size, Source, SourceKind};
 use probs_core::slideshow::{Slide, SlideContent, SlideTime, Slideshow};
+use probs_media::MediaStatus;
 use probs_render::thread::{EditTarget, MAX_SLIDE_THUMBS};
 
 use super::{
@@ -30,14 +35,24 @@ use crate::theme::palette;
 /// A slide tile's narrowest width, in points: as many as fit go in a row.
 const TILE_MIN_WIDTH: f32 = 104.0;
 
+/// The slideshow editor's left column: the slide's layers over its slides.
+const EDITOR_COLUMN: f32 = 200.0;
+
 /// What one slide tile shows.
 struct SlideTile {
     index: usize,
-    images: Option<usize>,
     shown: bool,
     texture: Option<egui::TextureId>,
     /// The picture's size (the caption goes below).
     size: egui::Vec2,
+}
+
+/// Where slide tiles are: in rows in the Inspector, or in a column in the
+/// slideshow editor (a click there edits the slide instead of showing it).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TilePlace {
+    Inspector,
+    Editor,
 }
 
 /// A slide dragged in the Inspector's list, to reorder it.
@@ -48,7 +63,7 @@ struct SlideDrag(SlideId);
 #[derive(Clone, Copy)]
 struct SlideLayerDrag(ItemId);
 
-/// A slide's name: its own, else its folder's, its image's or "Slide n".
+/// A slide's name: its own, else its image's or "Slide n".
 pub(crate) fn slide_name(slide: &Slide, index: usize) -> String {
     slide.label(index)
 }
@@ -70,15 +85,22 @@ fn time_label(show: &Slideshow, slide: &Slide) -> String {
     }
 }
 
-/// What a slide is: designed (and how many layers), or how many images.
-fn content_label(slide: &Slide, images: Option<usize>) -> String {
-    match &slide.content {
-        SlideContent::Designed { items } => tf("slide-kind-designed", &[("count", &items.len())]),
-        SlideContent::Folder { .. } => match images {
-            Some(count) => tf("slide-kind-folder", &[("count", &count)]),
-            None => t("slide-kind-folder-unknown").to_owned(),
-        },
-        SlideContent::Images { files } => tf("slideshow-count", &[("count", &files.len())]),
+/// What a slide is made from: a followed folder's image, an image, or
+/// (designed from empty) how many layers it has.
+fn content_label(slide: &Slide) -> String {
+    match &slide.image {
+        Some(image) if image.followed => tf(
+            "slide-kind-followed",
+            &[
+                (
+                    "folder",
+                    &image.file.parent().map(file_name).unwrap_or_default(),
+                ),
+                ("file", &file_name(&image.file)),
+            ],
+        ),
+        Some(image) => tf("slide-kind-image", &[("file", &file_name(&image.file))]),
+        None => tf("slide-kind-designed", &[("count", &slide.items().len())]),
     }
 }
 
@@ -93,9 +115,72 @@ fn on_air(project: &Project, live: &LiveState, source: SourceId) -> bool {
 }
 
 impl Workspace {
+    /// "Edit Slideshow…" for a slideshow element, in a right-click menu.
+    pub(super) fn edit_slideshow_button(&mut self, ui: &mut egui::Ui, source: &Source) {
+        if matches!(source.kind, SourceKind::Slideshow(_))
+            && ui.button(t("edit-slideshow")).clicked()
+        {
+            self.edit_slideshow(source.id);
+            ui.close();
+        }
+    }
+
+    /// Opens the slideshow editor on the selected slide, else the one
+    /// shown, else the first; a slideshow without slides gets an empty one.
+    pub(super) fn edit_slideshow(&mut self, source: SourceId) {
+        let snap = self.engine.snapshot();
+        let Some(SourceKind::Slideshow(show)) = snap.project.sources.get(&source).map(|s| &s.kind)
+        else {
+            return;
+        };
+        let selected = self
+            .selected_slide
+            .filter(|(s, id)| *s == source && show.slide(*id).is_some())
+            .map(|(_, id)| id);
+        let shown = || {
+            let steps = show.timeline(snap.live.slide_facts.get(&source));
+            let pos = snap.live.slideshow(source).at(clock::now_ms(), &steps);
+            slide_index(pos.current, steps.len()).map(|i| show.slides[steps[i].slide].id)
+        };
+        let slide = selected
+            .or_else(shown)
+            .or_else(|| show.slides.first().map(|s| s.id))
+            .or_else(|| {
+                self.run(Command::SlideshowSlideAdd {
+                    source: Ref::from(source),
+                    content: None,
+                    at: None,
+                })
+                .and_then(|r| r.created)
+                .and_then(|c| c.parse().ok())
+            });
+        if let Some(slide) = slide {
+            self.open_slide_editor(source, slide);
+        }
+    }
+
+    /// What to warn about on a slide: its image is missing (a followed
+    /// folder's image that went, or a file that can't be read).
+    fn slide_warning(&self, show: &Slideshow, slide: &Slide) -> Option<String> {
+        let image = slide.image.as_ref()?;
+        if image.followed {
+            let name = file_name(&image.file);
+            let gone = show.follows.iter().any(|f| {
+                image.file.parent() == Some(f.folder.as_path()) && !f.known.contains(&name)
+            });
+            if gone {
+                return Some(t("media-missing").to_owned());
+            }
+        }
+        self.media_status
+            .get(&image.file)
+            .filter(|s| !matches!(s, MediaStatus::Loading))
+            .and_then(status_warning)
+    }
+
     /// A slideshow in the Inspector: where it is, Previous / Play / Next,
-    /// its size, interval and transition, its slides and the selected
-    /// slide's settings.
+    /// Edit Slideshow, its size, interval and transition, its slides, the
+    /// folders it follows and the selected slide's settings.
     pub(super) fn slideshow(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
         let SourceKind::Slideshow(show) = &source.kind else {
             return;
@@ -111,28 +196,24 @@ impl Workspace {
             ui.ctx().request_repaint_after(Duration::from_millis(wait));
         }
         let current: Option<SlideStep> = slide_index(pos.current, steps.len()).map(|i| steps[i]);
+        let editing = matches!(
+            self.editor_target(),
+            Some(EditTarget::Slide(s, _)) if s == source.id
+        );
 
         // Where it is.
         match current {
             Some(step) => {
                 let slide = &show.slides[step.slide];
-                let image = probs_render::slide_image(show, &step, &self.slide_folders);
-                let mut name = slide_name(slide, step.slide);
-                if let Some(path) = image.filter(|_| !matches!(slide.content, SlideContent::Images { ref files } if files.len() == 1)) {
-                    name = format!("{name} · {}", file_name(path));
-                }
                 ui.label(tf(
                     "slideshow-slide",
                     &[
                         ("n", &(step.slide + 1)),
                         ("count", &show.slides.len()),
-                        ("name", &name),
+                        ("name", &slide_name(slide, step.slide)),
                     ],
                 ));
-                if let Some(warning) = image
-                    .and_then(|p| self.media_status.get(p))
-                    .and_then(status_warning)
-                {
+                if let Some(warning) = self.slide_warning(show, slide) {
                     ui.label(RichText::new(warning).small().color(palette::WARN));
                 }
             }
@@ -169,42 +250,50 @@ impl Workspace {
                 }
             });
         });
+        if !editing
+            && ui
+                .button(t("edit-slideshow"))
+                .on_hover_text(t("edit-slideshow-hint"))
+                .clicked()
+        {
+            self.edit_slideshow(source.id);
+        }
         ui.add_space(6.0);
         self.slideshow_settings(ui, source.id, show);
 
-        // The slides.
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            section(
-                ui,
-                &tf("slideshow-slides", &[("count", &show.slides.len())]),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button(RichText::new("+").strong(), |ui| {
-                    self.add_slide_menu(ui, source.id, None);
-                })
-                .response
-                .on_hover_text(t("slide-add-hint"));
+        // The slides (in the slideshow editor while it is open).
+        if !editing {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                section(
+                    ui,
+                    &tf("slideshow-slides", &[("count", &show.slides.len())]),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.menu_button(RichText::new("+").strong(), |ui| {
+                        self.add_slide_menu(ui, source.id, None, TilePlace::Inspector);
+                    })
+                    .response
+                    .on_hover_text(t("slide-add-hint"));
+                });
             });
-        });
-        if show.slides.is_empty() {
-            ui.label(
-                RichText::new(t("slideshow-no-slides-hint"))
-                    .small()
-                    .color(palette::TEXT_DIM),
-            );
+            if show.slides.is_empty() {
+                ui.label(
+                    RichText::new(t("slideshow-no-slides-hint"))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+            }
+            let shown = current.map(|s| s.slide);
+            // Tiles with their picture (FB-10b), drawn by the render thread
+            // for the slideshow shown here; rows past MAX_SLIDE_THUMBS.
+            self.tiles_shown = Some(source.id);
+            self.slide_tile_grid(ui, source.id, show, shown);
+            for index in MAX_SLIDE_THUMBS..show.slides.len() {
+                self.slide_row(ui, source.id, show, index, shown == Some(index));
+            }
         }
-        let shown = current.map(|s| s.slide);
-        // Tiles with their picture (FB-10b), drawn by the render thread for
-        // the slideshow shown here; rows past MAX_SLIDE_THUMBS.
-        self.tiles_shown = Some(source.id);
-        self.slide_tile_grid(ui, source.id, show, facts, shown);
-        for index in MAX_SLIDE_THUMBS..show.slides.len() {
-            let images = facts
-                .and_then(|f| f.images.get(&show.slides[index].id))
-                .copied();
-            self.slide_row(ui, source.id, show, index, images, shown == Some(index));
-        }
+        self.followed_folders(ui, source.id, show);
 
         // The selected slide.
         let selected = self
@@ -213,6 +302,48 @@ impl Workspace {
             .and_then(|(_, slide)| show.slide(slide));
         if let Some(slide) = selected {
             self.slide_settings(ui, source.id, show, slide);
+        }
+    }
+
+    /// The folders a slideshow follows: their new images join as slides.
+    fn followed_folders(&mut self, ui: &mut egui::Ui, source: SourceId, show: &Slideshow) {
+        if show.follows.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        for followed in &show.follows {
+            ui.horizontal(|ui| {
+                let name = file_name(&followed.folder);
+                ui.label(
+                    RichText::new(tf("slideshow-follows", &[("name", &name)]))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                )
+                .on_hover_text(format!(
+                    "{}\n{}",
+                    followed.folder.display(),
+                    t("slideshow-follows-hint")
+                ));
+                if !followed.folder.is_dir() {
+                    ui.label(
+                        RichText::new(t("slideshow-folder-missing"))
+                            .small()
+                            .color(palette::WARN),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .small_button(t("slideshow-unfollow"))
+                        .on_hover_text(t("slideshow-unfollow-hint"))
+                        .clicked()
+                    {
+                        self.run(Command::SlideshowUnfollow {
+                            source: Ref::from(source),
+                            folder: followed.folder.clone(),
+                        });
+                    }
+                });
+            });
         }
     }
 
@@ -264,13 +395,25 @@ impl Workspace {
         }
     }
 
+    /// The textures of the slide tiles of `source`, as the render thread
+    /// last drew them.
+    fn tile_textures(
+        &self,
+        source: SourceId,
+    ) -> std::collections::HashMap<SlideId, egui::TextureId> {
+        self.slide_tiles
+            .as_ref()
+            .filter(|(s, _)| *s == source)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default()
+    }
+
     /// The first slides as tiles, as many to a row as fit (FB-10b).
     fn slide_tile_grid(
         &mut self,
         ui: &mut egui::Ui,
         source: SourceId,
         show: &Slideshow,
-        facts: Option<&probs_core::live::SlideFacts>,
         shown: Option<usize>,
     ) {
         let count = show.slides.len().min(MAX_SLIDE_THUMBS);
@@ -283,42 +426,34 @@ impl Workspace {
         let tile = (width - gap * (columns - 1) as f32) / columns as f32;
         let aspect = show.size.height.max(1) as f32 / show.size.width.max(1) as f32;
         let picture = (tile * aspect).clamp(20.0, tile * 2.0);
-        let textures = self
-            .slide_tiles
-            .as_ref()
-            .filter(|(s, _)| *s == source)
-            .map(|(_, t)| t.clone())
-            .unwrap_or_default();
+        let textures = self.tile_textures(source);
         for row in (0..count).collect::<Vec<_>>().chunks(columns) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for &index in row {
-                    let images = facts
-                        .and_then(|f| f.images.get(&show.slides[index].id))
-                        .copied();
-                    let texture = textures.get(&show.slides[index].id).copied();
                     let tile = SlideTile {
                         index,
-                        images,
                         shown: shown == Some(index),
-                        texture,
+                        texture: textures.get(&show.slides[index].id).copied(),
                         size: vec2(tile, picture),
                     };
-                    self.slide_tile(ui, source, show, &tile);
+                    self.slide_tile(ui, source, show, &tile, TilePlace::Inspector);
                 }
             });
             ui.add_space(gap - ui.spacing().item_spacing.y);
         }
     }
 
-    /// One slide tile: its picture with its number, its name and time; the
-    /// one shown has a red edge, the selected one a blue edge.
+    /// One slide tile: its picture with its number, its name and time (or
+    /// what is wrong with it); the one shown has a red edge, the selected
+    /// (or edited) one a blue edge.
     fn slide_tile(
         &mut self,
         ui: &mut egui::Ui,
         source: SourceId,
         show: &Slideshow,
         tile: &SlideTile,
+        place: TilePlace,
     ) {
         let index = tile.index;
         let slide = &show.slides[index];
@@ -328,6 +463,10 @@ impl Workspace {
             vec2(tile.size.x, tile.size.y + caption),
             Sense::click_and_drag(),
         );
+        if self.scroll_to_slide == Some(slide.id) {
+            response.scroll_to_me(Some(Align::Center));
+            self.scroll_to_slide = None;
+        }
         let picture = egui::Rect::from_min_size(rect.min, tile.size);
         let painter = ui.painter_at(rect.expand(2.0));
         painter.rect_filled(picture, 3.0, Color32::BLACK);
@@ -339,7 +478,7 @@ impl Workspace {
                 Color32::WHITE,
             );
         }
-        let (edge, width) = if tile.shown {
+        let (edge, width) = if tile.shown && place == TilePlace::Inspector {
             (palette::LIVE, 2.0)
         } else if selected {
             (palette::ACCENT, 2.0)
@@ -354,7 +493,7 @@ impl Workspace {
             egui::Stroke::new(width, edge),
             egui::StrokeKind::Inside,
         );
-        // Its number, top left.
+        // Its number, top left (red while it is the one shown).
         let number = (index + 1).to_string();
         let galley =
             painter.layout_no_wrap(number, egui::FontId::proportional(11.0), Color32::WHITE);
@@ -370,7 +509,7 @@ impl Workspace {
             },
         );
         painter.galley(badge.min + vec2(4.0, 1.0), galley, Color32::WHITE);
-        // Its name and time.
+        // Its name, and its time or what is wrong with it.
         let mut name = RichText::new(slide_name(slide, index)).small();
         if tile.shown || selected {
             name = name.strong();
@@ -384,43 +523,52 @@ impl Workspace {
         );
         caption_ui.spacing_mut().item_spacing.y = 0.0;
         caption_ui.add(egui::Label::new(name).truncate().selectable(false));
-        caption_ui.add(
-            egui::Label::new(
-                RichText::new(time_label(show, slide))
-                    .small()
-                    .color(palette::TEXT_DIM),
-            )
-            .truncate()
-            .selectable(false),
-        );
-        let designed = matches!(slide.content, SlideContent::Designed { .. });
-        let hint = if designed {
-            t("slide-row-hint-designed")
-        } else {
-            t("slide-row-hint")
+        let detail = match self.slide_warning(show, slide) {
+            Some(warning) => RichText::new(warning).small().color(palette::WARN),
+            None => RichText::new(time_label(show, slide))
+                .small()
+                .color(palette::TEXT_DIM),
+        };
+        caption_ui.add(egui::Label::new(detail).truncate().selectable(false));
+        let hint = match place {
+            TilePlace::Inspector => t("slide-row-hint"),
+            TilePlace::Editor => t("slide-list-hint"),
         };
         let response = response.on_hover_text(format!(
             "{} · {}\n{}",
-            content_label(slide, tile.images),
+            content_label(slide),
             time_label(show, slide),
             hint
         ));
-        // Drag to reorder: before or after the tile, by which half.
+        // Drag to reorder: before or after the tile, by which half (left
+        // and right in rows, above and below in the editor's column).
         response.dnd_set_drag_payload(SlideDrag(slide.id));
         if response.dnd_hover_payload::<SlideDrag>().is_some()
             && let Some(pointer) = ui.ctx().pointer_interact_pos()
         {
-            let after = pointer.x > picture.center().x;
-            let x = if after {
-                rect.right() + 3.0
-            } else {
-                rect.left() - 3.0
+            let stroke = egui::Stroke::new(2.0, palette::ACCENT);
+            let after = match place {
+                TilePlace::Inspector => {
+                    let after = pointer.x > picture.center().x;
+                    let x = if after {
+                        rect.right() + 3.0
+                    } else {
+                        rect.left() - 3.0
+                    };
+                    ui.painter().vline(x, picture.y_range(), stroke);
+                    after
+                }
+                TilePlace::Editor => {
+                    let after = pointer.y > rect.center().y;
+                    let y = if after {
+                        rect.bottom() + 3.0
+                    } else {
+                        rect.top() - 3.0
+                    };
+                    ui.painter().hline(rect.x_range(), y, stroke);
+                    after
+                }
             };
-            ui.painter().vline(
-                x,
-                picture.y_range(),
-                egui::Stroke::new(2.0, palette::ACCENT),
-            );
             if let Some(dragged) = response.dnd_release_payload::<SlideDrag>()
                 && let Some(from) = show.slides.iter().position(|s| s.id == dragged.0)
             {
@@ -434,40 +582,52 @@ impl Workspace {
                 }
             }
         }
-        self.slide_clicks(&response, source, show, index);
+        self.slide_clicks(&response, source, show, index, place);
     }
 
-    /// A click on a slide shows it and selects it; a double-click edits a
-    /// designed one; right-click opens its menu.
+    /// In the Inspector, a click on a slide shows it and selects it and a
+    /// double-click edits it; in the slideshow editor a click edits it.
+    /// Right-click opens its menu.
     fn slide_clicks(
         &mut self,
         response: &egui::Response,
         source: SourceId,
         show: &Slideshow,
         index: usize,
+        place: TilePlace,
     ) {
         let slide = &show.slides[index];
         if response.clicked() {
-            self.selected_slide = Some((source, slide.id));
-            let facts = self
-                .engine
-                .snapshot()
-                .live
-                .slide_facts
-                .get(&source)
-                .cloned();
-            if let Some(step) = show.first_step(index, facts.as_ref()) {
-                self.run(Command::SlideshowGoTo {
-                    source: Ref::from(source),
-                    slide: step,
-                    name: None,
-                });
+            match place {
+                TilePlace::Inspector => {
+                    self.selected_slide = Some((source, slide.id));
+                    self.show_slide(source, show, index);
+                }
+                TilePlace::Editor => self.open_slide_editor(source, slide.id),
             }
         }
-        if response.double_clicked() && matches!(slide.content, SlideContent::Designed { .. }) {
+        if response.double_clicked() && place == TilePlace::Inspector {
             self.open_slide_editor(source, slide.id);
         }
-        response.context_menu(|ui| self.slide_menu(ui, source, slide));
+        response.context_menu(|ui| self.slide_menu(ui, source, show, index, place));
+    }
+
+    /// Shows a slide on air (the slideshow jumps to it).
+    fn show_slide(&mut self, source: SourceId, show: &Slideshow, index: usize) {
+        let facts = self
+            .engine
+            .snapshot()
+            .live
+            .slide_facts
+            .get(&source)
+            .cloned();
+        if let Some(step) = show.first_step(index, facts.as_ref()) {
+            self.run(Command::SlideshowGoTo {
+                source: Ref::from(source),
+                slide: step,
+                name: None,
+            });
+        }
     }
 
     /// One slide in the Inspector's list: its number, name, kind and time;
@@ -478,17 +638,11 @@ impl Workspace {
         source: SourceId,
         show: &Slideshow,
         index: usize,
-        images: Option<usize>,
         shown: bool,
     ) {
         let slide = &show.slides[index];
         let selected = self.selected_slide == Some((source, slide.id));
-        let designed = matches!(slide.content, SlideContent::Designed { .. });
-        let detail = format!(
-            "{} · {}",
-            content_label(slide, images),
-            time_label(show, slide)
-        );
+        let detail = format!("{} · {}", content_label(slide), time_label(show, slide));
         ui.horizontal(|ui| {
             let (mark, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
             if shown {
@@ -508,12 +662,12 @@ impl Workspace {
                     |ui| ui.add(egui::Button::selectable(selected, text).truncate()),
                 )
                 .inner
-                .interact(Sense::drag());
-            let response = if designed {
-                response.on_hover_text(t("slide-row-hint-designed"))
-            } else {
-                response.on_hover_text(t("slide-row-hint"))
-            };
+                .interact(Sense::drag())
+                .on_hover_text(t("slide-row-hint"));
+            if self.scroll_to_slide == Some(slide.id) {
+                response.scroll_to_me(Some(Align::Center));
+                self.scroll_to_slide = None;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add(
                     egui::Label::new(RichText::new(detail).small().color(palette::TEXT_DIM))
@@ -537,18 +691,38 @@ impl Workspace {
                     });
                 }
             }
-            self.slide_clicks(&response, source, show, index);
+            self.slide_clicks(&response, source, show, index, TilePlace::Inspector);
         });
     }
 
     /// A slide's right-click menu.
-    fn slide_menu(&mut self, ui: &mut egui::Ui, source: SourceId, slide: &Slide) {
+    fn slide_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: SourceId,
+        show: &Slideshow,
+        index: usize,
+        place: TilePlace,
+    ) {
+        let slide = &show.slides[index];
         let id = Ref::from(source);
-        if matches!(slide.content, SlideContent::Designed { .. })
-            && ui.button(t("slide-edit")).clicked()
-        {
-            self.open_slide_editor(source, slide.id);
-            ui.close();
+        match place {
+            TilePlace::Inspector => {
+                if ui.button(t("slide-edit")).clicked() {
+                    self.open_slide_editor(source, slide.id);
+                    ui.close();
+                }
+            }
+            TilePlace::Editor => {
+                if ui
+                    .button(t("slide-show-now"))
+                    .on_hover_text(t("slide-show-now-hint"))
+                    .clicked()
+                {
+                    self.show_slide(source, show, index);
+                    ui.close();
+                }
+            }
         }
         if ui.button(t("rename")).clicked() {
             self.rename = Some(Rename {
@@ -564,17 +738,26 @@ impl Workspace {
             });
             if let Some(copy) = reply.and_then(|r| r.created).and_then(|c| c.parse().ok()) {
                 self.selected_slide = Some((source, copy));
+                self.scroll_to_slide = Some(copy);
+                if place == TilePlace::Editor {
+                    self.open_slide_editor(source, copy);
+                }
             }
             ui.close();
         }
-        if !matches!(slide.content, SlideContent::Designed { .. })
-            && ui.button(t("slide-change-content")).clicked()
-        {
-            ui.close();
-            self.change_slide_content(source, slide);
-        }
         ui.separator();
         if ui.button(t("slide-delete")).clicked() {
+            // The slideshow editor moves on to the slide after it (or
+            // before it, for the last), or closes with the last slide.
+            let edited = matches!(
+                self.editor_target(),
+                Some(EditTarget::Slide(s, e)) if s == source && e == slide.id
+            );
+            let neighbour = show
+                .slides
+                .get(index + 1)
+                .or_else(|| index.checked_sub(1).and_then(|i| show.slides.get(i)))
+                .map(|s| s.id);
             self.run(Command::SlideshowSlideRemove {
                 source: id,
                 slide: slide.id,
@@ -582,45 +765,43 @@ impl Workspace {
             if self.selected_slide == Some((source, slide.id)) {
                 self.selected_slide = None;
             }
+            if edited {
+                match neighbour {
+                    Some(next) => self.open_slide_editor(source, next),
+                    None => self.canvas_editor = None,
+                }
+            }
             ui.close();
         }
     }
 
-    /// Picks another folder or other images for a folder or images slide.
-    fn change_slide_content(&mut self, source: SourceId, slide: &Slide) {
-        let content = match &slide.content {
-            SlideContent::Folder { .. } => rfd::FileDialog::new()
-                .pick_folder()
-                .map(|folder| SlideContent::Folder { folder }),
-            SlideContent::Images { .. } => {
-                pick_images().map(|files| SlideContent::Images { files })
-            }
-            SlideContent::Designed { .. } => None,
-        };
-        if let Some(content) = content {
-            self.run(Command::SlideshowSlideUpdate {
-                source: Ref::from(source),
-                slide: slide.id,
-                name: None,
-                time: None,
-                transition: None,
-                show_transition: false,
-                content: Some(content),
-            });
-        }
-    }
-
-    /// The + of the slides: an empty designed slide (opened in the editor),
-    /// a folder's images or picked images; at `at`, else at the end.
-    fn add_slide_menu(&mut self, ui: &mut egui::Ui, source: SourceId, at: Option<usize>) {
+    /// The + of the slides: an empty slide, or a slide per image of a
+    /// folder (which the slideshow then follows) or of picked images; at
+    /// `at`, else at the end. The new slide is selected and brought into
+    /// view; in the slideshow editor it is the one edited.
+    fn add_slide_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: SourceId,
+        at: Option<usize>,
+        place: TilePlace,
+    ) {
         let content = if ui.button(t("slide-add-empty")).clicked() {
             Some(None)
-        } else if ui.button(t("slide-add-folder")).clicked() {
+        } else if ui
+            .button(t("slide-add-folder"))
+            .on_hover_text(t("slide-add-folder-hint"))
+            .clicked()
+        {
             ui.close();
             rfd::FileDialog::new()
                 .pick_folder()
                 .map(|folder| Some(SlideContent::Folder { folder }))
-        } else if ui.button(t("slide-add-images")).clicked() {
+        } else if ui
+            .button(t("slide-add-images"))
+            .on_hover_text(t("slide-add-images-hint"))
+            .clicked()
+        {
             ui.close();
             pick_images().map(|files| Some(SlideContent::Images { files }))
         } else {
@@ -630,21 +811,44 @@ impl Workspace {
             return;
         };
         ui.close();
-        let empty = content.is_none();
+        self.add_slide(source, content, at, place);
+    }
+
+    /// Adds a slide (see [`Self::add_slide_menu`]). The Inspector stays as
+    /// it is (slideshow feedback: it closed when the slide editor opened).
+    fn add_slide(
+        &mut self,
+        source: SourceId,
+        content: Option<SlideContent>,
+        at: Option<usize>,
+        place: TilePlace,
+    ) {
         let reply = self.run(Command::SlideshowSlideAdd {
             source: Ref::from(source),
             content,
             at,
         });
-        if let Some(slide) = reply.and_then(|r| r.created).and_then(|c| c.parse().ok()) {
+        // A folder's slides come once it is listed: nothing to select yet.
+        let snap = self.engine.snapshot();
+        let made = reply
+            .and_then(|r| r.created)
+            .and_then(|c| c.parse::<SlideId>().ok())
+            .filter(|id| {
+                matches!(
+                    snap.project.sources.get(&source).map(|s| &s.kind),
+                    Some(SourceKind::Slideshow(show)) if show.slide(*id).is_some()
+                )
+            });
+        if let Some(slide) = made {
             self.selected_slide = Some((source, slide));
-            if empty {
+            self.scroll_to_slide = Some(slide);
+            if place == TilePlace::Editor {
                 self.open_slide_editor(source, slide);
             }
         }
     }
 
-    /// The selected slide's name, time, transition and content.
+    /// The selected slide's time, transition and what it is made from.
     fn slide_settings(
         &mut self,
         ui: &mut egui::Ui,
@@ -663,7 +867,10 @@ impl Workspace {
                 &[("n", &(index + 1)), ("name", &slide_name(slide, index))],
             ),
         );
-        let designed = matches!(slide.content, SlideContent::Designed { .. });
+        let editing = matches!(
+            self.editor_target(),
+            Some(EditTarget::Slide(s, e)) if s == source && e == slide.id
+        );
         let mut time = slide.time;
         let mut own_transition = slide.transition.is_some();
         let mut transition = show.transition_of(slide);
@@ -707,16 +914,10 @@ impl Workspace {
                             timed = true;
                         }
                     }
-                    if designed {
-                        timed |= ui
-                            .radio_value(
-                                &mut time,
-                                SlideTime::UntilVideoEnds,
-                                t("slide-time-video"),
-                            )
-                            .on_hover_text(t("slide-time-video-hint"))
-                            .changed();
-                    }
+                    timed |= ui
+                        .radio_value(&mut time, SlideTime::UntilVideoEnds, t("slide-time-video"))
+                        .on_hover_text(t("slide-time-video-hint"))
+                        .changed();
                 });
                 ui.end_row();
                 ui.label(RichText::new(t("slide-transition")).color(palette::TEXT_DIM));
@@ -743,37 +944,19 @@ impl Workspace {
                 });
                 ui.end_row();
                 ui.label(RichText::new(t("slide-shows")).color(palette::TEXT_DIM));
-                ui.horizontal(|ui| match &slide.content {
-                    SlideContent::Designed { items } => {
-                        ui.label(tf("slide-kind-designed", &[("count", &items.len())]));
-                        if ui.small_button(t("slide-edit")).clicked() {
-                            self.open_slide_editor(source, slide.id);
-                        }
+                ui.horizontal(|ui| {
+                    let label = ui.add(egui::Label::new(content_label(slide)).truncate());
+                    if let Some(image) = &slide.image {
+                        label.on_hover_text(image.file.display().to_string());
                     }
-                    SlideContent::Folder { folder } => {
-                        ui.label(file_name(folder))
-                            .on_hover_text(folder.display().to_string());
-                        if ui.small_button(t("change-file")).clicked() {
-                            self.change_slide_content(source, slide);
-                        }
-                    }
-                    SlideContent::Images { files } => {
-                        ui.label(tf("slideshow-count", &[("count", &files.len())]));
-                        if ui.small_button(t("change-file")).clicked() {
-                            self.change_slide_content(source, slide);
-                        }
+                    if !editing && ui.small_button(t("slide-edit")).clicked() {
+                        self.open_slide_editor(source, slide.id);
                     }
                 });
                 ui.end_row();
             });
-        if let SlideContent::Folder { folder } = &slide.content
-            && !folder.is_dir()
-        {
-            ui.label(
-                RichText::new(t("slideshow-folder-missing"))
-                    .small()
-                    .color(palette::WARN),
-            );
+        if let Some(warning) = self.slide_warning(show, slide) {
+            ui.label(RichText::new(warning).small().color(palette::WARN));
         }
         if timed || changed {
             self.run(Command::SlideshowSlideUpdate {
@@ -788,10 +971,11 @@ impl Workspace {
         }
     }
 
-    // ── The canvas editor of a designed slide ─────────────────────────
+    // ── The slideshow editor ──────────────────────────────────────────
 
-    /// The canvas editor on a designed slide: a header, the slide's layers
-    /// on the left and the canvas, at the slideshow's size.
+    /// The slideshow editor (slideshow feedback): a header, the edited
+    /// slide's layers over the slideshow's slides on the left, and the
+    /// canvas at the slideshow's size.
     pub(super) fn slide_editor_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -800,17 +984,20 @@ impl Workspace {
         slide: SlideId,
     ) {
         let project = &snap.project;
-        let found = project.sources.get(&source).and_then(|s| match &s.kind {
-            SourceKind::Slideshow(show) => show
-                .slides
-                .iter()
-                .position(|sl| sl.id == slide)
-                .filter(|i| matches!(show.slides[*i].content, SlideContent::Designed { .. }))
-                .map(|i| (s, show, i)),
+        let Some((element, show)) = project.sources.get(&source).and_then(|s| match &s.kind {
+            SourceKind::Slideshow(show) => Some((s, show)),
             _ => None,
-        });
-        let Some((element, show, index)) = found else {
+        }) else {
             self.canvas_editor = None;
+            return;
+        };
+        let Some(index) = show.slides.iter().position(|s| s.id == slide) else {
+            // The slide went (an undo, or its image left a followed
+            // folder): on to the first, or closed without slides.
+            match show.slides.first() {
+                Some(first) => self.open_slide_editor(source, first.id),
+                None => self.canvas_editor = None,
+            }
             return;
         };
         let current = &show.slides[index];
@@ -819,24 +1006,21 @@ impl Workspace {
             && probs_core::live::slides_on_air(show, source, &snap.live, now)
                 .iter()
                 .any(|(i, _)| *i == index);
-        // The designed slides before and after, to step through them.
-        let designed: Vec<SlideId> = show
-            .slides
-            .iter()
-            .filter(|s| matches!(s.content, SlideContent::Designed { .. }))
-            .map(|s| s.id)
-            .collect();
-        let at = designed.iter().position(|id| *id == slide).unwrap_or(0);
         let mut close = false;
-        let mut go = None;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("edit-slide-title")).font(fonts::semibold(15.0)));
+            ui.label(RichText::new(t("edit-slideshow-title")).font(fonts::semibold(15.0)));
             ui.label(
                 RichText::new(format!(
-                    "{} · {}. {} · {}×{}",
+                    "{} · {} · {}×{}",
                     element.name,
-                    index + 1,
-                    slide_name(current, index),
+                    tf(
+                        "slideshow-slide",
+                        &[
+                            ("n", &(index + 1)),
+                            ("count", &show.slides.len()),
+                            ("name", &slide_name(current, index)),
+                        ],
+                    ),
                     show.size.width,
                     show.size.height
                 ))
@@ -855,20 +1039,6 @@ impl Workspace {
                 if ui.button(t("done")).clicked() {
                     close = true;
                 }
-                if ui
-                    .add_enabled(at + 1 < designed.len(), egui::Button::new("›"))
-                    .on_hover_text(t("edit-slide-next"))
-                    .clicked()
-                {
-                    go = designed.get(at + 1).copied();
-                }
-                if ui
-                    .add_enabled(at > 0, egui::Button::new("‹"))
-                    .on_hover_text(t("edit-slide-previous"))
-                    .clicked()
-                {
-                    go = at.checked_sub(1).and_then(|i| designed.get(i)).copied();
-                }
                 if let Some(editor) = &mut self.canvas_editor {
                     ui.checkbox(&mut editor.snapping, t("edit-canvas-snap"))
                         .on_hover_text(t("edit-canvas-snap-hint"));
@@ -886,12 +1056,23 @@ impl Workspace {
         let mut area = ui.available_rect_before_wrap();
         let footer = egui::Rect::from_min_max(egui::pos2(area.min.x, area.max.y - 18.0), area.max);
         area.max.y = footer.min.y - 4.0;
-        let layers = egui::Rect::from_min_size(area.min, vec2(200.0, area.height()));
-        area.min.x = layers.max.x + 8.0;
+        // The left column: the slide's layers, then the slides.
+        let column = egui::Rect::from_min_size(area.min, vec2(EDITOR_COLUMN, area.height()));
+        area.min.x = column.max.x + 8.0;
+        let layers_height = (column.height() * 0.4)
+            .max(140.0)
+            .min(column.height() * 0.6);
+        let layers = egui::Rect::from_min_size(column.min, vec2(column.width(), layers_height));
+        let slides =
+            egui::Rect::from_min_max(egui::pos2(column.min.x, layers.max.y + 8.0), column.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(layers), |ui| {
             egui::ScrollArea::vertical()
+                .id_salt("slide-layers")
                 .auto_shrink([false, false])
                 .show(ui, |ui| self.slide_layers(ui, snap, source, slide, items));
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(slides), |ui| {
+            self.editor_slide_list(ui, snap, source, show);
         });
         let target = EditTarget::Slide(source, slide);
         let texture = self
@@ -907,9 +1088,10 @@ impl Workspace {
         let mut updates = Vec::new();
         for action in actions {
             match action {
+                // The Inspector shows the layer, or else the slideshow.
                 EditorAction::Select(item) => {
                     self.selected_item = item;
-                    self.selected_source = None;
+                    self.selected_source = Some(source);
                     self.picks.layers.clear();
                 }
                 EditorAction::Update(item, transform) => {
@@ -950,14 +1132,71 @@ impl Workspace {
             .is_some_and(CanvasEditor::dragging);
         if close || (escape && !dragging && !ui.ctx().egui_wants_keyboard_input()) {
             self.canvas_editor = None;
-        } else if let Some(next) = go {
-            self.selected_slide = Some((source, next));
-            self.open_slide_editor(source, next);
         }
     }
 
-    /// A designed slide's layers, top of the stack first, with a + to add
-    /// one; library elements dropped here are placed on the slide.
+    /// The slideshow editor's slides: a column of tiles with a + (a click
+    /// edits a slide, a drag reorders), the edited one with a blue edge.
+    fn editor_slide_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        snap: &Snapshot,
+        source: SourceId,
+        show: &Slideshow,
+    ) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(
+                    tf("slideshow-slides", &[("count", &show.slides.len())]).to_uppercase(),
+                )
+                .small()
+                .color(palette::TEXT_DIM),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(RichText::new("+").strong(), |ui| {
+                    // After the edited slide.
+                    let at = match self.editor_target() {
+                        Some(EditTarget::Slide(_, slide)) => show
+                            .slides
+                            .iter()
+                            .position(|s| s.id == slide)
+                            .map(|i| i + 1),
+                        _ => None,
+                    };
+                    self.add_slide_menu(ui, source, at, TilePlace::Editor);
+                })
+                .response
+                .on_hover_text(t("slide-add-hint"));
+            });
+        });
+        // The tiles are drawn by the render thread for this slideshow.
+        self.tiles_shown = Some(source);
+        let textures = self.tile_textures(source);
+        let steps = show.timeline(snap.live.slide_facts.get(&source));
+        let pos = snap.live.slideshow(source).at(clock::now_ms(), &steps);
+        let shown = slide_index(pos.current, steps.len()).map(|i| steps[i].slide);
+        egui::ScrollArea::vertical()
+            .id_salt("slide-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let width = ui.available_width().max(60.0);
+                let aspect = show.size.height.max(1) as f32 / show.size.width.max(1) as f32;
+                let picture = (width * aspect).clamp(20.0, width * 2.0);
+                for index in 0..show.slides.len() {
+                    let tile = SlideTile {
+                        index,
+                        shown: shown == Some(index),
+                        texture: textures.get(&show.slides[index].id).copied(),
+                        size: vec2(width, picture),
+                    };
+                    self.slide_tile(ui, source, show, &tile, TilePlace::Editor);
+                    ui.add_space(4.0);
+                }
+            });
+    }
+
+    /// A slide's layers, top of the stack first, with a + to add one;
+    /// library elements dropped here are placed on the slide.
     fn slide_layers(
         &mut self,
         ui: &mut egui::Ui,
@@ -1001,8 +1240,7 @@ impl Workspace {
         );
     }
 
-    /// One layer of a designed slide: its name, eye and lock; a drag
-    /// restacks it.
+    /// One layer of a slide: its name, eye and lock; a drag restacks it.
     fn slide_layer_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -1084,7 +1322,6 @@ impl Workspace {
             }
             if response.clicked() {
                 self.selected_item = Some(item.id);
-                self.selected_source = None;
                 self.picks.layers.clear();
             }
             response.context_menu(|ui| {
@@ -1136,18 +1373,98 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// Slideshow feedback: adding an empty slide in the Inspector of a
+    /// slideshow layer kept the Inspector open on the new slide; in the
+    /// slideshow editor it is the slide edited, and Edit Slideshow from a
+    /// layer keeps the Inspector open too.
+    #[test]
+    fn adding_a_slide_keeps_the_inspector_open() {
+        let engine = probs_core::Engine::start(
+            Project::default(),
+            None,
+            probs_core::EngineConfig::default(),
+        );
+        let h = engine.handle();
+        let mut workspace = Workspace::new(
+            h.clone(),
+            super::super::WorkspacePrefs::default(),
+            None,
+            None,
+        );
+        let run = |json: &str| {
+            let command: Command = serde_json::from_str(json).unwrap();
+            h.execute(command, probs_core::Origin::Ui)
+                .unwrap()
+                .created
+                .unwrap_or_default()
+        };
+        run(r#"{"type":"screen.create","name":"Wall","width":1920,"height":1080}"#);
+        run(r#"{"type":"scene.create","name":"A"}"#);
+        let source: SourceId =
+            run(r#"{"type":"source.create","name":"Show","kind":{"type":"slideshow"}}"#)
+                .parse()
+                .unwrap();
+        let layer: ItemId =
+            run(r#"{"type":"item.add","screen":"Wall","scene":"A","source":"Show"}"#)
+                .parse()
+                .unwrap();
+        workspace.selected_item = Some(layer);
+        let shown = |w: &Workspace| w.inspector_visible(&w.engine.snapshot());
+        assert!(shown(&workspace));
+
+        workspace.add_slide(source, None, None, TilePlace::Inspector);
+        let slides = |w: &Workspace| match &w.engine.snapshot().project.sources[&source].kind {
+            SourceKind::Slideshow(show) => show.slides.iter().map(|s| s.id).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        let first = slides(&workspace)[0];
+        assert!(shown(&workspace), "the Inspector stays open");
+        assert_eq!(
+            workspace.selected_slide,
+            Some((source, first)),
+            "on the new slide"
+        );
+        assert!(workspace.canvas_editor.is_none(), "no editor jumped open");
+
+        // Edit Slideshow from the layer: the editor on the selected slide,
+        // and the Inspector shows the slideshow.
+        workspace.selected_item = Some(layer);
+        workspace.selected_source = None;
+        workspace.edit_slideshow(source);
+        assert_eq!(
+            workspace.editor_target(),
+            Some(EditTarget::Slide(source, first))
+        );
+        assert!(shown(&workspace));
+        // + in the editor: the new slide comes after the edited one and is
+        // the one edited.
+        workspace.add_slide(source, None, Some(1), TilePlace::Editor);
+        let second = slides(&workspace)[1];
+        assert_eq!(
+            workspace.editor_target(),
+            Some(EditTarget::Slide(source, second))
+        );
+        assert_eq!(workspace.slide_tiles_target(), None, "no tiles drawn yet");
+    }
+
     #[test]
     fn slides_are_named_by_their_content() {
         let designed = Slide::new(SlideContent::Designed { items: Vec::new() });
         assert_eq!(slide_name(&designed, 2), "Slide 3");
-        let folder = Slide::new(SlideContent::Folder {
-            folder: PathBuf::from("/media/Announcements"),
-        });
-        assert_eq!(slide_name(&folder, 0), "Announcements");
-        let one = Slide::new(SlideContent::Images {
-            files: vec![PathBuf::from("/a/welcome.png")],
-        });
-        assert_eq!(slide_name(&one, 0), "welcome.png");
+        assert_eq!(content_label(&designed), "0 layers");
+        let image = |followed| Slide {
+            image: Some(probs_core::slideshow::SlideImage {
+                file: PathBuf::from("/media/Announcements/welcome.png"),
+                followed,
+            }),
+            ..designed.clone()
+        };
+        assert_eq!(slide_name(&image(false), 0), "welcome");
+        assert_eq!(content_label(&image(false)), "Image · welcome.png");
+        assert_eq!(
+            content_label(&image(true)),
+            "From folder Announcements · welcome.png"
+        );
         let named = Slide {
             name: Some("Coffee".into()),
             ..designed
@@ -1155,7 +1472,5 @@ mod tests {
         assert_eq!(slide_name(&named, 0), "Coffee");
         let show = Slideshow::new(vec![named.clone()]);
         assert_eq!(time_label(&show, &named), "5 s");
-        assert_eq!(content_label(&folder, Some(12)), "Folder · 12 images");
-        assert_eq!(content_label(&folder, None), "Folder");
     }
 }

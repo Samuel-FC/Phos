@@ -242,6 +242,11 @@ impl Project {
                 source.theme_files.clear();
             }
         }
+        // Folder and images slides become a slide per image (Samuel's
+        // slideshow feedback, 2026-12-16).
+        crate::slideshow::settle(self);
+        crate::slideshow::refresh_slide_images(self);
+        crate::slideshow::drop_unused_slide_images(self);
     }
 
     /// Every built-in element exists from the start (FB-35), so the library
@@ -829,6 +834,10 @@ pub struct Source {
     /// Its sound's level, mute and delay (FB-41).
     #[serde(default, skip_serializing_if = "SourceSound::is_default")]
     pub sound: SourceSound,
+    /// Made for a slide (the image of a slide made from an image): kept out
+    /// of the Elements library, and dropped once no layer shows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slide_only: bool,
 }
 
 impl Source {
@@ -842,6 +851,7 @@ impl Source {
             theme_files: BTreeMap::new(),
             themes: None,
             sound: SourceSound::default(),
+            slide_only: false,
         }
     }
 

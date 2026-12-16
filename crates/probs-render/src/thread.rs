@@ -172,11 +172,6 @@ pub enum RenderMessage {
     },
     /// The video source's file for a theme is no longer played.
     VideoGone(SourceId, ThemeId),
-    /// The images of a slideshow folder, in show order.
-    SlideFolder {
-        folder: PathBuf,
-        files: Arc<Vec<PathBuf>>,
-    },
     /// Send `output` every frame of the screen's program as it is drawn
     /// (and the current one at once). A frame the receiver has no room for
     /// is skipped: the render thread never waits. With a `size` other than
@@ -559,9 +554,6 @@ impl Loop {
                 duration_ms,
             } => self.renderer.set_video_length(source, theme, duration_ms),
             RenderMessage::VideoGone(source, theme) => self.renderer.remove_video(source, theme),
-            RenderMessage::SlideFolder { folder, files } => {
-                self.renderer.set_slide_folder(folder, files);
-            }
             RenderMessage::SlideThumbs(wanted) => {
                 if self.slide_thumbs.as_ref().map(|t| t.source) != wanted {
                     if let Some(old) = self.slide_thumbs.take() {

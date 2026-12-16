@@ -58,7 +58,8 @@ ProBS shows these messages on the element's tile in the Elements tab and in the 
 | **Online-only in Dropbox: make it available offline** | Dropbox keeps only a placeholder on this Mac. In Finder, right-click the file or folder and make it available offline. On the church Mac, do this for the whole media folder. |
 | **Cannot read the file: …** | The file is damaged or not a supported format. Export it again as PNG, JPEG, MP4 or MOV. |
 | **Cannot play: …** (videos) | The reason follows. Try re-exporting the video as MP4 (H.264) or MOV. |
-| **Folder not found** (slideshows) | The slideshow's folder moved. Right-click the slide → **Change…**. |
+| **Folder not found** (slideshows) | The folder the slideshow follows moved or isn't synced yet. Its slides stay. Fix the path with **File → Replace File Paths…**, or **Stop Following** it and add the folder again with **+** → **Folder…**. |
+| **File not found** (on a slide) | The slide's image was taken out of its folder, but the slide stays because you added layers to it. Delete the slide, or put the image back. |
 | **Nothing to show yet (its folders have no images)** | Add images to the folder; they appear by themselves. |
 | **No slides yet** | Add a slide with **+** next to Slides. |
 

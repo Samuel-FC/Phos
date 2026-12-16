@@ -190,29 +190,39 @@ The **Bible reference** element shows the book's full or short name (**Book name
 
 ## Run a slideshow
 
-A slideshow is one element with slides. A slide can be **designed** like a small scene (with its own text, images and videos), or be a **folder** of images (one slide per image, and new files join by themselves), or a set of **images**.
+A slideshow is one element with slides. Every slide is a small scene with its own layers (text, images, videos). A slide starts **empty**, to design yourself, or with **an image**: adding a folder or picked images makes one slide per image, with the image filling the slide. You can move or resize that image and add text on top, like on any slide.
+
+A slideshow **follows** a folder you add: new images in it join as slides, in name order, after that folder's other slides. When an image is taken out of the folder, its slide goes too, unless you added layers to it; then the slide stays and says **File not found**.
 
 **Make one:** click **+** next to a scene's LAYERS → **Slideshow** ▸ **Empty**, **From Folder…** or **From Images…**. Dragging a folder from Finder onto a scene also makes a slideshow.
 
-**Run it:** select the slideshow's layer. The Inspector shows:
+**Run it:** select the slideshow's layer (or the element in the Elements tab). The Inspector shows:
 
 - "Slide 2 of 5: Welcome", then **Previous**, **Pause** (or **Play**) and **Next**. While playing, the slideshow moves on by itself.
+- **Edit Slideshow…**, which opens the slideshow editor (below).
 - **Slide size** (1920 × 1080 by default; each layer fits the slides into its box), **Each slide** (seconds) and **Transition** (Cut, Fade or Dip to colour).
-- **Slides**, with **+** to add an **Empty Slide**, a **Folder…** or **Images…**.
+- **Slides**, with **+** to add an **Empty Slide**, a **Folder…** (a slide per image, and the slideshow follows the folder) or **Images…** (a slide per image). A new slide is selected and scrolled into view.
 
-Each slide is a tile with its picture, its number, its name and its time. The slide on air has a red edge and a red number; the selected one a blue edge.
+Each slide is a tile with its picture, its number, its name and its time (or **File not found**). An image slide is named after its file. The slide on air has a red edge and a red number; the selected one a blue edge.
 
 - **Click** a tile to show that slide on every screen (and select it).
-- **Double-click** a designed slide to edit it.
+- **Double-click** a tile to edit it in the slideshow editor.
 - **Drag** a tile to reorder; a blue line shows where it goes.
-- **Right-click** for **Edit…**, **Rename…**, **Duplicate**, **Change…** (folder or images) and **Delete Slide**.
+- **Right-click** for **Edit…**, **Rename…**, **Duplicate** and **Delete Slide**.
 
-Below the tiles, the selected slide's settings:
+Below the tiles, each followed folder has a row "Follows Photos" with **Stop Following**: its slides stay, and new images no longer join. Then the selected slide's settings:
 
-- **Shows for**: the slideshow's time, **Its own time**, or **Until its video ends** (designed slides with a video).
+- **Shows for**: the slideshow's time, **Its own time**, or **Until its video ends** (for a slide with a video).
 - **Comes in with**: the slideshow's transition, or **Its own**.
+- **Shows**: what it is made from ("Image · welcome.png", "From folder Photos · 03.jpg" or "2 layers"), with **Edit…**.
 
-**Edit a designed slide** (double-click it, or **Edit…**): the canvas editor opens at the slide's size, titled with the slideshow's and the slide's name, such as "Edit Slide · Announcements · 1. Welcome". **‹** and **›** step to the designed slide before or after. Add layers with **+** or drop elements and files on it, then click **Done**. **ON AIR** warns that the slide is live and every change shows at once.
+**Edit a slideshow:** click **Edit Slideshow…** in the Inspector, or right-click the slideshow's layer or its element in the Elements tab → **Edit Slideshow…**. The slideshow editor is the canvas editor at the slide size, titled with the slideshow, the slide and its size, such as "Edit Slideshow · Announcements · Slide 1 of 5: Welcome · 1920×1080". On the left are the edited slide's **LAYERS**, and below them its **SLIDES** as a column of tiles:
+
+- **Click** a slide to edit it. Its layers show above, and the canvas shows it. This doesn't change what is on air.
+- **+** adds an Empty Slide (after the edited one, and opens it), a Folder… or Images….
+- **Drag** to reorder. **Right-click** for **Show Now** (put that slide on air), **Rename…**, **Duplicate** and **Delete Slide**.
+
+Add layers with the **+** next to LAYERS or drop elements and files on the canvas, move and resize them, then click **Done** (or press **Esc**). A slideshow can't go on a slide: it is greyed out in the + menu. **ON AIR** warns that the slide is live and every change shows at once. The Inspector shows the selected layer, or the slideshow and the edited slide.
 
 The same slideshow shows the same slide on every screen. Themes don't change slideshows. The web remote and Companion can step slideshows too.
 

@@ -471,21 +471,16 @@ impl SlideshowLive {
 pub struct SlideStep {
     /// The slide in the slideshow's list.
     pub slide: usize,
-    /// The image of a folder or images slide.
-    pub image: usize,
     pub time_ms: u64,
     /// How long the change into it takes (0: cut).
     pub fade_ms: u64,
 }
 
-/// What only the media side knows about a slideshow (FB-10): how many
-/// images each folder slide has now and how long each until-its-video-ends
-/// slide's video plays. The app reports it (`slideshow.facts`), so the
-/// playhead counts the same slides and times everywhere.
+/// What only the media side knows about a slideshow (FB-10): how long
+/// each until-its-video-ends slide's video plays. The app reports it
+/// (`slideshow.facts`), so the playhead counts the same times everywhere.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SlideFacts {
-    #[serde(default)]
-    pub images: BTreeMap<SlideId, usize>,
     #[serde(default)]
     pub video_ms: BTreeMap<SlideId, u64>,
 }
