@@ -1045,21 +1045,36 @@ impl Renderer {
                     uv,
                     ..base(Content::Texture(id))
                 };
-                // A slide's image (and any image set so) fits inside its
-                // box, centred, keeping its shape.
-                if matches!(props.get(keys::FIT), Some(PropValue::Text(fit)) if fit == "contain") {
-                    let (cw, ch) = (
-                        (w - crop.left - crop.right).max(1.0),
-                        (h - crop.top - crop.bottom).max(1.0),
-                    );
-                    let scale = (t.width / cw).min(t.height / ch);
-                    let (lw, lh) = (cw * scale, ch * scale);
-                    layer.rect = [
-                        t.x + (t.width - lw) / 2.0,
-                        t.y + (t.height - lh) / 2.0,
-                        lw,
-                        lh,
-                    ];
+                // FB-44: the picture fits inside its box (Fit) or fills it,
+                // cropped (Fill), keeping its shape; Stretch (or nothing
+                // set, as in older projects) stretches it to the box.
+                let (cw, ch) = (
+                    (w - crop.left - crop.right).max(1.0),
+                    (h - crop.top - crop.bottom).max(1.0),
+                );
+                match props.get(keys::FIT) {
+                    Some(PropValue::Text(fit)) if fit == keys::FIT_CONTAIN => {
+                        let scale = (t.width / cw).min(t.height / ch);
+                        let (lw, lh) = (cw * scale, ch * scale);
+                        layer.rect = [
+                            t.x + (t.width - lw) / 2.0,
+                            t.y + (t.height - lh) / 2.0,
+                            lw,
+                            lh,
+                        ];
+                    }
+                    Some(PropValue::Text(fit)) if fit == keys::FIT_COVER => {
+                        let scale = (t.width / cw).max(t.height / ch).max(f32::EPSILON);
+                        let (vw, vh) = (t.width / scale, t.height / scale);
+                        let (left, top) = (crop.left + (cw - vw) / 2.0, crop.top + (ch - vh) / 2.0);
+                        layer.uv = [
+                            (left / w).clamp(0.0, 1.0),
+                            (top / h).clamp(0.0, 1.0),
+                            ((left + vw) / w).clamp(0.0, 1.0),
+                            ((top + vh) / h).clamp(0.0, 1.0),
+                        ];
+                    }
+                    _ => {}
                 }
                 self.video_end(project, source, theme, &mut layer);
                 Some(layer)

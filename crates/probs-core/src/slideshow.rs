@@ -261,7 +261,7 @@ pub fn image_slide(project: &mut Project, size: Size, file: PathBuf, followed: b
     element.slide_only = true;
     element
         .props
-        .set(keys::FIT, PropValue::Text("contain".into()));
+        .set(keys::FIT, PropValue::Text(keys::FIT_CONTAIN.into()));
     let id = element.id;
     project.sources.insert(id, element);
     Slide {

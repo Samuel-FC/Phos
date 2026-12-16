@@ -77,6 +77,7 @@ pub(crate) struct Media {
     loader: Arc<ImageLoader>,
     /// Owns the folder watcher; the follower thread holds it weakly.
     _folders: Arc<SlideFolders>,
+    shapes: Arc<MediaShapes>,
     videos: PlayStatuses,
     audio_devices: Arc<Mutex<Vec<AudioDevice>>>,
     levels: Levels,
@@ -134,6 +135,11 @@ impl Media {
         let mut streams =
             Streams::new(render.clone(), engine.clone(), Arc::clone(&stream_statuses));
         let opener: Arc<dyn VideoOpener> = Arc::new(probs_platform_macos::video::AvFoundation);
+        let shapes = Arc::new(MediaShapes {
+            decoder: Arc::clone(&decoder),
+            opener: Arc::clone(&opener),
+            known: Mutex::default(),
+        });
         let videos: PlayStatuses = Arc::default();
         let audio_devices: Arc<Mutex<Vec<AudioDevice>>> = Arc::default();
         let levels: Levels = Arc::default();
@@ -261,6 +267,7 @@ impl Media {
         Self {
             loader,
             _folders: folders,
+            shapes,
             videos,
             audio_devices,
             levels,
@@ -388,8 +395,62 @@ impl Media {
             .collect()
     }
 
+    /// Reads the shape of images and videos being placed (FB-44).
+    pub(crate) fn shapes(&self) -> Arc<dyn crate::workspace::ShapeReader> {
+        Arc::clone(&self.shapes) as Arc<dyn crate::workspace::ShapeReader>
+    }
+
     pub(crate) fn statuses(&self) -> HashMap<PathBuf, MediaStatus> {
         self.loader.statuses()
+    }
+}
+
+/// Reads the shape of image and video files when they are placed (FB-44),
+/// remembered per file until it changes. Online-only files aren't read
+/// (that would download them).
+struct MediaShapes {
+    decoder: Arc<dyn ImageDecoder>,
+    opener: Arc<dyn VideoOpener>,
+    known: Mutex<HashMap<PathBuf, KnownShape>>,
+}
+
+/// A file's shape, with the modification time and length it was read at.
+type KnownShape = (std::time::SystemTime, u64, [u32; 2]);
+
+impl crate::workspace::ShapeReader for MediaShapes {
+    fn shape(&self, kind: &SourceKind) -> Option<[u32; 2]> {
+        let (path, video) = match kind {
+            SourceKind::Image { path } => (path, false),
+            SourceKind::Video { path, .. } => (path, true),
+            _ => return None,
+        };
+        let meta = std::fs::metadata(path).ok()?;
+        let stamp = (meta.modified().ok()?, meta.len());
+        let known = |k: &Self| {
+            k.known
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(path)
+                .filter(|(modified, len, _)| (*modified, *len) == stamp)
+                .map(|(_, _, shape)| *shape)
+        };
+        if let Some(shape) = known(self) {
+            return Some(shape);
+        }
+        if self.decoder.is_online_only(path) {
+            return None;
+        }
+        let shape = if video {
+            let info = self.opener.open(path, 0).ok()?.info();
+            [info.width, info.height]
+        } else {
+            self.decoder.shape(path)?
+        };
+        self.known
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.clone(), (stamp.0, stamp.1, shape));
+        Some(shape)
     }
 }
 

@@ -781,6 +781,37 @@ impl Transform {
         }
     }
 
+    /// A box with a picture's shape (`shape`: its width and height, or the
+    /// same proportions), as large as fits a canvas of `size`, centred
+    /// (FB-44: new images and videos).
+    pub fn fitted(shape: [u32; 2], size: Size) -> Self {
+        let (w, h) = (shape[0].max(1) as f32, shape[1].max(1) as f32);
+        let (cw, ch) = (size.width as f32, size.height as f32);
+        let scale = (cw / w).min(ch / h);
+        let (width, height) = (w * scale, h * scale);
+        Self {
+            x: (cw - width) / 2.0,
+            y: (ch - height) / 2.0,
+            width,
+            height,
+            rotation: 0.0,
+            crop: Crop::default(),
+        }
+    }
+
+    /// Reset to Original (FB-44): the picture's own proportions, no rotation
+    /// and no crop, keeping the box's centre and width.
+    pub fn with_shape(&self, shape: [u32; 2]) -> Self {
+        let height = self.width * shape[1].max(1) as f32 / shape[0].max(1) as f32;
+        Self {
+            y: self.y + (self.height - height) / 2.0,
+            height,
+            rotation: 0.0,
+            crop: Crop::default(),
+            ..*self
+        }
+    }
+
     /// This transform moved from a canvas of `from` to one of `to`, keeping its
     /// place and size in proportion ("Copy layers to screen…").
     pub fn scaled(&self, from: Size, to: Size) -> Self {
@@ -1302,6 +1333,10 @@ impl SourceKind {
                 .with(keys::BOOK_NAMES, PropValue::Text("full".into()))
                 .with(keys::SHOW_TRANSLATION, PropValue::Bool(false)),
             Self::StageMessage | Self::LyricsCurrent | Self::BibleVerse => fading(),
+            // FB-44: a picture keeps its shape in its box.
+            Self::Image { .. } | Self::Video { .. } => {
+                PropertyBag::new().with(keys::FIT, PropValue::Text(keys::FIT_CONTAIN.into()))
+            }
             _ => PropertyBag::new(),
         }
     }
@@ -1340,6 +1375,34 @@ pub struct StageMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FB-44: a portrait photo on a 16:9 canvas is a centred portrait box;
+    /// Reset to Original keeps the centre and width.
+    #[test]
+    fn pictures_keep_their_shape() {
+        let canvas = Size {
+            width: 1920,
+            height: 1080,
+        };
+        let t = Transform::fitted([3024, 4032], canvas);
+        assert_eq!((t.x, t.y, t.width, t.height), (555.0, 0.0, 810.0, 1080.0));
+        let wide = Transform::fitted([4000, 1000], canvas);
+        assert_eq!(
+            (wide.x, wide.y, wide.width, wide.height),
+            (0.0, 300.0, 1920.0, 480.0)
+        );
+        let stretched = Transform {
+            height: 300.0,
+            rotation: 12.0,
+            ..t
+        };
+        let reset = stretched.with_shape([3024, 4032]);
+        assert_eq!(
+            (reset.x, reset.width, reset.height, reset.rotation),
+            (555.0, 810.0, 1080.0, 0.0)
+        );
+        assert_eq!(reset.y + reset.height / 2.0, 150.0, "same centre");
+    }
 
     /// Inputs saved before M7 (only a device or display) still load.
     #[test]

@@ -132,9 +132,14 @@ pub mod keys {
     pub const BOX_COLOR: &str = "box_color";
     pub const BOX_PADDING: &str = "box_padding";
     pub const BOX_RADIUS: &str = "box_radius";
-    /// How an image fills its layer's box: `stretch` (the default) or
-    /// `contain` (whole, centred, with bars). A slide's image is contained.
+    /// How an image, video or live input fills its layer's box (FB-44):
+    /// [`FIT_CONTAIN`] (Fit: whole, centred, keeping its shape),
+    /// [`FIT_COVER`] (Fill: cropped to fill the box) or [`FIT_STRETCH`].
+    /// Unset is Stretch, as before FB-44; new images and videos get Fit.
     pub const FIT: &str = "fit";
+    pub const FIT_CONTAIN: &str = "contain";
+    pub const FIT_COVER: &str = "cover";
+    pub const FIT_STRETCH: &str = "stretch";
     /// Timer, clock and video countdown format (`timers::TimeFormat`).
     pub const FORMAT: &str = "format";
     /// A countdown's colour once it reaches zero.

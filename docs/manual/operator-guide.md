@@ -61,7 +61,7 @@ The layers of the selected scene on this screen. The top of the list is the fron
 - The **eye** shows or hides it; the **lock** stops it from moving in the canvas editor (amber when locked).
 - A layer in grey italics is hidden right now: either its element doesn't show in the theme on air, or it has faded out on air (see **Hide after** under [Change an element](#change-an-element)). Hover it to see why.
 - **Backspace** removes the selected layer.
-- Right-click a layer for **Rename…**, **Copy**, **Paste**, **Paste as Copy**, **Copy Format**, **Paste Format**, **Bring Forward**, **Send Backward**, **Lock**, **Copy Layers to Screen** (copies all of this scene's layers onto another screen, on top of what is there) and **Remove Layer**.
+- Right-click a layer for **Rename…**, **Copy**, **Paste**, **Paste as Copy**, **Copy Format**, **Paste Format**, **Reset to Original** (images and videos), **Bring Forward**, **Send Backward**, **Lock**, **Copy Layers to Screen** (copies all of this scene's layers onto another screen, on top of what is there) and **Remove Layer**.
 
 ### Actions
 
@@ -270,7 +270,7 @@ A **theme** changes the files that images, videos and slideshows show, for examp
 The **Audio** tab has a strip per screen, then a strip per sound source.
 
 - **Screen strips:** a meter (green, yellow from −12 dB, red from −3 dB), a fader (−60 to +12 dB; double-click for 0 dB), the level in dB, **Mute** (red when on), and the screen's sound outputs with a dot (green while on air). **+** adds a sound output. "No sound output" means the screen has none.
-- **Source strips:** one for each element with sound: videos, sound files, **Live sound** (such as Dante), and cameras or other inputs with **Play its sound** on. Each has its name and kind ("· playing" while it sounds), a meter, a level fader, the level in dB and **Mute**. Live sound and inputs also have **Delay** (ms), to line the sound up with the picture. A muted source's meter keeps moving, so you can check a muted microphone.
+- **Source strips:** one for each element with sound, from A to Z: videos, sound files, **Live sound** (such as Dante), and cameras or other inputs with **Play its sound** on. Each has its name and kind ("· playing" while it sounds), a meter, a level fader, the level in dB and **Mute**. Live sound and inputs also have **Delay** (ms), to line the sound up with the picture. A muted source's meter keeps moving, so you can check a muted microphone.
 
 Only what is on air plays: PREVIEW is always silent. A sound source is heard on the screens where its scene is on air.
 
@@ -307,9 +307,11 @@ You can also:
 
 Supported files: images (PNG, JPEG, HEIC, GIF, TIFF, WebP, BMP), videos (MP4, MOV, M4V) and sound (MP3, M4A, AAC, WAV, AIFF, FLAC, CAF).
 
+A new image or video layer keeps the picture's own shape: as large as fits the screen (or the slide), centred and upright. It is never stretched. Pasted layers keep the layout they were copied with. If ProBS can't read the picture's shape, for example for a Dropbox file that is only in the cloud, the layer covers the screen and the picture is fitted inside it.
+
 ### The Elements tab
 
-Every element of the project, as tiles. Filter with **All**, **Text**, **Image**, **Video**, **Audio**, **Slideshow**, **Colour**, **Timer** and **Live video**, or **Search**. **+ New Element** makes an element without placing it.
+Every element of the project, as tiles: the built-in elements first, then the others from A to Z (numbers by value, so "Element 2" comes before "Element 10"). Filter with **All**, **Text**, **Image**, **Video**, **Audio**, **Slideshow**, **Colour**, **Timer** and **Live video**, or **Search**. **+ New Element** makes an element without placing it.
 
 Click a tile to see it in the Inspector. Right-click for **Rename…**, **Duplicate**, **Used in** (the scenes using it), **Copy Format**, **Paste Format** and **Delete Element** (which also removes it from every scene). A tile shows a problem in yellow, such as **File not found**.
 
@@ -320,6 +322,8 @@ Renaming an element (here, on a layer, or by clicking the Inspector's title) ren
 Select a layer and use the Inspector:
 
 - **Transform**: X, Y, W, H and **Rotation**, and **Opacity**.
+- **Scale** (images, videos and live video): **Fit** shows the whole picture in its own shape inside the layer's box, **Fill** covers the box and crops what sticks out, and **Stretch** fills the box exactly. New images and videos use Fit; layers from older projects keep Stretch. The element's own Scale (under Global defaults) applies to its layers that don't have their own.
+- **Reset to Original** (images and videos; also on the layer's right-click menu): the picture's own proportions again, upright and without crop. The layer keeps its centre and width.
 - **Hide after**: on air, the layer fades out this many seconds after its scene went on air (with a **fade** time). It shows again the next time the scene goes on air. Preview and the canvas editor always show it.
 - **Text style** for every text kind (text, lyrics, Bible, timers, clock, stage message): **Font** (family, size, colour, bold, italic), **Layout** (align, vertical, line height, shrink to fit, **Padding**), **Outline**, **Shadow** and **Box**.
 - **Images:** the **File** with **Change…**.

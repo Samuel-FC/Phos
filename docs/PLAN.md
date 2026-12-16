@@ -209,6 +209,8 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-41 | Dante audio: a Live sound element | Audio | Q (with L-03) | A "Live sound" element from any Mac sound input (Dante Virtual Soundcard), a channel pair, level and delay; heard on its screen's sound, NDI and stream while its scene is on air. |
 | FB-42 | Projects between Macs: media folder and path replace | Core Model | after Q | A media folder per Mac (paths inside saved relative to it), and a replace dialog for missing files plus File → Replace File Paths… (`project.replace_paths`, one undo). |
 | FB-43 | DeckLink: the screen unscaled at the top left of a standard mode | Outputs | P (after FB-10) | Place: Scaled to fit or Top left 1:1; with Top left, "Screen's" mode is the smallest that holds the screen (3072×1152@50 → 2160p50), rest black. |
+| FB-44 | Scale to fit as the default for media | Render Engine | R (v0.9.0-rc.9) | New image and video layers take the media's own shape, fitted in the canvas; a per-layer Scale (Fit, Fill, Stretch; Fit for new media); Reset to Original restores proportions and rotation |
+| FB-45 | Alphabetical order | UI/UX | R (v0.9.0-rc.9) | Elements tab (built-ins first), Audio strips, From Library and pickers in natural A–Z order |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
