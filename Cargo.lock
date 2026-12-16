@@ -4184,6 +4184,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "probs-stream"
+version = "0.0.0"
+dependencies = [
+ "crossbeam-channel",
+ "rustls",
+ "rustls-platform-verifier",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "probs-updater"
 version = "0.0.0"
 dependencies = [
