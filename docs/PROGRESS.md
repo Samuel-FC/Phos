@@ -49,6 +49,19 @@
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
 
 ## Next steps (in order)
+000000. **Where things stand (end of session 12, 2026-12-16):** To Do, In Progress, the Backlog and the inbox are empty. Everything built today is on `test` and in Trello's Testing list with how-to-test comments:
+   - rc.2: FB-10;
+   - rc.3: FB-40, FB-43;
+   - rc.4: FB-41, L-03;
+   - rc.5: FB-42, L-02;
+   - rc.6: FB-10b, L-01, M8-04, and M8-05 (prepared only).
+
+   **Waiting on Samuel:**
+   - test the rcs, then `test` → `main`;
+   - answer the Space-as-Transition question (on M8-04);
+   - say "release 1.0.0" when ready (RELEASING.md checklist).
+
+   The Icebox stays parked, M7-10 included.
 00000. **Order decided 2026-12-16 (REQUIREMENTS):** ~~finish **FB-10**~~ (done, rc.2; thumbnails on a follow-up card). ~~**Batch P**: FB-40 and FB-43~~ (done, rc.3). ~~**Batch Q**: FB-41 (Dante via Dante Virtual Soundcard as a "Live sound" element) and **L-03** (RTMP(S) to YouTube as a Stream output with its own Start/Stop)~~ (done, rc.4). ~~Then FB-42~~ (done, rc.5) (media folder per Mac and Replace File Paths). All ahead of M8. ~~**L-02** (a strip per sound source: level, mute, meter, delay; decided 2026-12-16)~~ (done, rc.5). ~~Then **FB-10b** (slide thumbnails)~~ (done, rc.6). Then the Backlog: ~~M8-04 manual~~ (done, rc.6), ~~M8-05 v1.0.0 checklist (prepare only)~~ (prepared: RELEASING.md "v1.0.0 checklist", `Release-As:` footer, release highlights), ~~L-01 MCP~~ (done, rc.6). Plans are on the Trello cards.
 0000. **Samuel, on the church Mac mini (DeckLink 8K Pro, Desktop Video 14.x), v0.8.0-rc.11:**
    1. Screens & Outputs: THIS MAC says "Desktop Video 14.x · n DeckLink connectors"; hover it to see which connectors are inputs and outputs (Desktop Video Setup's profile decides).
