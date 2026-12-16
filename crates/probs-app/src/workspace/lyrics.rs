@@ -21,6 +21,7 @@ use probs_core::{Command, EngineHandle, Origin, Snapshot};
 use probs_lyrics::{Library, SongSummary, openlyrics, text};
 
 use super::multi::List;
+use super::screen_header::{Icon, icon_button};
 use super::{Workspace, to_color32};
 use crate::i18n::{t, tf};
 use crate::theme::palette;
@@ -205,7 +206,22 @@ impl Workspace {
             return;
         }
         self.find_missing_songs(snap);
-        super::section(ui, t("playlist"));
+        let mut import = false;
+        ui.horizontal(|ui| {
+            super::section(ui, t("playlist"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                import = icon_button(ui, Icon::Refresh, self.setlist_import.is_some())
+                    .on_hover_text(t("import-voordienst-hint"))
+                    .clicked();
+            });
+        });
+        if import {
+            if self.setlist_import.is_some() {
+                self.setlist_import = None;
+            } else {
+                self.open_setlist_import(ui.ctx());
+            }
+        }
         let entries = &snap.project.playlists.songs;
         let current = snap.live.lyrics.entry;
         let list_height = (ui.available_height() - 30.0).max(40.0);

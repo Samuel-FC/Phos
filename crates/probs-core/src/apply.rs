@@ -1520,6 +1520,7 @@ pub fn apply(
         | Command::BibleDeleteTranslation { .. }
         | Command::PlaylistAddSong { .. }
         | Command::PlaylistAddPassage { .. }
+        | Command::PlaylistImport { .. }
         | Command::PlaylistRemove { .. }
         | Command::PlaylistMove { .. }
         | Command::PlaylistSetArrangement { .. }

@@ -7,7 +7,7 @@ This guide is for the volunteer who runs the screens during the service. It assu
 1. Open ProBS. It opens the project used last.
 2. Check that every screen column shows what you expect.
 3. Press **⌘1** to put every screen on air (or click each screen's dot). A green dot means on air. **⌘1** doesn't start the livestream, but the livestream screen's dot does: leave that one for step 6 if the stream should start later.
-4. In the **Lyrics** and **Bible** tabs, check that the playlists hold today's songs and passages.
+4. In the **Lyrics** and **Bible** tabs, check that the playlists hold today's songs and passages. To fetch them, click the **round arrow** next to each playlist ([from Voordienst and Vertaling](#import-the-playlists-from-voordienst-and-vertaling)).
 5. Start the walk-in countdown in **Timers & Messages**, if you use one.
 6. For the livestream, click the grey **stream icon** (**((•))**) in the livestream screen's header when it is time. It turns green.
 7. After the service: click the green stream icon and **Stop stream**, press **⌘.** to take every screen off air, and save with **⌘S** if you changed anything.
@@ -150,6 +150,8 @@ The arrow keys work anywhere in the window, except while you type in a field or 
 
 **Add songs to the playlist:** click **+ Song** to open the **Song Library**. Type in the search field (title, authors or words; accents don't matter), then click **+** next to a song, or press **Enter** to add the best match. **↑** and **↓** move through the results. Drag playlist entries to reorder them; right-click to **Remove from Playlist** (the song stays in the library). A song shown in amber is not in this Mac's library.
 
+**Import the setlist from Voordienst:** click the **round arrow** next to **Playlist**. See [Import the playlists](#import-the-playlists-from-voordienst-and-vertaling).
+
 **The arrangement** picks the order of the sections, with repeats, such as "Verse 1, Chorus, Verse 2, Chorus". **Each section once** shows each section once in order. A change of arrangement is kept for that playlist entry.
 
 **Make or edit a song:** in the Song Library click **+ New Song**, or double-click a song (or click **Edit…** above the slides). Fill in:
@@ -182,11 +184,32 @@ The arrow keys work on whatever you showed last: the lyrics or the Bible.
 
 **Add a passage:** click **+ Passage**. Type a reference such as `John 3:16-18`, `Ps 23` or `1 Kor 13` (English or Dutch book names). ProBS previews what it found, such as "John 3:16-18 · 3 verses". Press **Enter** or click **Add**. You can also search for words and click **+** next to a verse.
 
+**Import the sermon's passages from Vertaling:** click the **round arrow** next to the gear. See [Import the playlists](#import-the-playlists-from-voordienst-and-vertaling).
+
 **Bible Settings** (the gear): the **Translation**, and **Slides**: **One verse per slide**, or **Combine verses up to** a number of characters. **Translations…** manages the installed translations. Switching the translation while a verse is on air shows the same verse in the new translation.
 
 To give one passage its own translation, right-click it in the playlist and choose **Translation**. Its abbreviation then shows beside it.
 
 The **Bible reference** element shows the book's full or short name (**Book name**: **Full (Johannes 3:16)** or **Short (Joh 3:16)**) and, if you like, the translation (**Show the translation**). Set these per layer in the Inspector, under Text style → **Reference**.
+
+## Import the playlists from Voordienst and Vertaling
+
+ProBS can fetch today's songs from **Voordienst** and the sermon's Bible passages from **Vertaling**. Each needs its API key in **ProBS → Settings → Integrations** (see the [Setup guide](setup-guide.md#voordienst-and-vertaling)).
+
+**Songs (Lyrics tab).** Click the **round arrow** next to **Playlist**. The window lists Voordienst's released setlists from today on, with date, time, kind of service and leader. Click one to see its songs:
+
+- A song found in this Mac's library shows in white. ProBS finds it by title (case, accents and punctuation don't matter), or else by Voordienst's original title.
+- A song shown in amber with **not in this Mac's library: skipped** is not imported. Add it to the Song Library and open the window again.
+
+**Bible passages (Bible tab).** Click the **round arrow** next to the gear. The window lists Vertaling's services, newest first. Click one to see its sermon files (if it has only one, it is picked for you), then click a file:
+
+- The first time, Vertaling reads the sermon. This takes 10 to 30 seconds; the window waits.
+- Every Bible reference in the sermon is listed once, with **reading**, **quote** or **mention**. The **readings** are ticked; tick or untick the others as you like.
+- Passages are shown and imported in the translation in use (shown under the list). One that translation doesn't have is shown in amber and can't be ticked.
+
+**Import.** **Import and Replace** makes the playlist exactly these songs or passages, in this order. **Add at End** keeps the playlist and adds them after it. Either way **⌘Z** undoes the whole import at once. Nothing changes on screen until you show a slide.
+
+If the window says the key is missing or refused, check it in **Settings → Integrations** and click **Test**.
 
 ## Run a slideshow
 

@@ -248,6 +248,16 @@ ProBS reports "Imported N songs. M were already in the library, K could not be r
 
 A form asks for the name, abbreviation and language before adding it. ProPresenter's downloaded Bibles can't be imported.
 
+## Voordienst and Vertaling
+
+The **Lyrics** and **Bible** playlists can be filled from the church's own apps (see the [Operator guide](operator-guide.md#import-the-playlists-from-voordienst-and-vertaling)). Set them up once per Mac in **ProBS → Settings → Integrations**:
+
+1. **Voordienst** (song setlists). In Voordienst, a church admin makes a key under **Instellingen → API-sleutels**. Voordienst shows it once: copy it.
+2. In ProBS, paste it into **API key** next to Voordienst and press **Tab**. A **✓** means it is saved in this Mac's Keychain. Click **Test**: "Connected (N found)" means it works.
+3. **Vertaling** (a sermon's Bible references). On Vertaling's admin page, make a token under **API tokens**, then paste and test it the same way.
+
+The **Address** fields hold `https://voordienst.samuelcoste.nl` and `https://vertaling.samuelcoste.nl`. Change them only to use a test server. **Remove** takes a key out of the Keychain. A key that was revoked shows "refused the API key": make a new one.
+
 ## The media folder and moving projects between Macs
 
 ProBS never copies your media. A project remembers where each image, video, sound file and slideshow folder is, and shows changes to those files at once. That's why the same files must be reachable on every Mac that opens the project.
@@ -358,12 +368,13 @@ Everything you can do in ProBS can also be done over its API, for your own scrip
 
 ## The Settings window
 
-Open it with **ProBS → Settings…** (**⌘,**). It has four tabs:
+Open it with **ProBS → Settings…** (**⌘,**). It has five tabs:
 
 | Tab | What's in it |
 |---|---|
 | **Remote control (API)** | The web remote's address with **Copy** and **Open**; **Companion:** **Download**; **AI assistants (MCP):** the address with **Copy**; the **Port** with **Apply** and **Open the API docs**; **Require token** with the token, **Copy**, **Edit** (type your own, 1–64 characters without spaces) and **New Token**. A new token locks out everything that used the old one. |
 | **Media** | The **Media folder** with **Choose…** and **Clear**. |
+| **Integrations** | **Voordienst** and **Vertaling**: the **Address**, the **API key** (✓ when saved, **Remove**) and **Test**. See [Voordienst and Vertaling](#voordienst-and-vertaling). |
 | **Updates** | The channel (Stable or Release Candidate), **Check for updates automatically after launch**, **Check Now**, **All releases**. |
 | **Permissions** | Camera, Microphone and Screen Recording, with **Ask** or **Open System Settings**. |
 
@@ -376,7 +387,7 @@ Screens and outputs are not in Settings: they are in the [Screens & Outputs wind
 | Screens, scenes, elements, playlists, timers, messages, themes | The project (`.probs` file), wherever you save it |
 | Which display, DeckLink connector, NDI, sound device or stream each screen uses | This Mac (`~/Library/Application Support/ProBS`) |
 | Songs and Bible translations | This Mac, same folder |
-| Settings (update channel, API port and token, media folder) | This Mac, same folder |
-| Stream keys | This Mac's Keychain |
+| Settings (update channel, API port and token, media folder, integration addresses) | This Mac, same folder |
+| Stream keys and the Voordienst and Vertaling API keys | This Mac's Keychain |
 | Logs and crash reports | `~/Library/Logs/ProBS` (**Help → Reveal Logs in Finder**) |
 | Images, videos, sound files and slideshow folders | Where they already are: ProBS never copies them |
