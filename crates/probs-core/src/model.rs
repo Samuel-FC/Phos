@@ -229,6 +229,13 @@ impl Project {
         self.merge_builtins();
         self.add_builtins();
         self.order_scenes();
+        // Themes no longer change slideshows (FB-10): a folder per theme
+        // from before is dropped.
+        for source in self.sources.values_mut() {
+            if !source.kind.themeable() {
+                source.theme_files.clear();
+            }
+        }
     }
 
     /// Every built-in element exists from the start (FB-35), so the library
@@ -852,7 +859,6 @@ impl Source {
         let mut kind = self.kind.clone();
         match &mut kind {
             SourceKind::Image { path } | SourceKind::Video { path, .. } => *path = file.clone(),
-            SourceKind::Slideshow(show) => show.set_folder(file),
             _ => return Cow::Borrowed(&self.kind),
         }
         Cow::Owned(kind)
@@ -868,12 +874,10 @@ impl Source {
 }
 
 impl SourceKind {
-    /// Whether it can have a file per theme (FB-20).
+    /// Whether it can have a file per theme (FB-20). Not slideshows: their
+    /// designed slides follow themes through their own layers (FB-10).
     pub fn themeable(&self) -> bool {
-        matches!(
-            self,
-            Self::Image { .. } | Self::Video { .. } | Self::Slideshow { .. }
-        )
+        matches!(self, Self::Image { .. } | Self::Video { .. })
     }
 }
 

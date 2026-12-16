@@ -31,7 +31,13 @@ struct Dragging {
 impl Workspace {
     /// A video's or sound's timeline, Play/Pause, Restart and Loop; for a
     /// video, the trim points and its end.
-    pub(super) fn video_controls(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
+    pub(super) fn video_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        live: &LiveState,
+        source: &Source,
+    ) {
         let (looping, playback) = match &source.kind {
             SourceKind::Video {
                 looping, playback, ..
@@ -40,7 +46,9 @@ impl Workspace {
             _ => return,
         };
         let id = Ref::from(source.id);
-        let state = live.media(source.id);
+        // On a slide, from when its slide came up (FB-10).
+        let state =
+            probs_core::live::media_state(project, live, source.id, probs_core::clock::now_ms());
         let status = self.video_status.get(&source.id);
         if let Some(PlayStatus::Failed(why)) = status {
             ui.label(

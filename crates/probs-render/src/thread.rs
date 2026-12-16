@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use probs_core::clock;
-use probs_core::ids::{OutputId, SceneId, ScreenId, SourceId, ThemeId};
-use probs_core::model::Mode;
+use probs_core::ids::{OutputId, SceneId, ScreenId, SlideId, SourceId, ThemeId};
+use probs_core::model::{Mode, SourceKind};
 use probs_core::{EngineHandle, Snapshot};
 
 use crate::{Renderer, TexId};
@@ -49,12 +49,19 @@ pub struct ScreenStats {
     pub dropped: u64,
 }
 
-/// The canvas editor's texture: one scene of one screen, drawn whatever is
-/// live (no transitions, no panic).
+/// What the canvas editor edits: one scene of one screen, or one slide of a
+/// slideshow (FB-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EditTarget {
+    Scene(ScreenId, SceneId),
+    Slide(SourceId, SlideId),
+}
+
+/// The canvas editor's texture: what it edits, drawn whatever is live (no
+/// transitions, no panic).
 #[derive(Clone)]
 pub struct EditorView {
-    pub screen: ScreenId,
-    pub scene: SceneId,
+    pub target: EditTarget,
     pub size: [u32; 2],
     pub view: wgpu::TextureView,
     /// Changes whenever the texture is recreated.
@@ -115,8 +122,8 @@ pub enum RenderMessage {
         height: u32,
     },
     DetachOutput(OutputId),
-    /// Draw this scene of this screen for the canvas editor, or stop.
-    Editor(Option<(ScreenId, SceneId)>),
+    /// Draw this scene or slide for the canvas editor, or stop.
+    Editor(Option<EditTarget>),
     /// A new frame of a video source (sRGB BGRA rows): of its file for
     /// `theme` (FB-20; [`ThemeId::DEFAULT`]: its own file, or a live input).
     VideoFrame {
@@ -198,12 +205,11 @@ struct PendingRead {
     mapped: Mapped,
 }
 
-/// The scene the canvas editor shows.
+/// The scene or slide the canvas editor shows.
 struct EditorState {
-    screen: ScreenId,
-    scene: SceneId,
-    /// The texture and its size, once the screen is known.
-    target: Option<(TexId, [u32; 2])>,
+    target: EditTarget,
+    /// The texture and its size, once the canvas is known.
+    canvas: Option<(TexId, [u32; 2])>,
     drawn: Option<(u64, u64)>,
     /// When the scene changes by itself (a slideshow).
     wake_ms: u64,
@@ -501,19 +507,18 @@ impl Loop {
                 self.renderer.set_slide_folder(folder, files);
             }
             RenderMessage::Editor(wanted) => {
-                let current = self.editor.as_ref().map(|e| (e.screen, e.scene));
+                let current = self.editor.as_ref().map(|e| e.target);
                 if current != wanted {
-                    if let Some((old, _)) = self.editor.take().and_then(|e| e.target) {
+                    if let Some((old, _)) = self.editor.take().and_then(|e| e.canvas) {
                         self.renderer.compositor.release(old);
                     }
                     *self
                         .editor_view
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner) = None;
-                    self.editor = wanted.map(|(screen, scene)| EditorState {
-                        screen,
-                        scene,
-                        target: None,
+                    self.editor = wanted.map(|target| EditorState {
+                        target,
+                        canvas: None,
                         drawn: None,
                         wake_ms: u64::MAX,
                     });
@@ -855,32 +860,42 @@ impl Loop {
         }
     }
 
-    /// Draws the canvas editor's scene when it changed. Its texture follows
-    /// the screen's canvas size.
+    /// Draws the canvas editor's scene or slide when it changed. Its texture
+    /// follows the screen's canvas size, or the slideshow's slide size.
     fn render_editor(&mut self, snap: &Snapshot) -> bool {
         let Some(editor) = self.editor.as_mut() else {
             return false;
         };
-        let Some(screen) = snap.project.screen(editor.screen) else {
-            return false;
+        let size = match editor.target {
+            EditTarget::Scene(screen, _) => {
+                let Some(screen) = snap.project.screen(screen) else {
+                    return false;
+                };
+                [screen.canvas.width, screen.canvas.height]
+            }
+            EditTarget::Slide(source, _) => {
+                match snap.project.sources.get(&source).map(|s| &s.kind) {
+                    Some(SourceKind::Slideshow(show)) => [show.size.width, show.size.height],
+                    _ => return false,
+                }
+            }
         };
-        let size = [screen.canvas.width.max(1), screen.canvas.height.max(1)];
-        let target = match editor.target {
+        let size = [size[0].max(1), size[1].max(1)];
+        let target = match editor.canvas {
             Some((target, current)) if current == size => target,
             old => {
                 if let Some((old, _)) = old {
                     self.renderer.compositor.release(old);
                 }
                 let target = self.renderer.compositor.render_target(size[0], size[1]);
-                editor.target = Some((target, size));
+                editor.canvas = Some((target, size));
                 editor.drawn = None;
                 let view = self
                     .renderer
                     .compositor
                     .gamma_view(target)
                     .map(|view| EditorView {
-                        screen: editor.screen,
-                        scene: editor.scene,
+                        target: editor.target,
                         size,
                         view,
                         generation: target.raw(),
@@ -898,16 +913,31 @@ impl Loop {
             return false;
         }
         editor.drawn = Some(key);
+        let edited = editor.target;
         self.renderer.set_live(now_ms, &snap.live);
         self.renderer.begin_draw();
-        let scene = editor.scene;
         let mut encoder = self.renderer.compositor.device().create_command_encoder(
             &wgpu::CommandEncoderDescriptor {
                 label: Some("probs editor"),
             },
         );
-        self.renderer
-            .render_scene(&mut encoder, target, &snap.project, screen, Some(scene));
+        match edited {
+            EditTarget::Scene(screen, scene) => {
+                if let Some(screen) = snap.project.screen(screen) {
+                    self.renderer.render_scene(
+                        &mut encoder,
+                        target,
+                        &snap.project,
+                        screen,
+                        Some(scene),
+                    );
+                }
+            }
+            EditTarget::Slide(source, slide) => {
+                self.renderer
+                    .render_slide(&mut encoder, target, &snap.project, source, slide);
+            }
+        }
         self.renderer.compositor.queue().submit([encoder.finish()]);
         if let Some(editor) = self.editor.as_mut() {
             editor.wake_ms = self.renderer.wake_ms();

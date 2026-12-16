@@ -378,6 +378,22 @@ pub enum Command {
         #[serde(default)]
         transform: Option<Transform>,
     },
+    /// Makes a new element of `kind` and places it on top of a designed
+    /// slide (the + in a slide's layers), like `item.create` does in a
+    /// scene. A built-in kind places the one built-in element. Replies with
+    /// the new layer's id.
+    #[serde(rename = "slideshow.item_create")]
+    SlideshowItemCreate {
+        source: Ref,
+        slide: SlideId,
+        kind: SourceKind,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        props: Option<PropertyBag>,
+        #[serde(default)]
+        transform: Option<Transform>,
+    },
     /// Plays a video on from where it is (videos start by themselves when
     /// they go on air).
     #[serde(rename = "media.play")]

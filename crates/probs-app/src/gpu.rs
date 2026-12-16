@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use probs_core::ids::{SceneId, ScreenId};
-use probs_render::thread::{EditorView, MonitorViews};
+use probs_core::ids::ScreenId;
+use probs_render::thread::{EditTarget, EditorView, MonitorViews};
 
 use anyhow::{Context as _, Result, anyhow};
 use winit::dpi::PhysicalSize;
@@ -191,8 +191,7 @@ pub(crate) struct Canvas {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EditorCanvas {
     generation: u64,
-    pub(crate) screen: ScreenId,
-    pub(crate) scene: SceneId,
+    pub(crate) target: EditTarget,
     pub(crate) texture: egui::TextureId,
 }
 
@@ -297,14 +296,12 @@ impl EguiPainter {
                     old.texture,
                 );
                 old.generation = view.generation;
-                old.screen = view.screen;
-                old.scene = view.scene;
+                old.target = view.target;
             }
             (Some(view), None) => {
                 *canvas = Some(EditorCanvas {
                     generation: view.generation,
-                    screen: view.screen,
-                    scene: view.scene,
+                    target: view.target,
                     texture: self
                         .renderer
                         .register_native_texture(&gpu.device, &view.view, filter),
@@ -915,9 +912,9 @@ mod tests {
         }
         render
             .sender()
-            .send(probs_render::thread::RenderMessage::Editor(Some((
-                side.id, welcome,
-            ))))
+            .send(probs_render::thread::RenderMessage::Editor(Some(
+                probs_render::thread::EditTarget::Scene(side.id, welcome),
+            )))
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while render.editor.lock().unwrap().is_none() && std::time::Instant::now() < deadline {
@@ -931,7 +928,7 @@ mod tests {
             .borrow_mut()
             .sync_editor(&gpu, view.as_ref(), &mut editor);
         if let Some(w) = workspace.workspace.as_mut() {
-            w.editor_canvas = editor.map(|e| (e.screen, e.scene, e.texture));
+            w.editor_canvas = editor.map(|e| (e.target, e.texture));
             w.edit_for_test(side.id, welcome, logo_item);
         }
         show(&mut workspace, &mut new_updates(), "canvas-editor");

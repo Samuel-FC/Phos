@@ -152,29 +152,19 @@ impl Slideshow {
         steps
     }
 
+    /// The step (in [`Slideshow::timeline`]) where slide `index` starts:
+    /// what `slideshow.go_to` takes to show it. `None` when it shows
+    /// nothing now (an empty folder).
+    pub fn first_step(&self, index: usize, facts: Option<&SlideFacts>) -> Option<usize> {
+        self.timeline(facts).iter().position(|s| s.slide == index)
+    }
+
     /// The folders its slides show.
     pub fn folders(&self) -> impl Iterator<Item = &Path> {
         self.slides.iter().filter_map(|s| match &s.content {
             SlideContent::Folder { folder } => Some(folder.as_path()),
             _ => None,
         })
-    }
-
-    /// Every folder slide shows `folder` (a theme's folder, FB-20); without
-    /// folder slides it becomes that folder's images.
-    pub fn set_folder(&mut self, folder: &Path) {
-        let mut any = false;
-        for slide in &mut self.slides {
-            if let SlideContent::Folder { folder: f } = &mut slide.content {
-                *f = folder.to_path_buf();
-                any = true;
-            }
-        }
-        if !any {
-            self.slides = vec![Slide::new(SlideContent::Folder {
-                folder: folder.to_path_buf(),
-            })];
-        }
     }
 
     /// How long `slide` shows, in milliseconds. Until-its-video-ends uses

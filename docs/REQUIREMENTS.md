@@ -190,6 +190,10 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-16 | Dante (FB-41): how the sound is used | **An element placed in scenes** (a "Live sound" element, like a camera's sound): heard only while a scene with it is on air. Not an always-on input per screen. |
 | 2026-12-16 | L-03: starting the stream | A **Stream output** on the screen that goes to YouTube (Screens & Outputs: server, stream key, 1080p H.264 at 6 Mbps by default), with **its own Start/Stop** (toolbar, API, Companion), separate from the screen's on/off dot. Recording to a file is not asked for now. |
 | 2026-12-16 | Order of the other new cards | FB-10, then **batch P** (FB-40 inspector scroll, FB-43 DeckLink top left), then **batch Q** (FB-41 Dante, L-03 streaming), then FB-42 (paths). |
+| 2026-12-16 | Working while Samuel is away | Finish FB-10, then every To Do card, then the Backlog (not the **Icebox**: an Icebox card comes back only when a To Do item needs it, with an explanation). **Release to `test` per finished feature batch**, and move its cards to Testing with a comment: what was built, how to test it and the rc it is in. Don't stop for questions; decide with the recommended option and record it. |
+| 2026-12-16 | L-02 scope | Only a **strip per sound source** in the Audio tab (video, Live sound/Dante, camera, NDI…): level, mute, meter, delay, next to each screen's master. No routing matrix and no filters for now. |
+| 2026-12-16 | FB-10 and themes | **Themes change nothing on a slideshow.** Folder and images slides look the same in every theme; designed slides follow themes through their own layers' elements. (Before FB-10 a theme could swap a slideshow's folder; that is dropped.) |
+| 2026-12-16 | M8-04 user manual | **English, Markdown in the repo** (`docs/manual/`: operator guide and setup guide), opened from Help → ProBS Manual (on GitHub). |
 | 2026-12-16 | FB-42: projects moving between Macs | **Both:** a **media folder per Mac** (paths inside it are saved relative to it) and a **replace dialog** for missing files (and File → Replace File Paths…), one undo step. |
 
 ## 3. Derived functional rules

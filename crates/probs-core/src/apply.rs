@@ -72,7 +72,7 @@ pub fn apply(
     live: &mut LiveState,
     command: &Command,
 ) -> Result<Reply, CommandError> {
-    let media_before = crate::live::media_on_air(project, live);
+    let media_before = crate::live::scene_media_on_air(project, live);
     let reply = match command {
         Command::ProjectUpdate { mode, transition } => {
             if let Some(mode) = mode {
@@ -1307,6 +1307,51 @@ pub fn apply(
             items.push(item);
             Reply::created(id)
         }
+        Command::SlideshowItemCreate {
+            source,
+            slide,
+            kind,
+            name,
+            props,
+            transform,
+        } => {
+            if matches!(kind, SourceKind::Slideshow(_)) {
+                return Err(CommandError::invalid("a slideshow cannot go on a slide"));
+            }
+            let name = name.as_deref().map(non_empty).transpose()?;
+            check_kind(project, kind)?;
+            let size = slideshow_mut(project, source)?.size;
+            if !matches!(
+                slide_mut(project, source, *slide)?.content,
+                SlideContent::Designed { .. }
+            ) {
+                return Err(CommandError::invalid(
+                    "only a designed slide has layers; this one shows images",
+                ));
+            }
+            let element = if kind.is_builtin() {
+                builtin(project, kind, None)
+            } else {
+                let mut element = Source::new(
+                    name.unwrap_or_else(|| kind.label().to_owned()),
+                    kind.clone(),
+                );
+                if let Some(props) = props {
+                    element.props = element.props.merged(props);
+                }
+                let id = element.id;
+                project.sources.insert(id, element);
+                id
+            };
+            let item = SceneItem::new(element, transform.unwrap_or(Transform::fill(size)));
+            let id = item.id;
+            if let SlideContent::Designed { items } =
+                &mut slide_mut(project, source, *slide)?.content
+            {
+                items.push(item);
+            }
+            Reply::created(id)
+        }
         Command::ItemSetOverride { item, key, value } => {
             let key = non_empty(key)?;
             item_mut(project, *item)?.overrides.set(key, value.clone());
@@ -1398,7 +1443,7 @@ pub fn apply(
         }
     };
     project.order_scenes();
-    let media_after = crate::live::media_on_air(project, live);
+    let media_after = crate::live::scene_media_on_air(project, live);
     if media_after != media_before {
         live.follow_media(&media_before, &media_after);
     }
@@ -2821,6 +2866,20 @@ mod tests {
             .expect("layer")
             .parse()
             .expect("id");
+        // A new element made on the slide (one step), and none on an
+        // images slide.
+        let text: ItemId = f
+            .ok(&format!(r#"{{"type":"slideshow.item_create","source":"Show","slide":"{a}","kind":{{"type":"text"}},"name":"Caption"}}"#))
+            .expect("made")
+            .parse()
+            .expect("id");
+        let caption = f.project.slide_item(text).expect("on the slide").2.source;
+        assert_eq!(f.project.sources[&caption].name, "Caption");
+        f.ok(&format!(r#"{{"type":"item.remove","item":"{text}"}}"#));
+        assert!(
+            f.project.slide_item(text).is_none(),
+            "item commands remove slide layers"
+        );
         let (_, slide, layer) = f.project.slide_item(red).expect("on the slide");
         assert_eq!(slide.to_string(), a);
         assert_eq!(

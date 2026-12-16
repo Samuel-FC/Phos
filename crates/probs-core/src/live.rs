@@ -97,12 +97,81 @@ impl MediaLive {
 }
 
 /// The video and audio sources on air: in a scene that is the program (or
-/// still fading out) of some screen.
+/// still fading out) of some screen, or on a slide such a scene shows.
 pub fn media_on_air(project: &Project, live: &LiveState) -> BTreeSet<SourceId> {
     media_on_air_by_screen(project, live)
         .into_values()
         .flatten()
         .collect()
+}
+
+/// [`media_on_air`] without the slides' layers: the videos a scene puts on
+/// air, which start from the beginning when it does
+/// ([`LiveState::follow_media`]). A slide's video follows its slide
+/// instead ([`media_state`]).
+pub fn scene_media_on_air(project: &Project, live: &LiveState) -> BTreeSet<SourceId> {
+    on_air_by_screen(project, live, is_media, false)
+        .into_values()
+        .flatten()
+        .collect()
+}
+
+fn is_media(kind: &crate::model::SourceKind) -> bool {
+    matches!(
+        kind,
+        crate::model::SourceKind::Video { .. } | crate::model::SourceKind::Audio { .. }
+    )
+}
+
+/// Where a video or audio element is at `now`: its own position once a
+/// scene put it on air (or it was played by hand), else, on a slide on air,
+/// playing from when that slide came up (FB-10: each time from its cut-in
+/// point), else standing at its start.
+pub fn media_state(project: &Project, live: &LiveState, id: SourceId, now: u64) -> MediaLive {
+    if let Some(state) = live.media.get(&id) {
+        return *state;
+    }
+    let mut since = None;
+    for_slideshows_on_air(project, live, |source, show| {
+        for (slide, at) in slides_on_air(show, source, live, now) {
+            let holds = show.slides[slide]
+                .items()
+                .iter()
+                .any(|i| i.visible && i.source == id);
+            if holds {
+                since = Some(since.map_or(at, |s: u64| s.max(at)));
+            }
+        }
+    });
+    since.map_or_else(MediaLive::default, MediaLive::started)
+}
+
+/// Calls `f` once for every slideshow in a scene that is some screen's
+/// program or still fading out.
+fn for_slideshows_on_air(
+    project: &Project,
+    live: &LiveState,
+    mut f: impl FnMut(SourceId, &crate::slideshow::Slideshow),
+) {
+    let now = clock::now_ms();
+    let mut seen = BTreeSet::new();
+    for screen in &project.screens {
+        let slot = live.screen(screen.id);
+        let fading = slot.transition.filter(|t| t.progress(now) < 1.0);
+        for scene in slot.program.into_iter().chain(fading.and_then(|t| t.from)) {
+            let Some(instance) = screen.instances.get(&scene) else {
+                continue;
+            };
+            for item in instance.items.iter().filter(|i| i.visible) {
+                if let Some(source) = project.sources.get(&item.source)
+                    && let crate::model::SourceKind::Slideshow(show) = &source.kind
+                    && seen.insert(source.id)
+                {
+                    f(source.id, show);
+                }
+            }
+        }
+    }
 }
 
 /// The videos a video countdown counts down (FB-29): its own video while
@@ -130,12 +199,7 @@ pub fn media_on_air_by_screen(
     project: &Project,
     live: &LiveState,
 ) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
-    on_air_by_screen(project, live, |kind| {
-        matches!(
-            kind,
-            crate::model::SourceKind::Video { .. } | crate::model::SourceKind::Audio { .. }
-        )
-    })
+    on_air_by_screen(project, live, is_media, true)
 }
 
 /// The elements whose sound plays, screen by screen (on that screen's sound
@@ -144,15 +208,17 @@ pub fn sound_on_air_by_screen(
     project: &Project,
     live: &LiveState,
 ) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
-    on_air_by_screen(project, live, crate::model::SourceKind::plays_sound)
+    on_air_by_screen(project, live, crate::model::SourceKind::plays_sound, true)
 }
 
 /// The visible elements of the kinds `wanted` picks, in a scene that is a
-/// screen's program or still fading out, screen by screen.
+/// screen's program or still fading out, screen by screen; with `slides`,
+/// also the layers of the slides its slideshows show.
 fn on_air_by_screen(
     project: &Project,
     live: &LiveState,
     wanted: impl Fn(&crate::model::SourceKind) -> bool,
+    slides: bool,
 ) -> BTreeMap<ScreenId, BTreeSet<SourceId>> {
     let now = clock::now_ms();
     let mut on_air = BTreeMap::new();
@@ -183,8 +249,10 @@ fn on_air_by_screen(
                     sources.insert(item.source);
                 }
                 // The layers of the slides a slideshow shows (FB-10).
-                if let crate::model::SourceKind::Slideshow(show) = &source.kind {
-                    for slide in slides_on_air(show, source.id, live, now) {
+                if let crate::model::SourceKind::Slideshow(show) = &source.kind
+                    && slides
+                {
+                    for (slide, _) in slides_on_air(show, source.id, live, now) {
                         for layer in show.slides[slide].items().iter().filter(|i| i.visible) {
                             if project
                                 .sources
@@ -205,20 +273,65 @@ fn on_air_by_screen(
     on_air
 }
 
+/// The visible layers of the slides that the slideshows among `items` show
+/// at `now` (FB-10): the current slide's and, while changing, the one
+/// before; with `ahead` also the next slide's, so its videos and inputs are
+/// ready when it comes up.
+pub fn slide_layers<'a>(
+    project: &'a Project,
+    live: &LiveState,
+    items: &[crate::model::SceneItem],
+    now: u64,
+    ahead: bool,
+) -> Vec<&'a crate::model::SceneItem> {
+    let mut layers = Vec::new();
+    for item in items.iter().filter(|i| i.visible) {
+        let Some(source) = project.sources.get(&item.source) else {
+            continue;
+        };
+        let crate::model::SourceKind::Slideshow(show) = &source.kind else {
+            continue;
+        };
+        let mut slides: Vec<usize> = slides_on_air(show, source.id, live, now)
+            .into_iter()
+            .map(|(slide, _)| slide)
+            .collect();
+        if ahead {
+            let steps = show.timeline(live.slide_facts.get(&source.id));
+            let pos = live.slideshow(source.id).at(now, &steps);
+            if let Some(i) = slide_index(pos.current + 1, steps.len()) {
+                slides.push(steps[i].slide);
+            }
+        }
+        slides.sort_unstable();
+        slides.dedup();
+        for slide in slides {
+            layers.extend(show.slides[slide].items().iter().filter(|i| i.visible));
+        }
+    }
+    layers
+}
+
 /// The slides of `show` on air at `now`: the one shown and, while changing,
-/// the one before (as indexes into its list).
+/// the one before (as indexes into its list), each with when it came up.
 pub fn slides_on_air(
     show: &crate::slideshow::Slideshow,
     id: SourceId,
     live: &LiveState,
     now: u64,
-) -> Vec<usize> {
+) -> Vec<(usize, u64)> {
     let steps = show.timeline(live.slide_facts.get(&id));
     let pos = live.slideshow(id).at(now, &steps);
-    std::iter::once(pos.current)
-        .chain(pos.previous)
-        .filter_map(|n| slide_index(n, steps.len()).map(|i| steps[i].slide))
-        .collect()
+    let step = |n: i64| slide_index(n, steps.len()).map(|i| steps[i]);
+    let mut on_air = Vec::with_capacity(2);
+    if let Some(current) = step(pos.current) {
+        on_air.push((current.slide, pos.since_ms));
+    }
+    if let Some(previous) = pos.previous.and_then(step) {
+        let time = previous.time_ms.max(u64::from(MIN_SLIDE_MS));
+        on_air.push((previous.slide, pos.since_ms.saturating_sub(time)));
+    }
+    on_air
 }
 
 /// A slideshow's position, anchored in time: `slide` was shown at

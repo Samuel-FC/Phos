@@ -20,16 +20,17 @@ use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Stroke
 use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
 use probs_core::ids::{ItemId, OutputId, SceneId, ScreenId, SectionId, SourceId, ThemeId};
-use probs_core::live::{LiveState, Panic, slide_index};
+use probs_core::live::{LiveState, Panic};
 use probs_core::model::{
     Mode, Project, SceneDef, SceneItem, SceneSection, Screen, Source, SourceKind, Transform,
     TransitionKind, TransitionSpec,
 };
 use probs_core::outputs::OutputTarget;
 use probs_core::props::{PropValue, Rgba, effective};
+use probs_core::slideshow::{Slide, SlideContent, Slideshow};
 use probs_core::{Command, EngineHandle, Origin, Reply, Snapshot};
 use probs_media::MediaStatus;
-use probs_render::thread::ScreenStats;
+use probs_render::thread::{EditTarget, ScreenStats};
 use serde::{Deserialize, Serialize};
 
 use crate::canvas_editor::{CanvasEditor, EditorAction};
@@ -52,6 +53,7 @@ mod lyrics;
 mod multi;
 mod screen_header;
 mod screens;
+mod slides;
 
 pub(crate) use bible::open_bibles;
 mod text_style;
@@ -189,6 +191,8 @@ enum RenameTarget {
     Section(SectionId),
     Source(SourceId),
     Message(probs_core::ids::MessageId),
+    /// A slide of a slideshow (FB-10); an empty name takes its own away.
+    Slide(SourceId, probs_core::ids::SlideId),
 }
 
 /// File actions the shell carries out (they need native dialogs).
@@ -264,9 +268,11 @@ pub(crate) struct Workspace {
     canvas_editor: Option<CanvasEditor>,
     /// The editor's canvas as the render thread draws it: screen, scene,
     /// texture.
-    pub(crate) editor_canvas: Option<(ScreenId, SceneId, egui::TextureId)>,
+    pub(crate) editor_canvas: Option<(EditTarget, egui::TextureId)>,
     /// The images of each slideshow folder, in show order.
     pub(crate) slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
+    /// The slide whose settings the Inspector shows (FB-10).
+    selected_slide: Option<(SourceId, probs_core::ids::SlideId)>,
     /// The length of each played video, or why it does not play.
     pub(crate) video_status: HashMap<SourceId, PlayStatus>,
     /// The sound output devices connected now.
@@ -342,6 +348,7 @@ impl Workspace {
             canvas_editor: None,
             editor_canvas: None,
             slide_folders: HashMap::new(),
+            selected_slide: None,
             video_status: HashMap::new(),
             audio_devices: Vec::new(),
             input_status: HashMap::new(),
@@ -400,14 +407,20 @@ impl Workspace {
         });
     }
 
-    /// The scene the canvas editor shows, for the render thread.
-    pub(crate) fn editor_target(&self) -> Option<(ScreenId, SceneId)> {
-        self.canvas_editor.as_ref().map(|e| (e.screen, e.scene))
+    /// The scene or slide the canvas editor shows, for the render thread.
+    pub(crate) fn editor_target(&self) -> Option<EditTarget> {
+        self.canvas_editor.as_ref().map(|e| e.target)
     }
 
     fn open_editor(&mut self, screen: ScreenId, scene: SceneId) {
         self.editing.insert(screen, scene);
-        self.canvas_editor = Some(CanvasEditor::new(screen, scene));
+        self.canvas_editor = Some(CanvasEditor::new(EditTarget::Scene(screen, scene)));
+    }
+
+    /// Opens a designed slide in the canvas editor (FB-10).
+    fn open_slide_editor(&mut self, source: SourceId, slide: probs_core::ids::SlideId) {
+        self.selected_item = None;
+        self.canvas_editor = Some(CanvasEditor::new(EditTarget::Slide(source, slide)));
     }
 
     /// Closes the Duplicate… dialog, for the UI snapshot test.
@@ -1493,7 +1506,7 @@ impl Workspace {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let menu = ui
                     .menu_button(RichText::new("+").strong(), |ui| {
-                        self.add_layer_menu(ui, snap, screen.id, scene);
+                        self.add_layer_menu(ui, snap, EditTarget::Scene(screen.id, scene));
                     })
                     .response
                     .on_hover_text(t("add-layer-hint"));
@@ -1533,7 +1546,7 @@ impl Workspace {
             }
         });
         if let Some(source) = dropped {
-            self.place(screen.id, scene, *source);
+            self.place(EditTarget::Scene(screen.id, scene), *source);
         }
         self.file_drop_zone(
             ui,
@@ -1543,18 +1556,13 @@ impl Workspace {
         self.scene_actions(ui, snap, scene);
     }
 
-    /// The + of a scene's layers (FB-09): make any kind of element and place
-    /// it here at once, place a built-in one, or one from the library.
-    fn add_layer_menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        snap: &Snapshot,
-        screen: ScreenId,
-        scene: SceneId,
-    ) {
+    /// The + of a scene's layers (FB-09), or of a designed slide's (FB-10):
+    /// make any kind of element and place it here at once, place a
+    /// built-in one, or one from the library.
+    fn add_layer_menu(&mut self, ui: &mut egui::Ui, snap: &Snapshot, target: EditTarget) {
         for (label, kind) in simple_kinds() {
             if ui.button(label).clicked() {
-                self.create_item(screen, scene, None, kind);
+                self.create_item(target, None, kind);
             }
         }
         for kind in [FileKind::Image, FileKind::Video, FileKind::Audio] {
@@ -1563,27 +1571,35 @@ impl Workspace {
                 ui.close();
                 if let Some(path) = pick_media(kind) {
                     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned());
-                    self.create_item(screen, scene, name, kind.source(path, true));
+                    self.create_item(target, name, kind.source(path, true));
                 }
             }
         }
-        // FB-28: the ways to make a slideshow in a submenu.
-        ui.menu_button(t("kind-slideshow"), |ui| {
-            if ui.button(t("menu-slideshow-folder")).clicked() {
-                ui.close();
-                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
-                    self.create_item(screen, scene, name, new_slideshow(Some(folder), Vec::new()));
-                }
-            }
-            if ui.button(t("menu-slideshow-images")).clicked() {
-                ui.close();
-                if let Some(files) = pick_images() {
+        // FB-28: the ways to make a slideshow in a submenu (not on a slide:
+        // a slideshow cannot go on a slide).
+        if matches!(target, EditTarget::Scene(..)) {
+            ui.menu_button(t("kind-slideshow"), |ui| {
+                if ui.button(t("menu-slideshow-empty")).clicked() {
+                    ui.close();
                     let name = Some(t("kind-slideshow").to_owned());
-                    self.create_item(screen, scene, name, new_slideshow(None, files));
+                    self.create_item(target, name, empty_slideshow());
                 }
-            }
-        });
+                if ui.button(t("menu-slideshow-folder")).clicked() {
+                    ui.close();
+                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                        let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
+                        self.create_item(target, name, new_slideshow(Some(folder), Vec::new()));
+                    }
+                }
+                if ui.button(t("menu-slideshow-images")).clicked() {
+                    ui.close();
+                    if let Some(files) = pick_images() {
+                        let name = Some(t("kind-slideshow").to_owned());
+                        self.create_item(target, name, new_slideshow(None, files));
+                    }
+                }
+            });
+        }
         ui.menu_button(t("kind-timer"), |ui| {
             if snap.project.timers.is_empty() {
                 ui.label(
@@ -1595,17 +1611,17 @@ impl Workspace {
             for timer in snap.project.timers.values() {
                 if ui.button(&timer.name).clicked() {
                     let kind = SourceKind::Timer { timer: timer.id };
-                    self.create_item(screen, scene, Some(timer.name.clone()), kind);
+                    self.create_item(target, Some(timer.name.clone()), kind);
                 }
             }
             if let Some((video, name)) = video_countdown_menu(ui, &snap.project) {
                 let kind = SourceKind::VideoCountdown { video };
-                self.create_item(screen, scene, Some(name), kind);
+                self.create_item(target, Some(name), kind);
             }
         });
         ui.separator();
         if let Some((name, kind)) = self.input_menus(ui) {
-            self.create_item(screen, scene, Some(name), kind);
+            self.create_item(target, Some(name), kind);
         }
         ui.separator();
         // FB-28: Lyrics ▸ and Bible ▸, then the other built-ins.
@@ -1613,14 +1629,14 @@ impl Workspace {
             ui.menu_button(menu, |ui| {
                 for (label, kind) in kinds {
                     if ui.button(label).clicked() {
-                        self.create_item(screen, scene, None, kind);
+                        self.create_item(target, None, kind);
                     }
                 }
             });
         }
         for (label, kind) in builtin_kinds() {
             if ui.button(label).clicked() {
-                self.create_item(screen, scene, None, kind);
+                self.create_item(target, None, kind);
             }
         }
         ui.separator();
@@ -1638,14 +1654,16 @@ impl Workspace {
                 .show(ui, |ui| {
                     for source in elements {
                         let label = format!("{} · {}", source.name, source.kind.label());
-                        if ui.button(label).clicked() {
-                            self.place(screen, scene, source.id);
+                        let fits = matches!(target, EditTarget::Scene(..))
+                            || !matches!(source.kind, SourceKind::Slideshow(_));
+                        if fits && ui.button(label).clicked() {
+                            self.place(target, source.id);
                             ui.close();
                         }
                     }
                 });
         });
-        if self.copied.is_some() {
+        if let (Some(_), EditTarget::Scene(screen, scene)) = (&self.copied, target) {
             ui.separator();
             self.paste_buttons(ui, snap, screen, scene);
         }
@@ -1689,40 +1707,57 @@ impl Workspace {
     }
 
     /// Makes an element and places it on top of a scene, selected.
-    fn create_item(
-        &mut self,
-        screen: ScreenId,
-        scene: SceneId,
-        name: Option<String>,
-        kind: SourceKind,
-    ) {
-        let reply = self.run(Command::ItemCreate {
-            screen: Ref::from(screen),
-            scene: Ref::from(scene),
-            kind,
-            name,
-            props: None,
-            transform: None,
-        });
-        self.select_created(screen, reply);
+    fn create_item(&mut self, target: EditTarget, name: Option<String>, kind: SourceKind) {
+        let command = match target {
+            EditTarget::Scene(screen, scene) => Command::ItemCreate {
+                screen: Ref::from(screen),
+                scene: Ref::from(scene),
+                kind,
+                name,
+                props: None,
+                transform: None,
+            },
+            EditTarget::Slide(source, slide) => Command::SlideshowItemCreate {
+                source: Ref::from(source),
+                slide,
+                kind,
+                name,
+                props: None,
+                transform: None,
+            },
+        };
+        let reply = self.run(command);
+        self.select_created(target, reply);
     }
 
-    /// Places a library element on top of a scene, selected.
-    fn place(&mut self, screen: ScreenId, scene: SceneId, source: SourceId) {
-        let reply = self.run(Command::ItemAdd {
-            screen: Ref::from(screen),
-            scene: Ref::from(scene),
-            source: Ref::from(source),
-            transform: None,
-        });
-        self.select_created(screen, reply);
+    /// Places a library element on top of a scene or a designed slide,
+    /// selected.
+    fn place(&mut self, target: EditTarget, element: SourceId) {
+        let command = match target {
+            EditTarget::Scene(screen, scene) => Command::ItemAdd {
+                screen: Ref::from(screen),
+                scene: Ref::from(scene),
+                source: Ref::from(element),
+                transform: None,
+            },
+            EditTarget::Slide(source, slide) => Command::SlideshowItemAdd {
+                source: Ref::from(source),
+                slide,
+                element: Ref::from(element),
+                transform: None,
+            },
+        };
+        let reply = self.run(command);
+        self.select_created(target, reply);
     }
 
-    fn select_created(&mut self, screen: ScreenId, reply: Option<Reply>) {
+    fn select_created(&mut self, target: EditTarget, reply: Option<Reply>) {
         if let Some(item) = reply.and_then(|r| r.created).and_then(|id| id.parse().ok()) {
             self.selected_item = Some(item);
             self.selected_source = None;
-            self.active_screen = Some(screen);
+            if let EditTarget::Scene(screen, _) = target {
+                self.active_screen = Some(screen);
+            }
         }
     }
 
@@ -1803,7 +1838,10 @@ impl Workspace {
     /// the column worked in last (or the copied layer's column).
     fn paste_target(&self, snap: &Snapshot) -> Option<(ScreenId, SceneId)> {
         if let Some(editor) = &self.canvas_editor {
-            return Some((editor.screen, editor.scene));
+            return match editor.target {
+                EditTarget::Scene(screen, scene) => Some((screen, scene)),
+                EditTarget::Slide(..) => None,
+            };
         }
         let project = &snap.project;
         let copied_from = self
@@ -2071,7 +2109,14 @@ impl Workspace {
         ui.add_space(6.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             let project = &snap.project;
-            if let Some((_, _, item)) = self.selected_item.and_then(|id| project.item(id)) {
+            // A scene's layer, or a designed slide's (FB-10).
+            let item = self.selected_item.and_then(|id| {
+                project
+                    .item(id)
+                    .map(|(_, _, item)| item)
+                    .or_else(|| project.slide_item(id).map(|(_, _, item)| item))
+            });
+            if let Some(item) = item {
                 self.item_inspector(ui, project, &snap.live, item);
             } else if self.picks.elements.many() {
                 self.elements_inspector(ui, snap);
@@ -2084,7 +2129,7 @@ impl Workspace {
                 self.media_file(ui, source);
                 self.theme_files(ui, project, source);
                 self.live_input(ui, source);
-                self.video_controls(ui, &snap.live, source);
+                self.video_controls(ui, project, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
                 self.component_info(ui, project, source);
                 self.countdown_video(ui, project, source);
@@ -2304,7 +2349,7 @@ impl Workspace {
         self.media_file(ui, source);
         self.theme_files(ui, project, source);
         self.live_input(ui, source);
-        self.video_controls(ui, live, source);
+        self.video_controls(ui, project, live, source);
         self.slideshow(ui, live, source);
         self.component_info(ui, project, source);
         self.countdown_video(ui, project, source);
@@ -2397,176 +2442,6 @@ impl Workspace {
         ui.add_space(6.0);
     }
 
-    /// A slideshow's slides, where it is, and its controls: previous, play or
-    /// pause, next, the time per slide and the dissolve; a click on a slide
-    /// shows it.
-    fn slideshow(&mut self, ui: &mut egui::Ui, live: &LiveState, source: &Source) {
-        let SourceKind::Slideshow {
-            folder,
-            files,
-            interval_ms,
-            fade_ms,
-        } = &source.kind
-        else {
-            return;
-        };
-        let slides =
-            probs_render::slide_files(folder.as_deref(), files, &self.slide_folders).to_vec();
-        let id = Ref::from(source.id);
-        ui.horizontal(|ui| {
-            let (label, shown) = match folder {
-                Some(folder) => (
-                    t("slideshow-folder"),
-                    folder.file_name().map_or_else(
-                        || folder.display().to_string(),
-                        |n| n.to_string_lossy().into_owned(),
-                    ),
-                ),
-                None => (
-                    t("slideshow-images"),
-                    tf("slideshow-count", &[("count", &files.len())]),
-                ),
-            };
-            ui.label(RichText::new(label).color(palette::TEXT_DIM));
-            let response = ui.label(shown);
-            if let Some(folder) = folder {
-                response.on_hover_text(folder.display().to_string());
-            }
-            if ui.small_button(t("change-file")).clicked() {
-                let picked = if folder.is_some() {
-                    rfd::FileDialog::new()
-                        .pick_folder()
-                        .map(|f| (Some(f), Vec::new()))
-                } else {
-                    pick_images().map(|files| (None, files))
-                };
-                if let Some((folder, files)) = picked {
-                    self.run(Command::SourceUpdate {
-                        source: id.clone(),
-                        name: None,
-                        kind: Some(SourceKind::Slideshow {
-                            folder,
-                            files,
-                            interval_ms: *interval_ms,
-                            fade_ms: *fade_ms,
-                        }),
-                    });
-                }
-            }
-        });
-        if let Some(warning) = slideshow_warning(folder.as_deref(), &slides) {
-            ui.label(RichText::new(warning).small().color(palette::WARN));
-        }
-
-        let now = probs_core::clock::now_ms();
-        let state = live.slideshow(source.id);
-        let pos = state.at(now, *interval_ms, *fade_ms);
-        let current = slide_index(pos.current, slides.len());
-        if pos.next_change_ms != u64::MAX {
-            let wait = pos.next_change_ms.saturating_sub(now).clamp(16, 60_000);
-            ui.ctx().request_repaint_after(Duration::from_millis(wait));
-        }
-        if let Some(i) = current {
-            let name = slides[i]
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            ui.label(tf(
-                "slideshow-slide",
-                &[("n", &(i + 1)), ("count", &slides.len()), ("name", &name)],
-            ));
-            if let Some(warning) = self.media_status.get(&slides[i]).and_then(status_warning) {
-                ui.label(RichText::new(warning).small().color(palette::WARN));
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(!slides.is_empty(), |ui| {
-                if ui.button(t("slideshow-previous")).clicked() {
-                    self.run(Command::SlideshowPrevious { source: id.clone() });
-                }
-                let (label, command) = if state.playing {
-                    (
-                        t("slideshow-pause"),
-                        Command::SlideshowPause { source: id.clone() },
-                    )
-                } else {
-                    (
-                        t("slideshow-play"),
-                        Command::SlideshowPlay { source: id.clone() },
-                    )
-                };
-                if ui.button(label).clicked() {
-                    self.run(command);
-                }
-                if ui.button(t("slideshow-next")).clicked() {
-                    self.run(Command::SlideshowNext { source: id.clone() });
-                }
-            });
-        });
-        let mut interval = f64::from(*interval_ms) / 1000.0;
-        let mut fade = f64::from(*fade_ms) / 1000.0;
-        let mut changed = false;
-        egui::Grid::new(("slideshow-timing", source.id))
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label(RichText::new(t("slideshow-interval")).color(palette::TEXT_DIM));
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut interval)
-                            .range(0.5..=3600.0)
-                            .speed(0.1)
-                            .suffix(format!(" {}", t("seconds-unit"))),
-                    )
-                    .changed();
-                ui.end_row();
-                ui.label(RichText::new(t("slideshow-fade")).color(palette::TEXT_DIM));
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut fade)
-                            .range(0.0..=10.0)
-                            .speed(0.05)
-                            .suffix(format!(" {}", t("seconds-unit"))),
-                    )
-                    .on_hover_text(t("slideshow-fade-hint"))
-                    .changed();
-                ui.end_row();
-            });
-        if changed {
-            self.run(Command::SourceUpdate {
-                source: id.clone(),
-                name: None,
-                kind: Some(SourceKind::Slideshow {
-                    folder: folder.clone(),
-                    files: files.clone(),
-                    interval_ms: (interval * 1000.0).round() as u32,
-                    fade_ms: (fade * 1000.0).round() as u32,
-                }),
-            });
-        }
-        if !slides.is_empty() {
-            egui::CollapsingHeader::new(tf("slideshow-slides", &[("count", &slides.len())]))
-                .id_salt(("slides", source.id))
-                .show(ui, |ui| {
-                    for (i, path) in slides.iter().enumerate() {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        if ui
-                            .selectable_label(current == Some(i), format!("{}. {name}", i + 1))
-                            .clicked()
-                        {
-                            self.run(Command::SlideshowGoTo {
-                                source: id.clone(),
-                                slide: i,
-                            });
-                        }
-                    }
-                });
-        }
-        ui.add_space(6.0);
-    }
-
     /// The canvas editor in place of the columns: a header, the scene's
     /// layers on the left, and the canvas with handles.
     fn editor_panel(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -2574,7 +2449,13 @@ impl Workspace {
         let Some(editor) = &self.canvas_editor else {
             return;
         };
-        let (screen_id, scene_id) = (editor.screen, editor.scene);
+        let (screen_id, scene_id) = match editor.target {
+            EditTarget::Scene(screen, scene) => (screen, scene),
+            EditTarget::Slide(source, slide) => {
+                self.slide_editor_panel(ui, snap, source, slide);
+                return;
+            }
+        };
         let (Some(screen), Some(scene)) = (project.screen(screen_id), project.scene(scene_id))
         else {
             self.canvas_editor = None;
@@ -2641,8 +2522,8 @@ impl Workspace {
         });
         let texture = self
             .editor_canvas
-            .filter(|(s, sc, _)| *s == screen_id && *sc == scene_id)
-            .map(|(_, _, texture)| texture);
+            .filter(|(target, _)| *target == EditTarget::Scene(screen_id, scene_id))
+            .map(|(_, texture)| texture);
         let canvas = [screen.canvas.width, screen.canvas.height];
         // The other picked layers move with the selected one (FB-18).
         let others: Vec<ItemId> = self
@@ -3064,16 +2945,7 @@ impl Workspace {
                                                 _ => None,
                                             }
                                         }
-                                        SourceKind::Slideshow { folder, files, .. } => {
-                                            slideshow_warning(
-                                                folder.as_deref(),
-                                                probs_render::slide_files(
-                                                    folder.as_deref(),
-                                                    files,
-                                                    &self.slide_folders,
-                                                ),
-                                            )
-                                        }
+                                        SourceKind::Slideshow(show) => slideshow_warning(show),
                                         _ => None,
                                     };
                                     if crate::inputs::is_input(&source.kind) {
@@ -3402,6 +3274,15 @@ impl Workspace {
                             name,
                             text: None,
                         },
+                        RenameTarget::Slide(source, slide) => Command::SlideshowSlideUpdate {
+                            source: Ref::from(source),
+                            slide,
+                            name: Some(rename.text.trim().to_owned()),
+                            time: None,
+                            transition: None,
+                            show_transition: false,
+                            content: None,
+                        },
                     });
                 }
                 Some(false) => {}
@@ -3597,7 +3478,7 @@ impl ElementFilter {
             Self::Image => matches!(kind, SourceKind::Image { .. }),
             Self::Video => matches!(kind, SourceKind::Video { .. }),
             Self::Audio => matches!(kind, SourceKind::Audio { .. }),
-            Self::Slideshow => matches!(kind, SourceKind::Slideshow { .. }),
+            Self::Slideshow => matches!(kind, SourceKind::Slideshow(_)),
             Self::Colour => matches!(kind, SourceKind::Color),
             Self::Timer => matches!(
                 kind,
@@ -3899,13 +3780,19 @@ fn video_countdown_menu(
     picked
 }
 
+/// A slideshow of a folder's images, else of `files`.
 fn new_slideshow(folder: Option<PathBuf>, files: Vec<PathBuf>) -> SourceKind {
-    SourceKind::Slideshow {
-        folder,
-        files,
-        interval_ms: 5000,
-        fade_ms: 1000,
-    }
+    SourceKind::Slideshow(match folder {
+        Some(folder) => Slideshow::of_folder(folder),
+        None => Slideshow::of_images(files),
+    })
+}
+
+/// A slideshow with one empty designed slide (FB-10).
+fn empty_slideshow() -> SourceKind {
+    SourceKind::Slideshow(Slideshow::new(vec![Slide::new(SlideContent::Designed {
+        items: Vec::new(),
+    })]))
 }
 
 fn pick_images() -> Option<Vec<PathBuf>> {
@@ -3915,16 +3802,15 @@ fn pick_images() -> Option<Vec<PathBuf>> {
         .filter(|files| !files.is_empty())
 }
 
-/// What to tell the operator about a slideshow, if anything: its folder is
-/// missing, or it has no images.
-fn slideshow_warning(folder: Option<&std::path::Path>, slides: &[PathBuf]) -> Option<String> {
-    if !slides.is_empty() {
-        return None;
+/// What to tell the operator about a slideshow, if anything: it has no
+/// slides, or a folder of one is missing.
+fn slideshow_warning(show: &Slideshow) -> Option<String> {
+    if show.slides.is_empty() {
+        return Some(t("slideshow-no-slides").to_owned());
     }
-    Some(match folder {
-        Some(folder) if !folder.is_dir() => t("slideshow-folder-missing").to_owned(),
-        _ => t("slideshow-empty").to_owned(),
-    })
+    show.folders()
+        .any(|folder| !folder.is_dir())
+        .then(|| t("slideshow-folder-missing").to_owned())
 }
 
 /// What to tell the operator about an image file, if anything.
@@ -4530,7 +4416,8 @@ mod tests {
         assert_eq!(sources, 5, "four new elements");
         assert!(matches!(
             h.snapshot().project.sources.values().find(|s| s.name == "Announcements").map(|s| &s.kind),
-            Some(probs_core::model::SourceKind::Slideshow { folder: Some(f), .. }) if *f == folder
+            Some(probs_core::model::SourceKind::Slideshow(show))
+                if show.folders().eq([folder.as_path()])
         ));
         assert_eq!(
             workspace.picks.layers_in((screen, scene)).len(),

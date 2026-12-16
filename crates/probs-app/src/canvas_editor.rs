@@ -1,4 +1,5 @@
-//! The canvas editor (M2-11): one scene of one screen, large, with handles to
+//! The canvas editor (M2-11): one scene of one screen (or, FB-10, one slide
+//! of a slideshow), large, with handles to
 //! move, resize and rotate its layers, snapping to the canvas and to the
 //! other layers, and safe-area guides.
 //!
@@ -7,8 +8,9 @@
 //! the many small updates of one drag into one undo step).
 
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
-use probs_core::ids::{ItemId, SceneId, ScreenId};
+use probs_core::ids::ItemId;
 use probs_core::model::{SceneItem, Transform};
+use probs_render::thread::EditTarget;
 
 use crate::theme::palette;
 
@@ -38,8 +40,8 @@ const HANDLES: [(i8, i8); 8] = [
 const SAFE_AREAS: [f32; 2] = [0.035, 0.05];
 
 pub(crate) struct CanvasEditor {
-    pub(crate) screen: ScreenId,
-    pub(crate) scene: SceneId,
+    /// The scene or slide it edits.
+    pub(crate) target: EditTarget,
     pub(crate) safe_areas: bool,
     pub(crate) snapping: bool,
     drag: Option<Drag>,
@@ -94,10 +96,9 @@ impl View {
 }
 
 impl CanvasEditor {
-    pub(crate) fn new(screen: ScreenId, scene: SceneId) -> Self {
+    pub(crate) fn new(target: EditTarget) -> Self {
         Self {
-            screen,
-            scene,
+            target,
             safe_areas: false,
             snapping: true,
             drag: None,
@@ -826,7 +827,10 @@ mod tests {
         modifiers: egui::Modifiers,
     ) -> Vec<EditorAction> {
         let ctx = egui::Context::default();
-        let mut editor = CanvasEditor::new(ScreenId::new(), SceneId::new());
+        let mut editor = CanvasEditor::new(EditTarget::Scene(
+            probs_core::ids::ScreenId::new(),
+            probs_core::ids::SceneId::new(),
+        ));
         // 1920 × 1080 at half size, plus the margin: the canvas starts at
         // (32, 32), unless layers off the canvas zoom it out.
         let area =
