@@ -572,20 +572,23 @@ fn slideshows_dissolve_fit_and_wake_for_the_next_slide() {
     let (rgba, _) = draw(&mut r, &live, 16_000);
     assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
     // Slides around the current one are wanted; the others are not.
-    let wanted = Renderer::wanted_images(&project, &live, &Default::default(), 2_000);
+    let wanted = Renderer::wanted_images(&project, &live, 2_000);
     assert!(
         files.iter().all(|f| wanted.contains(f)),
         "3 slides: all near"
     );
-    // A slide that is not loaded yet keeps the last one up.
+    // A slide whose image is not loaded yet keeps the last one up (and
+    // looks again every frame), for a moment.
     r.remove_image(&files[1]);
-    let (rgba, _) = draw(&mut r, &live, 7_000);
+    let (rgba, wake) = draw(&mut r, &live, 6_500);
     assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
+    assert_eq!(wake, 6_516, "held");
+    let (_, wake) = draw(&mut r, &live, 7_500);
+    assert_eq!(wake, 10_000, "given up holding");
 }
 
-/// FB-10b: a slide tile is the slide drawn small: a designed slide's layers
-/// scaled into the tile, an images slide's first image fitted (black bars),
-/// and only the first image of each such slide is wanted for the tiles.
+/// FB-10b: a slide tile is the slide drawn small: its layers scaled into
+/// the tile; an image slide's image fits inside (black bars).
 #[test]
 fn slide_tiles_draw_each_slide_small() {
     let mut r = renderer_or_skip!();
@@ -659,10 +662,11 @@ fn slide_tiles_draw_each_slide_small() {
         near(pixel(&rgba, 64, 4, 18), [0, 0, 0, 255], 2),
         "black bars"
     );
-    // Only the images slide's first image is wanted for the tiles.
+    // Each image is a slide; the tiles want their images.
+    assert_eq!(slideshow.slides.len(), 3);
     assert_eq!(
-        Renderer::slide_thumb_images(&project, show, &Default::default()),
-        vec![files[0].clone()]
+        Renderer::slide_thumb_images(&project, show),
+        vec![files[0].clone(), files[1].clone()]
     );
 }
 
@@ -796,7 +800,7 @@ fn designed_slides_have_their_own_layers_times_and_dips() {
     );
     assert_eq!(wake, 10_000);
     // B's image is wanted while A shows: it comes up next.
-    let wanted = Renderer::wanted_images(&project, &live, &Default::default(), 1_000);
+    let wanted = Renderer::wanted_images(&project, &live, 1_000);
     assert!(wanted.contains(&red));
 }
 

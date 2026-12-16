@@ -1241,6 +1241,27 @@ pub fn apply(
             live.slide_facts.insert(id, facts.clone());
             Reply::default()
         }
+        Command::SlideshowFolderSync {
+            source,
+            folder,
+            files,
+        } => {
+            let id = resolve_source(project, source)?;
+            let before = slideshow_mut(project, source)?.clone();
+            if crate::slideshow::sync_folder(project, id, folder, files) {
+                keep_slide_shown(project, live, id, &before);
+            }
+            Reply::default()
+        }
+        Command::SlideshowUnfollow { source, folder } => {
+            if !crate::slideshow::unfollow(slideshow_mut(project, source)?, folder) {
+                return Err(CommandError::invalid(format!(
+                    "the slideshow doesn't follow {}",
+                    folder.display()
+                )));
+            }
+            Reply::default()
+        }
         Command::SlideshowUpdate {
             source,
             size,
@@ -1321,6 +1342,11 @@ pub fn apply(
                 id: SlideId::new(),
                 ..original
             };
+            // A copy is the user's own: it doesn't come and go with the
+            // folder.
+            if let Some(image) = &mut copy.image {
+                image.followed = false;
+            }
             if let SlideContent::Designed { items } = &mut copy.content {
                 for item in items {
                     item.id = ItemId::new();
@@ -1507,11 +1533,36 @@ pub fn apply(
         }
     };
     project.order_scenes();
+    // Folder and images slides become a slide per image (slideshow
+    // feedback), and the images of slides that went are dropped.
+    crate::slideshow::settle(project);
+    crate::slideshow::refresh_slide_images(project);
+    crate::slideshow::drop_unused_slide_images(project);
     let media_after = crate::live::scene_media_on_air(project, live);
     if media_after != media_before {
         live.follow_media(&media_before, &media_after);
     }
     Ok(reply)
+}
+
+/// Keeps the slide shown by slideshow `id` on screen after its slides
+/// changed (from `before`): its playhead moves to where that slide is now.
+fn keep_slide_shown(project: &Project, live: &mut LiveState, id: SourceId, before: &Slideshow) {
+    let Some(SourceKind::Slideshow(after)) = project.sources.get(&id).map(|s| &s.kind) else {
+        return;
+    };
+    let now = clock::now_ms();
+    let facts = live.slide_facts.get(&id);
+    let old = before.timeline(facts);
+    let state = live.slideshow(id);
+    let shown = crate::live::slide_index(state.at(now, &old).current, old.len())
+        .map(|i| before.slides[old[i].slide].id);
+    let mut rebased = state.rebase(now, &old);
+    if let Some(index) = shown.and_then(|s| after.slides.iter().position(|x| x.id == s)) {
+        rebased.slide = i64::try_from(index).unwrap_or(0);
+    }
+    rebased.from = None;
+    live.slideshows.insert(id, rebased);
 }
 
 /// The screens a live command acts on: the given one (plus, if it is linked,
@@ -1610,10 +1661,24 @@ fn builtin(project: &mut Project, kind: &SourceKind, name: Option<&str>) -> Sour
 }
 
 pub fn resolve_source(project: &Project, r: &Ref) -> Result<SourceId, CommandError> {
+    let wanted = r.0.trim();
+    if let Some(source) = project
+        .sources
+        .values()
+        .find(|s| s.id.to_string() == wanted)
+    {
+        return Ok(source.id);
+    }
+    // A slide's own images go by id only: they aren't in the library, and
+    // their file names would clash with its elements' names.
     resolve(
         "source",
         r,
-        project.sources.values().map(|s| (s.id, s.name.clone())),
+        project
+            .sources
+            .values()
+            .filter(|s| !s.slide_only)
+            .map(|s| (s.id, s.name.clone())),
     )
 }
 
@@ -2783,7 +2848,6 @@ mod tests {
                 .enumerate()
                 .map(|(slide, &(time_ms, fade_ms))| SlideStep {
                     slide,
-                    image: 0,
                     time_ms,
                     fade_ms,
                 })
@@ -2969,7 +3033,20 @@ mod tests {
                 .map(|s| s.id.to_string())
                 .collect()
         };
-        assert_eq!(order(&f), [c.clone(), a.clone(), b.clone()]);
+        // Two images: a slide each, the first with the reply's id.
+        let b2 = order(&f)[3].clone();
+        assert_eq!(order(&f), [c.clone(), a.clone(), b.clone(), b2.clone()]);
+        let image = &slideshow(&f).slides[2];
+        assert_eq!(image.label(2), "1");
+        // Its image element goes by id only: the name "1" is free.
+        f.ok(r#"{"type":"source.create","name":"1","kind":{"type":"color"}}"#);
+        f.ok(r#"{"type":"source.update","source":"1","name":"One"}"#);
+        assert!(
+            image
+                .items()
+                .iter()
+                .all(|i| f.project.sources[&i.source].slide_only)
+        );
 
         // Layers: they fill the slide, and the item commands work on them.
         let red: ItemId = f
@@ -2986,8 +3063,7 @@ mod tests {
             .expect("layer")
             .parse()
             .expect("id");
-        // A new element made on the slide (one step), and none on an
-        // images slide.
+        // A new element made on the slide (one step).
         let text: ItemId = f
             .ok(&format!(r#"{{"type":"slideshow.item_create","source":"Show","slide":"{a}","kind":{{"type":"text"}},"name":"Caption"}}"#))
             .expect("made")
@@ -3026,12 +3102,6 @@ mod tests {
                 "a slideshow on a slide",
             ),
             (
-                format!(
-                    r#"{{"type":"slideshow.item_add","source":"Show","slide":"{b}","element":"Red"}}"#
-                ),
-                "layers on an images slide",
-            ),
-            (
                 r#"{"type":"slideshow.slide_add","source":"Red"}"#.to_owned(),
                 "slides on a colour",
             ),
@@ -3063,13 +3133,16 @@ mod tests {
         f.ok(&format!(
             r#"{{"type":"slideshow.slide_move","source":"Show","slide":"{a}","to":0}}"#
         ));
-        assert_eq!(order(&f), [a.clone(), c.clone(), b.clone()]);
+        assert_eq!(order(&f), [a.clone(), c.clone(), b.clone(), b2.clone()]);
         let d = f
             .ok(&format!(
                 r#"{{"type":"slideshow.slide_duplicate","source":"Show","slide":"{a}"}}"#
             ))
             .expect("copy");
-        assert_eq!(order(&f), [a.clone(), d.clone(), c.clone(), b.clone()]);
+        assert_eq!(
+            order(&f),
+            [a.clone(), d.clone(), c.clone(), b.clone(), b2.clone()]
+        );
         let copy = slideshow(&f).slides[1].items().to_vec();
         assert_eq!(copy.len(), 2);
         assert!(copy.iter().all(|i| i.id != red && i.id != clip));
@@ -3077,7 +3150,7 @@ mod tests {
         f.ok(&format!(
             r#"{{"type":"slideshow.slide_remove","source":"Show","slide":"{c}"}}"#
         ));
-        assert_eq!(order(&f), [a.clone(), d.clone(), b.clone()]);
+        assert_eq!(order(&f), [a.clone(), d.clone(), b.clone(), b2.clone()]);
 
         // A slide layer pasted into a scene, scaled from the slide's size.
         // Like a screen's canvas, a new slide size leaves the layers as they
@@ -3123,35 +3196,36 @@ mod tests {
         assert_eq!(slideshow(&f).slides[0].items().len(), 1);
     }
 
-    /// FB-10: the media side tells how many images a folder has; the
-    /// playhead counts them and keeps the slide shown when that changes.
+    /// Slideshow feedback: a followed folder's images are a slide each;
+    /// what the app lists there joins or leaves, and the slide shown stays
+    /// on screen when slides join before it.
     #[test]
-    fn slide_facts_count_folder_images() {
+    fn a_followed_folders_images_are_slides() {
         let mut f = Fixture::new();
         let show: SourceId = f
             .ok(r#"{"type":"source.create","name":"Photos","kind":{"type":"slideshow","folder":"/Photos","interval_ms":60000}}"#)
             .expect("created")
             .parse()
             .expect("id");
-        let folder = match &f.project.sources[&show].kind {
-            SourceKind::Slideshow(s) => s.slides[0].id,
+        let labels = |f: &Fixture| match &f.project.sources[&show].kind {
+            SourceKind::Slideshow(s) => s
+                .slides
+                .iter()
+                .enumerate()
+                .map(|(i, slide)| slide.label(i))
+                .collect::<Vec<_>>(),
             other => panic!("{other:?}"),
         };
-        f.ok(&format!(r#"{{"type":"slideshow.facts","source":"Photos","facts":{{"images":{{"{folder}":3}}}}}}"#));
-        assert_eq!(f.live.slide_facts[&show].images[&folder], 3);
+        assert!(labels(&f).is_empty(), "nothing listed yet");
+        f.ok(r#"{"type":"slideshow.folder_sync","source":"Photos","folder":"/Photos","files":["1.jpg","2.jpg","3.jpg"]}"#);
+        assert_eq!(labels(&f), ["1", "2", "3"]);
         f.ok(r#"{"type":"slideshow.go_to","source":"Photos","slide":2}"#);
         f.ok(r#"{"type":"slideshow.next","source":"Photos"}"#);
         let state = f.live.slideshow(show);
         assert_eq!(crate::live::slide_index(state.slide, 3), Some(0), "wrapped");
-        f.ok(&format!(r#"{{"type":"slideshow.facts","source":"Photos","facts":{{"images":{{"{folder}":5}}}}}}"#));
-        assert_eq!(
-            f.live.slideshow(show).slide,
-            state.slide,
-            "stays on the slide shown"
-        );
 
-        // Go to a slide by name (remotes, FB-10): the first image of the
-        // folder is step 0, the designed slide after its 5 images is 5.
+        // A designed slide after the folder's, on air; an image joins
+        // before it: it stays on screen.
         let welcome = f
             .ok(r#"{"type":"slideshow.slide_add","source":"Photos"}"#)
             .expect("added");
@@ -3159,15 +3233,43 @@ mod tests {
             r#"{{"type":"slideshow.slide_update","source":"Photos","slide":"{welcome}","name":"Welcome"}}"#
         ));
         f.ok(r#"{"type":"slideshow.go_to","source":"Photos","name":" welcome "}"#);
-        let at = crate::live::slide_index(f.live.slideshow(show).slide, 6);
-        assert_eq!(at, Some(5));
-        f.ok(r#"{"type":"slideshow.go_to","source":"Photos","name":"Photos"}"#);
-        let at = crate::live::slide_index(f.live.slideshow(show).slide, 6);
-        assert_eq!(at, Some(0), "a folder slide is named after its folder");
+        assert_eq!(
+            crate::live::slide_index(f.live.slideshow(show).slide, 4),
+            Some(3)
+        );
+        f.ok(r#"{"type":"slideshow.folder_sync","source":"Photos","folder":"/Photos","files":["1.jpg","2.jpg","3.jpg","4.jpg"]}"#);
+        assert_eq!(labels(&f), ["1", "2", "3", "4", "Welcome"]);
+        assert_eq!(
+            crate::live::slide_index(f.live.slideshow(show).slide, 5),
+            Some(4),
+            "Welcome stays on screen"
+        );
+        f.ok(r#"{"type":"slideshow.go_to","source":"Photos","name":"2"}"#);
+        assert_eq!(
+            crate::live::slide_index(f.live.slideshow(show).slide, 5),
+            Some(1)
+        );
         let missing: Command =
             serde_json::from_str(r#"{"type":"slideshow.go_to","source":"Photos","name":"Coffee"}"#)
                 .expect("valid");
         assert!(f.run(missing).is_err());
+
+        // The image elements stay out of the way, and go with their slides.
+        let images = |f: &Fixture| f.project.sources.values().filter(|s| s.slide_only).count();
+        assert_eq!(images(&f), 4);
+        f.ok(r#"{"type":"slideshow.folder_sync","source":"Photos","folder":"/Photos","files":["4.jpg"]}"#);
+        assert_eq!(labels(&f), ["4", "Welcome"]);
+        assert_eq!(images(&f), 1);
+
+        // Unfollowed: nothing changes any more.
+        f.ok(r#"{"type":"slideshow.unfollow","source":"Photos","folder":"/Photos"}"#);
+        f.ok(r#"{"type":"slideshow.folder_sync","source":"Photos","folder":"/Photos","files":[]}"#);
+        assert_eq!(labels(&f), ["4", "Welcome"]);
+        let again: Command = serde_json::from_str(
+            r#"{"type":"slideshow.unfollow","source":"Photos","folder":"/Photos"}"#,
+        )
+        .expect("valid");
+        assert!(f.run(again).is_err());
     }
 
     #[test]

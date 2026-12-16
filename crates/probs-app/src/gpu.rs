@@ -1125,7 +1125,7 @@ mod tests {
             .lock()
             .unwrap()
             .as_ref()
-            .is_none_or(|t| t.slides.len() < 2)
+            .is_none_or(|t| t.slides.len() < 3)
             && std::time::Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(10));
@@ -1135,8 +1135,8 @@ mod tests {
         let tiles = render.slide_thumbs.lock().unwrap().clone();
         assert_eq!(
             tiles.as_ref().map(|t| t.slides.len()),
-            Some(2),
-            "a tile per slide"
+            Some(3),
+            "a tile per slide: the designed one and one per image"
         );
         let mut slide_tiles = super::SlideTiles::default();
         painter
@@ -1149,10 +1149,7 @@ mod tests {
                 .map(|source| (source, slide_tiles.textures.clone()));
         }
         show(&mut workspace, &mut new_updates(), "slideshow-slides");
-        render
-            .sender()
-            .send(probs_render::thread::RenderMessage::SlideThumbs(None))
-            .unwrap();
+        // The slideshow editor: its slides in a column below the layers.
         let edited = probs_render::thread::EditTarget::Slide(show_id, slide);
         render
             .sender()
@@ -1183,6 +1180,10 @@ mod tests {
             w.edit_slide_for_test(show_id, slide, text_layer);
         }
         show(&mut workspace, &mut new_updates(), "slide-editor");
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::SlideThumbs(None))
+            .unwrap();
         // A slide's layer selected keeps the Inspector open, showing it.
         assert!(
             workspace

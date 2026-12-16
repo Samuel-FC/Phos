@@ -332,11 +332,25 @@ pub enum Command {
     /// Stays on the slide shown until next, previous, go to or play.
     #[serde(rename = "slideshow.pause")]
     SlideshowPause { source: Ref },
-    /// What the media side knows about a slideshow: images per folder
-    /// slide, video length per until-its-video-ends slide (FB-10). The app
-    /// sends it; the slide shown stays.
+    /// What the media side knows about a slideshow: the video length of
+    /// each until-its-video-ends slide (FB-10). The app sends it; the slide
+    /// shown stays.
     #[serde(rename = "slideshow.facts")]
     SlideshowFacts { source: Ref, facts: SlideFacts },
+    /// What a folder the slideshow follows holds now: its images' file
+    /// names, in name order. The app lists the folder and sends it. New
+    /// images join as slides after the folder's slides; the slides of
+    /// images that went go too, unless layers were added to them. Not an
+    /// edit to undo: the folder decides. The slide shown stays.
+    #[serde(rename = "slideshow.folder_sync")]
+    SlideshowFolderSync {
+        source: Ref,
+        folder: PathBuf,
+        files: Vec<String>,
+    },
+    /// Stops following a folder: its slides stay, as slides of their own.
+    #[serde(rename = "slideshow.unfollow")]
+    SlideshowUnfollow { source: Ref, folder: PathBuf },
     /// A slideshow's slide size, interval and transition (FB-10).
     #[serde(rename = "slideshow.update")]
     SlideshowUpdate {
@@ -895,6 +909,7 @@ impl Command {
             | Self::SlideshowPlay { .. }
             | Self::SlideshowPause { .. }
             | Self::SlideshowFacts { .. }
+            | Self::SlideshowFolderSync { .. }
             | Self::MediaPlay { .. }
             | Self::MediaPause { .. }
             | Self::MediaRestart { .. }
