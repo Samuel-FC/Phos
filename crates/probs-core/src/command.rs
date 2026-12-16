@@ -552,6 +552,18 @@ pub enum Command {
         #[serde(default)]
         kind: Option<SourceKind>,
     },
+    /// An element's sound (FB-41): level in dB, mute and a delay in ms that
+    /// lines it up with the picture (only the fields given).
+    #[serde(rename = "source.set_sound")]
+    SourceSetSound {
+        source: Ref,
+        #[serde(default)]
+        gain_db: Option<f32>,
+        #[serde(default)]
+        muted: Option<bool>,
+        #[serde(default)]
+        delay_ms: Option<u32>,
+    },
     /// Sets a global default: every item without an override follows.
     #[serde(rename = "source.set_prop")]
     SourceSetProp {

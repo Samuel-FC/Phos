@@ -308,6 +308,8 @@ pub(crate) struct Workspace {
     themes: themes::ThemesView,
     /// The sound meters (M7-08), fed by the shell every frame.
     pub(crate) meters: audio::Meters,
+    /// Each Live sound element's meter (FB-41), shown in its Inspector.
+    pub(crate) source_meters: audio::Meters<SourceId>,
     /// How each camera's sound is doing (M7-08).
     pub(crate) input_sound: HashMap<SourceId, crate::inputs::SoundIn>,
     /// Rows picked with Shift or ⌘ (FB-18).
@@ -375,6 +377,7 @@ impl Workspace {
             quick_message: String::new(),
             themes: themes::ThemesView::default(),
             meters: audio::Meters::default(),
+            source_meters: audio::Meters::default(),
             input_sound: HashMap::new(),
             picks: multi::Picks::default(),
             library,
@@ -2210,6 +2213,7 @@ impl Workspace {
                 self.media_file(ui, source);
                 self.theme_files(ui, project, source);
                 self.live_input(ui, source);
+                self.live_sound(ui, source);
                 self.video_controls(ui, project, &snap.live, source);
                 self.slideshow(ui, &snap.live, source);
                 self.component_info(ui, project, source);
@@ -2430,6 +2434,7 @@ impl Workspace {
         self.media_file(ui, source);
         self.theme_files(ui, project, source);
         self.live_input(ui, source);
+        self.live_sound(ui, source);
         self.video_controls(ui, project, live, source);
         self.slideshow(ui, live, source);
         self.component_info(ui, project, source);
@@ -3558,7 +3563,10 @@ impl ElementFilter {
             ),
             Self::Image => matches!(kind, SourceKind::Image { .. }),
             Self::Video => matches!(kind, SourceKind::Video { .. }),
-            Self::Audio => matches!(kind, SourceKind::Audio { .. }),
+            Self::Audio => matches!(
+                kind,
+                SourceKind::Audio { .. } | SourceKind::LiveSound { .. }
+            ),
             Self::Slideshow => matches!(kind, SourceKind::Slideshow(_)),
             Self::Colour => matches!(kind, SourceKind::Color),
             Self::Timer => matches!(
@@ -3802,6 +3810,7 @@ fn kind_label(ui: &mut egui::Ui, kind: &SourceKind, text: String) {
         SourceKind::ScreenCapture { .. } => "capture-element-hint",
         SourceKind::NdiIn { .. } => "ndi-element-hint",
         SourceKind::NoInput { .. } => "live-video-element-hint",
+        SourceKind::LiveSound { .. } => "live-sound-element-hint",
         _ => return,
     };
     label.on_hover_text(t(hint));

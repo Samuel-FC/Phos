@@ -407,6 +407,7 @@ impl App {
                 workspace.ndi_status = media.ndi_statuses();
                 workspace.decklink_status = media.decklink_statuses();
                 workspace.meters.feed(media.take_levels());
+                workspace.source_meters.feed(media.take_source_levels());
                 workspace.input_sound = media.input_sounds();
                 workspace.devices = media.devices();
                 workspace.ndi_installed = probs_ndi_sys::Ndi::installed();

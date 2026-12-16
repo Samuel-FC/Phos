@@ -16,6 +16,7 @@ mod gpu;
 mod i18n;
 mod inputs;
 mod licences;
+mod live_sound;
 mod logging;
 mod media;
 mod menu;
