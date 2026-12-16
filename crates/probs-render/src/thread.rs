@@ -68,6 +68,32 @@ pub struct EditorView {
     pub generation: u64,
 }
 
+/// The slides of the slideshow open in the Inspector, small, for its slide
+/// tiles (FB-10b).
+#[derive(Clone)]
+pub struct SlideThumbs {
+    pub source: SourceId,
+    /// Each slide's picture (read as stored, like [`EditorView`]), in slide
+    /// order: the first [`MAX_SLIDE_THUMBS`] slides.
+    pub slides: Vec<(SlideId, wgpu::TextureView)>,
+    /// Changes whenever the textures are recreated.
+    pub generation: u64,
+}
+
+/// Slides past this many show as rows without a picture.
+pub const MAX_SLIDE_THUMBS: usize = 60;
+/// A slide tile's picture width in pixels (a tile is about 120 points wide).
+const SLIDE_THUMB_WIDTH: u32 = 256;
+/// Images and text arriving redraw the tiles at most this often.
+const SLIDE_THUMB_EVERY: Duration = Duration::from_millis(250);
+
+/// A slide tile's picture size for a slideshow of `size`.
+fn slide_thumb_size(size: probs_core::model::Size) -> [u32; 2] {
+    let (w, h) = (size.width.max(1), size.height.max(1));
+    let height = (u64::from(SLIDE_THUMB_WIDTH) * u64::from(h) / u64::from(w)).clamp(1, 512);
+    [SLIDE_THUMB_WIDTH, height as u32]
+}
+
 /// A screen's program scaled down, for the API (M6-03): sRGB RGBA rows.
 pub struct Thumbnail {
     pub width: u32,
@@ -92,6 +118,7 @@ pub const MAX_THUMBNAIL_WIDTH: u32 = 1280;
 
 pub type Monitors = Arc<Mutex<HashMap<ScreenId, MonitorViews>>>;
 pub type Editor = Arc<Mutex<Option<EditorView>>>;
+pub type SlideThumbsShared = Arc<Mutex<Option<SlideThumbs>>>;
 pub type Stats = Arc<Mutex<HashMap<ScreenId, ScreenStats>>>;
 
 /// Messages to the render thread.
@@ -124,6 +151,9 @@ pub enum RenderMessage {
     DetachOutput(OutputId),
     /// Draw this scene or slide for the canvas editor, or stop.
     Editor(Option<EditTarget>),
+    /// Draw this slideshow's slides small, for its slide tiles, or stop
+    /// (FB-10b).
+    SlideThumbs(Option<SourceId>),
     /// A new frame of a video source (sRGB BGRA rows): of its file for
     /// `theme` (FB-20; [`ThemeId::DEFAULT`]: its own file, or a live input).
     VideoFrame {
@@ -235,6 +265,7 @@ pub struct RenderThread {
     thread: Option<JoinHandle<()>>,
     pub monitors: Monitors,
     pub editor: Editor,
+    pub slide_thumbs: SlideThumbsShared,
     pub stats: Stats,
     fonts_ready: Arc<AtomicBool>,
     lost: Arc<Mutex<Vec<OutputId>>>,
@@ -254,6 +285,7 @@ impl RenderThread {
         let stop = Arc::new(AtomicBool::new(false));
         let monitors: Monitors = Arc::default();
         let editor: Editor = Arc::default();
+        let slide_thumbs: SlideThumbsShared = Arc::default();
         let stats: Stats = Arc::default();
         let fonts_ready = Arc::new(AtomicBool::new(false));
         let lost: Arc<Mutex<Vec<OutputId>>> = Arc::default();
@@ -272,6 +304,9 @@ impl RenderThread {
             lost: Arc::clone(&lost),
             editor: None,
             editor_view: Arc::clone(&editor),
+            slide_thumbs: None,
+            slide_thumbs_view: Arc::clone(&slide_thumbs),
+            slide_thumbs_made: 0,
             thumbnails: Vec::new(),
             taps: HashMap::new(),
         };
@@ -286,6 +321,7 @@ impl RenderThread {
             thread,
             monitors,
             editor,
+            slide_thumbs,
             stats,
             fonts_ready,
             lost,
@@ -333,6 +369,15 @@ struct ScreenState {
     gpu_done: Arc<Mutex<Option<f64>>>,
 }
 
+/// The slide tiles being drawn (FB-10b).
+struct SlideThumbState {
+    source: SourceId,
+    size: [u32; 2],
+    targets: Vec<(SlideId, TexId)>,
+    /// What was drawn last: (revision, image generation), and when.
+    drawn: Option<(u64, u64, Instant)>,
+}
+
 struct Loop {
     renderer: Renderer,
     engine: EngineHandle,
@@ -349,6 +394,10 @@ struct Loop {
     lost: Arc<Mutex<Vec<OutputId>>>,
     editor: Option<EditorState>,
     editor_view: Editor,
+    slide_thumbs: Option<SlideThumbState>,
+    slide_thumbs_view: SlideThumbsShared,
+    /// Counts the slide tile texture sets made, for their generation.
+    slide_thumbs_made: u64,
     thumbnails: Vec<PendingThumbnail>,
     taps: HashMap<OutputId, Tap>,
 }
@@ -367,6 +416,7 @@ impl Loop {
             self.sync_screens(&snap);
             let mut drew = self.render_due(&snap);
             drew |= self.render_editor(&snap);
+            drew |= self.render_slide_thumbs(&snap);
             if drew && self.last_notify.elapsed() >= Duration::from_millis(15) {
                 self.last_notify = Instant::now();
                 (self.on_frame)();
@@ -511,6 +561,25 @@ impl Loop {
             RenderMessage::VideoGone(source, theme) => self.renderer.remove_video(source, theme),
             RenderMessage::SlideFolder { folder, files } => {
                 self.renderer.set_slide_folder(folder, files);
+            }
+            RenderMessage::SlideThumbs(wanted) => {
+                if self.slide_thumbs.as_ref().map(|t| t.source) != wanted {
+                    if let Some(old) = self.slide_thumbs.take() {
+                        for (_, target) in old.targets {
+                            self.renderer.compositor.release(target);
+                        }
+                    }
+                    *self
+                        .slide_thumbs_view
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                    self.slide_thumbs = wanted.map(|source| SlideThumbState {
+                        source,
+                        size: [0, 0],
+                        targets: Vec::new(),
+                        drawn: None,
+                    });
+                }
             }
             RenderMessage::Editor(wanted) => {
                 let current = self.editor.as_ref().map(|e| e.target);
@@ -953,6 +1022,102 @@ impl Loop {
         if let Some(editor) = self.editor.as_mut() {
             editor.wake_ms = self.renderer.wake_ms();
         }
+        true
+    }
+
+    /// Draws the slide tiles of the slideshow open in the Inspector when it
+    /// changed (FB-10b), keeping a small texture per slide.
+    fn render_slide_thumbs(&mut self, snap: &Snapshot) -> bool {
+        let Some(thumbs) = self.slide_thumbs.as_mut() else {
+            return false;
+        };
+        let Some(SourceKind::Slideshow(show)) =
+            snap.project.sources.get(&thumbs.source).map(|s| &s.kind)
+        else {
+            return false;
+        };
+        let size = slide_thumb_size(show.size);
+        let slides: Vec<SlideId> = show
+            .slides
+            .iter()
+            .take(MAX_SLIDE_THUMBS)
+            .map(|s| s.id)
+            .collect();
+        let same = thumbs.size == size
+            && thumbs
+                .targets
+                .iter()
+                .map(|(id, _)| *id)
+                .eq(slides.iter().copied());
+        if !same {
+            // Keep the textures of slides still there at the same size.
+            let mut old: HashMap<SlideId, TexId> = thumbs.targets.drain(..).collect();
+            if thumbs.size != size {
+                for target in old.drain().map(|(_, t)| t) {
+                    self.renderer.compositor.release(target);
+                }
+            }
+            thumbs.targets = slides
+                .iter()
+                .map(|id| {
+                    let target = old.remove(id).unwrap_or_else(|| {
+                        self.renderer.compositor.render_target(size[0], size[1])
+                    });
+                    (*id, target)
+                })
+                .collect();
+            for target in old.into_values() {
+                self.renderer.compositor.release(target);
+            }
+            thumbs.size = size;
+            thumbs.drawn = None;
+            self.slide_thumbs_made += 1;
+            let views = thumbs
+                .targets
+                .iter()
+                .filter_map(|(id, target)| {
+                    Some((*id, self.renderer.compositor.gamma_view(*target)?))
+                })
+                .collect();
+            *self
+                .slide_thumbs_view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(SlideThumbs {
+                source: thumbs.source,
+                slides: views,
+                generation: self.slide_thumbs_made,
+            });
+        }
+        // Redraw when the project changed; images and text arriving (which
+        // bump the generation, as every video frame does) at most every
+        // SLIDE_THUMB_EVERY.
+        match thumbs.drawn {
+            Some((revision, generation, _))
+                if revision == snap.revision && generation == self.generation =>
+            {
+                return false;
+            }
+            Some((revision, _, at))
+                if revision == snap.revision && at.elapsed() < SLIDE_THUMB_EVERY =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+        thumbs.drawn = Some((snap.revision, self.generation, Instant::now()));
+        let (source, targets) = (thumbs.source, thumbs.targets.clone());
+        self.renderer.set_live(clock::now_ms(), &snap.live);
+        self.renderer.begin_draw();
+        let mut encoder = self.renderer.compositor.device().create_command_encoder(
+            &wgpu::CommandEncoderDescriptor {
+                label: Some("probs slide tiles"),
+            },
+        );
+        for (slide, target) in targets {
+            self.renderer
+                .render_slide_thumb(&mut encoder, target, &snap.project, source, slide);
+        }
+        self.renderer.compositor.queue().submit([encoder.finish()]);
         true
     }
 

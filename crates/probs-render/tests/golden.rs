@@ -12,7 +12,7 @@ use probs_core::apply::apply;
 use probs_core::command::Command;
 use probs_core::ids::ThemeId;
 use probs_core::live::LiveState;
-use probs_core::model::Project;
+use probs_core::model::{Project, SourceKind};
 use probs_render::{Blend, Layer, Renderer, linear};
 
 fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -581,6 +581,89 @@ fn slideshows_dissolve_fit_and_wake_for_the_next_slide() {
     r.remove_image(&files[1]);
     let (rgba, _) = draw(&mut r, &live, 7_000);
     assert!(near(pixel(&rgba, 64, 32, 18), [255, 0, 0, 255], 2));
+}
+
+/// FB-10b: a slide tile is the slide drawn small: a designed slide's layers
+/// scaled into the tile, an images slide's first image fitted (black bars),
+/// and only the first image of each such slide is wanted for the tiles.
+#[test]
+fn slide_tiles_draw_each_slide_small() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    let dir = std::path::PathBuf::from("/tiles");
+    let files = ["1.png", "2.png"].map(|n| dir.join(n));
+    r.set_image(&files[0], 8, 16, &[0u8, 0, 255, 255].repeat(8 * 16));
+    let json = serde_json::json!({"type":"source.create","name":"Show","kind":{
+        "type":"slideshow","files":files,"interval_ms":5000,"fade_ms":0}});
+    let show: probs_core::ids::SourceId = apply(
+        &mut project,
+        &mut live,
+        &serde_json::from_value(json).unwrap(),
+    )
+    .unwrap()
+    .created
+    .unwrap()
+    .parse()
+    .unwrap();
+    let created = |project: &mut Project, live: &mut LiveState, json: serde_json::Value| {
+        let command: Command = serde_json::from_value(json).unwrap();
+        apply(project, live, &command).unwrap().created.unwrap()
+    };
+    // A designed slide first: green over its right half (1920×1080).
+    let designed: probs_core::ids::SlideId = created(
+        &mut project,
+        &mut live,
+        serde_json::json!({"type":"slideshow.slide_add","source":show.to_string(),"at":0}),
+    )
+    .parse()
+    .unwrap();
+    created(
+        &mut project,
+        &mut live,
+        serde_json::json!({"type":"slideshow.item_create","source":show.to_string(),
+            "slide":designed,"kind":{"type":"color"},
+            "props":{"color":{"color":"#00ff00"}},
+            "transform":{"x":960.0,"y":0.0,"width":960.0,"height":1080.0}}),
+    );
+    let SourceKind::Slideshow(slideshow) = &project.sources[&show].kind else {
+        panic!("a slideshow");
+    };
+    let images = slideshow.slides[1].id;
+    let tile = |r: &mut Renderer, slide| {
+        r.set_live(0, &live);
+        let target = r.compositor.render_target(64, 36);
+        let mut encoder = r
+            .compositor
+            .device()
+            .create_command_encoder(&Default::default());
+        r.render_slide_thumb(&mut encoder, target, &project, show, slide);
+        r.compositor.queue().submit([encoder.finish()]);
+        r.compositor.read_rgba(target).unwrap()
+    };
+    let rgba = tile(&mut r, designed);
+    assert!(
+        near(pixel(&rgba, 64, 48, 18), [0, 255, 0, 255], 2),
+        "green right"
+    );
+    assert!(
+        near(pixel(&rgba, 64, 12, 18), [0, 0, 0, 255], 2),
+        "black left"
+    );
+    // The tall blue image fitted in the middle: 18×36 of 64×36.
+    let rgba = tile(&mut r, images);
+    assert!(
+        near(pixel(&rgba, 64, 32, 18), [0, 0, 255, 255], 2),
+        "blue middle"
+    );
+    assert!(
+        near(pixel(&rgba, 64, 4, 18), [0, 0, 0, 255], 2),
+        "black bars"
+    );
+    // Only the images slide's first image is wanted for the tiles.
+    assert_eq!(
+        Renderer::slide_thumb_images(&project, show, &Default::default()),
+        vec![files[0].clone()]
+    );
 }
 
 /// FB-10: a designed slide is drawn at the slideshow's size and fitted into
