@@ -1062,11 +1062,13 @@ mod tests {
             "slide":slide,"kind":{"type":"color"},"name":"Backdrop",
             "props":{"color":{"color":"#203050"}}}),
         );
-        created(
+        let text_layer: probs_core::ids::ItemId = created(
             serde_json::json!({"type":"slideshow.item_create","source":source,
             "slide":slide,"kind":{"type":"text"},"name":"Welcome text",
             "props":{"text":{"text":"Welcome home"}}}),
-        );
+        )
+        .parse()
+        .unwrap();
         created(
             serde_json::json!({"type":"slideshow.slide_update","source":source,
             "slide":slide,"name":"Welcome","time":{"ms":10000}}),
@@ -1102,9 +1104,17 @@ mod tests {
             .sync_editor(&gpu, view.as_ref(), &mut editor);
         if let Some(w) = workspace.workspace.as_mut() {
             w.editor_canvas = editor.map(|e| (e.target, e.texture));
-            w.edit_slide_for_test(show_id, slide);
+            w.edit_slide_for_test(show_id, slide, text_layer);
         }
         show(&mut workspace, &mut new_updates(), "slide-editor");
+        // A slide's layer selected keeps the Inspector open, showing it.
+        assert!(
+            workspace
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.inspector_shown()),
+            "the Inspector shows the slide's layer"
+        );
         render
             .sender()
             .send(probs_render::thread::RenderMessage::Editor(None))

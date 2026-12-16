@@ -446,14 +446,18 @@ impl Workspace {
         self.selected_slide = Some((source, slide));
     }
 
-    /// Opens a designed slide in the canvas editor, for the UI snapshot test.
+    /// Opens a designed slide in the canvas editor with one of its layers
+    /// selected (as a click on it does), for the UI snapshot test.
     #[cfg(test)]
     pub(crate) fn edit_slide_for_test(
         &mut self,
         source: SourceId,
         slide: probs_core::ids::SlideId,
+        layer: ItemId,
     ) {
         self.open_slide_editor(source, slide);
+        self.selected_item = Some(layer);
+        self.selected_source = None;
     }
 
     /// Selects an element and closes the canvas editor, for the UI snapshot
@@ -615,7 +619,7 @@ impl Workspace {
         self.inspector_open
             || self
                 .selected_item
-                .is_some_and(|id| project.item(id).is_some())
+                .is_some_and(|id| project.item(id).is_some() || project.slide_item(id).is_some())
             || self
                 .selected_source
                 .is_some_and(|id| project.sources.contains_key(&id))
