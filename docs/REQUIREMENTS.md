@@ -201,6 +201,7 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-16 | FB-45: alphabetical order (inbox) | **A–Z only**, in natural order ("Element 2" before "Element 10", case ignored), wherever there is no fixed order: the Elements tab, the Audio tab's strips, From Library, element pickers. In the Elements tab **the built-in elements stay first**, then the project's elements A–Z. Lists with an order of their own (screens, scenes, themes, playlists, slides) keep it. |
 | 2026-12-16 | FB-46: ↑/↓ between songs (inbox) | ↓/↑ go to the next/previous song or passage of the playlist **and show its first slide** (Samuel). ← → keep stepping slides. `playlist.next`/`.previous` get `show`. |
 | 2026-12-16 | FB-47: simpler web remote (inbox) | No stream Start/Stop in the remote: a small coloured stream icon top left. Slideshows become a third tab (slideshows used in scenes, in scene/screen/layer order; on air in red), the picked one with Prev/Play-Pause/Next and its slides as thumbnails top to bottom; **tapping a thumbnail goes to that slide** (Samuel). |
+| 2026-12-16 | FB-48: vertical video shows horizontal (inbox, bug) | A video's track rotation (phones store portrait video as landscape frames with a quarter turn) is applied: the size and every frame come out upright, as in Finder/QuickTime, so new layers and Reset to Original get the portrait shape. Layers turned by hand before keep their rotation (Reset to Original fixes them). |
 
 ## 3. Derived functional rules
 

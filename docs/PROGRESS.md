@@ -3,6 +3,7 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
+- **FB-48 (session 12, 2026-12-16; v0.9.0-rc.11):** vertical phone videos showed turned. The macOS reader now applies the track rotation (`Turn`), so the size and frames are upright and FB-44's placing and Reset to Original get the portrait shape. Tests: `frames_are_turned_upright` (media) and `a_portrait_phone_video_opens_upright` (a clip stored landscape with a −90° display rotation, like Samuel's file).
 - **FB-46 and FB-47 (session 12, 2026-12-16; v0.9.0-rc.10):** two more inbox cards.
   - FB-46: ↓/↑ go to the next/previous song or passage with its first slide on air (`playlist.next`/`.previous` `show: true`, also in Companion). ← → step slides.
   - FB-47: the web remote drops stream Start/Stop for a coloured stream icon top left. Slideshows move into a third tab: slideshows used in scenes in scene/screen/layer order (status `order`), the picked one with Prev/Play-Pause/Next and slide pictures from the new `GET /api/v1/slideshows/{s}/slides/{slide}/thumbnail.jpg` (render thread `SlideThumbnail`, images decoded on request through `WantedSlides`, per-slide `rev` in the status).
