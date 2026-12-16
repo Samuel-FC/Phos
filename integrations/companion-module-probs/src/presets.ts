@@ -156,6 +156,16 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 	light('panic_black', 'panic', { screen: '' }, LIVE)
 	light('panic_logo', 'panic', { screen: '' }, LIVE)
 
+	// Livestreams: start and stop on buttons of their own, so one press
+	// never ends a stream by mistake.
+	const streams: string[] = []
+	if ((status.streams ?? []).length > 0) {
+		streams.push(button('stream_start', 'Livestream: go live', 'GO LIVE', 'stream_start', { stream: '' }))
+		light('stream_start', 'stream_trying', { stream: '' }, WARN)
+		light('stream_start', 'stream_live', { stream: '' }, LIVE)
+		streams.push(button('stream_stop', 'Livestream: end', 'END STREAM', 'stream_stop', { stream: '' }))
+	}
+
 	const simple = (id: string, name: string, ids: string[]) => ({ id, name, type: 'simple' as const, presets: ids })
 	const structure: Section[] = [
 		{ id: 'scenes', name: 'Scenes', definitions: groups.map((g) => simple(`scenes_${g.id}`, g.name, g.presets)) },
@@ -166,6 +176,7 @@ export function presetDefinitions(status: Status, label: string): { structure: S
 		{ id: 'slideshows', name: 'Slideshows', definitions: slideshowGroups.map((g) => simple(`slideshow_${g.id}`, g.name, g.presets)) },
 		{ id: 'messages', name: 'Stage messages', definitions: [simple('messages', 'Stage messages', messages)] },
 		{ id: 'themes', name: 'Themes', definitions: [simple('themes', 'Themes', themes)] },
+		{ id: 'stream', name: 'Livestream', definitions: [simple('stream', 'Livestream', streams)] },
 		{ id: 'panic', name: 'Panic', definitions: [simple('panic', 'Panic', panic)] },
 	]
 	return { structure, presets }

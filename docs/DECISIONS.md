@@ -248,3 +248,12 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - Before the church test, check the bindings against a stand-in driver compiled from the SDK headers on the development Mac (kept out of the repo), which checks every call it gets and calls the Rust callbacks as C++ does.
 - **Consequences:** No SDK, C++ compiler or Xcode is needed to build, and CI is unchanged. A binding mistake is a crash, not a compile error, so each slot is checked against the headers and the stand-in, and the ignored driver tests can run on a Mac with a card. Newer API features (the v15+ video buffers, HDR metadata) are out of reach until the minimum Desktop Video version is raised.
 
+## ADR-025: Livestreams through an own RTMP(S) publisher and the Mac's hardware encoders; the key in the Keychain
+- **Date:** 2026-12-16 · **Status:** Accepted
+- **Context:** L-03: the church streams the service to YouTube. Samuel chose a Stream output with its own Start and Stop (REQUIREMENTS 2026-12-16). Options were ffmpeg (a large LGPL/GPL binary to bundle and sign, with a codec licence question), GStreamer (larger still), or the Mac's own encoders with a small RTMP client.
+- **Decision:**
+  - Encode on the Mac: H.264 through VideoToolbox (hardware, High profile, no B-frames, a keyframe at least every 2 s, the average and a 1.5× peak bitrate, BT.709) and AAC-LC through AudioToolbox (48 kHz stereo), in `probs-platform-macos::encode`.
+  - Publish with `probs-stream`, an RTMP client in plain Rust: handshake, chunking, AMF0 commands, FLV tags; RTMPS through rustls with the Mac's trust store (`rustls-platform-verifier`). A `Session` reconnects by itself (1 s up to 10 s), and after a connect or a drop waits for a keyframe with its SPS and PPS; each connection's timestamps start at that keyframe.
+  - A stream is an output (`OutputTarget::Stream`) that runs from `stream.start` to `stream.stop`, apart from engaging: turning the projectors off never ends the stream. A running stream counts as on air, so no update installs.
+  - The stream key lives in the Keychain (service "ProBS stream key", the output's id), written by the UI only: never in `outputs.json`, a command, the API or a log.
+- **Consequences:** Nothing to bundle, no codec licence question, and the encoder costs little CPU on Apple Silicon. Only RTMP(S) for now (no SRT or HLS), one bitrate per stream, H.264 only. The RTMP client is ours to maintain; it is tested against a fake server in its tests and against ffmpeg as a real RTMP server (`stream_out::tests`).

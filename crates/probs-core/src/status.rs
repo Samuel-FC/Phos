@@ -11,7 +11,8 @@ use crate::bible::RefStyle;
 use crate::command::Presenting;
 use crate::engine::Snapshot;
 use crate::ids::{
-    EntryId, MessageId, SceneId, ScreenId, SectionId, SlideId, SongId, SourceId, ThemeId, TimerId,
+    EntryId, MessageId, OutputId, SceneId, ScreenId, SectionId, SlideId, SongId, SourceId, ThemeId,
+    TimerId,
 };
 use crate::live::Panic;
 use crate::model::{Mode, SceneSection, SourceKind, Theme, TimerKind};
@@ -47,6 +48,23 @@ pub struct Status {
     /// The slideshows, by name (FB-10).
     #[serde(default)]
     pub slideshows: Vec<SlideshowStatus>,
+    /// This Mac's livestreams (L-03), in output order.
+    #[serde(default)]
+    pub streams: Vec<StreamStatus>,
+}
+
+/// A livestream: whether it runs and how it is doing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamStatus {
+    pub id: OutputId,
+    pub name: String,
+    pub screen: ScreenId,
+    /// Started (`stream.start`) and not stopped.
+    pub streaming: bool,
+    /// How it is doing while it runs (connecting, live since, reconnecting
+    /// and why).
+    #[serde(default)]
+    pub report: Option<crate::outputs::StreamReport>,
 }
 
 /// A slideshow: its slides by name, the one shown and whether it plays.
@@ -274,6 +292,20 @@ pub fn status(snapshot: &Snapshot, now_ms: u64, wall_ms: u64) -> Status {
         .collect(),
         theme: live.theme,
         slideshows: slideshows(snapshot, now_ms),
+        streams: snapshot
+            .outputs
+            .bindings
+            .iter()
+            .filter(|b| matches!(b.target, crate::outputs::OutputTarget::Stream { .. }))
+            .filter(|b| project.screen(b.screen).is_some())
+            .map(|b| StreamStatus {
+                id: b.id,
+                name: b.target.name().to_owned(),
+                screen: b.screen,
+                streaming: live.streaming.contains(&b.id),
+                report: live.stream_states.get(&b.id).cloned(),
+            })
+            .collect(),
     }
 }
 

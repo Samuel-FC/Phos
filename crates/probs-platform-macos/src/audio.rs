@@ -163,12 +163,14 @@ impl AudioReader for AvAudioReader {
     }
 }
 
-/// A sound output device of this Mac.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A sound device of this Mac.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioDevice {
     /// CoreAudio's stable identifier (survives replugging and restarts).
     pub uid: String,
     pub name: String,
+    /// Its channels (an input's: up to 64 on a Dante Virtual Soundcard).
+    pub channels: u16,
 }
 
 /// The sound output devices connected now.
@@ -183,13 +185,19 @@ pub fn output_devices() -> Vec<AudioDevice> {
             let name = device
                 .description()
                 .map_or_else(|_| device.to_string(), |d| d.name().to_owned());
-            Some(AudioDevice { uid, name })
+            let channels = device.default_output_config().map_or(2, |c| c.channels());
+            Some(AudioDevice {
+                uid,
+                name,
+                channels,
+            })
         })
         .collect()
 }
 
-/// The sound inputs connected now: microphones, and the sound of capture
-/// cards and cameras (M7-08).
+/// The sound inputs connected now: microphones, the sound of capture cards
+/// and cameras (M7-08), and multi-channel inputs such as Dante Virtual
+/// Soundcard (FB-41).
 pub fn input_devices() -> Vec<AudioDevice> {
     let host = cpal::default_host();
     let Ok(devices) = host.input_devices() else {
@@ -201,9 +209,31 @@ pub fn input_devices() -> Vec<AudioDevice> {
             let name = device
                 .description()
                 .map_or_else(|_| device.to_string(), |d| d.name().to_owned());
-            Some(AudioDevice { uid, name })
+            let channels = input_config(&device).map_or(0, |(channels, _)| channels);
+            Some(AudioDevice {
+                uid,
+                name,
+                channels,
+            })
         })
         .collect()
+}
+
+/// The channels and rate an input records at: every channel it has (a
+/// device with several streams counts them all), at its own rate.
+fn input_config(device: &cpal::Device) -> Option<(u16, u32)> {
+    let default = device.default_input_config().ok()?;
+    let rate = default.sample_rate();
+    let most = device
+        .supported_input_configs()
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter(|c| c.min_sample_rate() <= rate && rate <= c.max_sample_rate())
+        .map(|c| c.channels())
+        .max()
+        .unwrap_or(0);
+    Some((most.max(default.channels()).max(1), rate))
 }
 
 /// Sound recorded from an input; dropping it stops recording.
@@ -211,32 +241,41 @@ pub struct InputStream {
     _stream: cpal::Stream,
 }
 
-/// Records the input `uid` into `voice`, as 48 kHz stereo, while the voice
-/// plays somewhere. Needs the Microphone permission.
+/// Records the input `uid` into `voice`, as 48 kHz stereo (its first two
+/// channels), while the voice plays somewhere. Needs the Microphone
+/// permission.
 pub fn record(uid: &str, voice: Arc<LiveVoice>) -> Result<InputStream, String> {
+    let mut resampler = Resampler::new();
+    record_with(uid, move |data, channels, rate| {
+        if voice.wanted() {
+            voice.push(resampler.interleaved(data, channels, rate));
+        }
+    })
+}
+
+/// Records every channel of the input `uid`: `sink` gets the interleaved
+/// samples, the channel count and the rate, on CoreAudio's realtime thread
+/// (it must not wait). Needs the Microphone permission.
+pub fn record_with(
+    uid: &str,
+    mut sink: impl FnMut(&[f32], usize, u32) + Send + 'static,
+) -> Result<InputStream, String> {
     let host = cpal::default_host();
     let id: cpal::DeviceId = uid.parse().map_err(|_| "unknown device".to_owned())?;
     let device = host
         .device_by_id(&id)
         .ok_or("the sound input is not connected")?;
-    let default = device.default_input_config().map_err(|e| e.to_string())?;
-    let channels = usize::from(default.channels().max(1));
-    let rate = default.sample_rate();
+    let (channels, rate) = input_config(&device).ok_or("the sound input has no usable format")?;
     let config = cpal::StreamConfig {
-        channels: default.channels(),
+        channels,
         sample_rate: rate,
         buffer_size: cpal::BufferSize::Default,
     };
     let name = uid.to_owned();
-    let mut resampler = Resampler::new();
     let stream = device
         .build_input_stream::<f32, _, _>(
             config,
-            move |data, _| {
-                if voice.wanted() {
-                    voice.push(resampler.interleaved(data, channels, rate));
-                }
-            },
+            move |data, _| sink(data, usize::from(channels), rate),
             move |error| tracing::warn!(device = %name, %error, "sound input"),
             None,
         )

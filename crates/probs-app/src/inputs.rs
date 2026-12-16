@@ -869,6 +869,7 @@ mod tests {
         let device = |uid: &str, name: &str| AudioDevice {
             uid: uid.into(),
             name: name.into(),
+            channels: 2,
         };
         let inputs = [
             device("mic", "MacBook Pro Microphone"),

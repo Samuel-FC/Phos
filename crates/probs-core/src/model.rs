@@ -820,6 +820,9 @@ pub struct Source {
     /// air ([`ThemeId::DEFAULT`] for the default theme).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub themes: Option<BTreeSet<ThemeId>>,
+    /// Its sound's level, mute and delay (FB-41).
+    #[serde(default, skip_serializing_if = "SourceSound::is_default")]
+    pub sound: SourceSound,
 }
 
 impl Source {
@@ -832,6 +835,7 @@ impl Source {
             props,
             theme_files: BTreeMap::new(),
             themes: None,
+            sound: SourceSound::default(),
         }
     }
 
@@ -987,6 +991,53 @@ pub enum SourceKind {
         #[serde(default)]
         sound: bool,
     },
+    /// Sound from a Mac sound input (FB-41): Dante Virtual Soundcard, a USB
+    /// interface, a microphone. No picture: heard on the screens where a
+    /// scene with it is on air, like a camera's sound.
+    LiveSound {
+        /// The input's CoreAudio UID on this Mac (empty: not chosen yet).
+        #[serde(default)]
+        input: String,
+        /// The input's name, which finds it again on another Mac.
+        #[serde(default)]
+        name: String,
+        /// The input's channels it plays, left and right, counted from 0
+        /// (the same one twice: one channel on both sides).
+        #[serde(default = "first_pair")]
+        channels: [u16; 2],
+    },
+}
+
+fn first_pair() -> [u16; 2] {
+    [0, 1]
+}
+
+/// An element's sound (FB-41, later every sound source with L-02): its
+/// level, mute and a delay that lines it up with the picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceSound {
+    /// Gain in dB (0: as it comes in).
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub muted: bool,
+    /// Played this much later (0 to [`SourceSound::MAX_DELAY_MS`]).
+    #[serde(default)]
+    pub delay_ms: u32,
+}
+
+impl SourceSound {
+    pub const MAX_DELAY_MS: u32 = 1000;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The linear gain to multiply samples by, mute left out (the meter
+    /// shows a muted element's level).
+    pub fn level(&self) -> f32 {
+        10f32.powf(self.gain_db.clamp(-96.0, 24.0) / 20.0)
+    }
 }
 
 /// The picture size and frame rate a camera or capture card delivers.
@@ -1138,7 +1189,7 @@ impl SourceKind {
     /// always for videos and audio, for a live input when asked.
     pub fn plays_sound(&self) -> bool {
         match self {
-            Self::Video { .. } | Self::Audio { .. } => true,
+            Self::Video { .. } | Self::Audio { .. } | Self::LiveSound { .. } => true,
             Self::Camera { sound, .. }
             | Self::DeckLinkIn { sound, .. }
             | Self::NdiIn { sound, .. }
@@ -1182,6 +1233,7 @@ impl SourceKind {
             Self::NdiIn { .. } => "NDI input",
             Self::ScreenCapture { .. } => "Screen capture",
             Self::NoInput { .. } => "Live video",
+            Self::LiveSound { .. } => "Live sound",
         }
     }
 

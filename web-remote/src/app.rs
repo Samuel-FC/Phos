@@ -28,6 +28,7 @@ pub fn App() -> impl IntoView {
                             "TRANSITION ALL"
                         </button>
                     </Show>
+                    <Streams/>
                     <Themes/>
                     <Slideshows/>
                     <Timers/>
@@ -427,6 +428,56 @@ fn Themes() -> impl IntoView {
                             }
                         }
                     </For>
+                </div>
+            </section>
+        </Show>
+    }
+}
+
+/// The livestreams (L-03), when this Mac has any: each one's state and
+/// Start; Stop asks once more, as ending a stream cannot be undone.
+#[component]
+fn Streams() -> impl IntoView {
+    let link = link();
+    let streams = Memo::new(move |_| link.status.with(|s| s.streams.clone()));
+    let confirming = RwSignal::new(false);
+    let any_running = move || streams.with(|s| s.iter().any(|s| s.streaming));
+    view! {
+        <Show when=move || !streams.with(Vec::is_empty)>
+            <section class="streams">
+                <h2>"LIVESTREAM"</h2>
+                <div class="card stream">
+                    <For each=move || streams.get() key=|s| (s.id.clone(), s.streaming, s.report.clone().map(|r| r.state)) let:stream>
+                        <div class="what">
+                            <span class="name">{stream.name.clone()}</span>
+                            <span class=format!("state {}", stream.state().1)
+                                title=stream.report.clone().map(|r| r.error).unwrap_or_default()>
+                                {stream.state().0}
+                            </span>
+                        </div>
+                    </For>
+                    <Show
+                        when=any_running
+                        fallback=|| view! {
+                            <button class="go-live" on:click=|_| link::send(json!({"type": "stream.start"}))>
+                                "● GO LIVE"
+                            </button>
+                        }>
+                        <Show
+                            when=move || confirming.get()
+                            fallback=move || view! {
+                                <button on:click=move |_| confirming.set(true)>"Stop stream"</button>
+                            }>
+                            <p class="ask">"Stop the livestream? Viewers see it end."</p>
+                            <div class="row">
+                                <button on:click=move |_| confirming.set(false)>"Cancel"</button>
+                                <button class="stop" on:click=move |_| {
+                                    confirming.set(false);
+                                    link::send(json!({"type": "stream.stop"}));
+                                }>"Stop the livestream"</button>
+                            </div>
+                        </Show>
+                    </Show>
                 </div>
             </section>
         </Show>
