@@ -1,5 +1,6 @@
 //! Settings → Remote control: the API's port and token (M6-02), the web
-//! remote's address (M6-05) and where to get the Companion module (M6-04).
+//! remote's address (M6-05), where to get the Companion module (M6-04) and
+//! the MCP server's address for AI assistants (L-01).
 //! Companion and the web remote connect to this port; with "Require token"
 //! on they need the token shown here.
 
@@ -49,6 +50,7 @@ pub(crate) fn section(ui: &mut egui::Ui, updates: &mut UpdateController, view: &
     if let Some(addr) = view.addr {
         web_remote(ui, view, addr.port(), saved.token());
         companion(ui, &updates.current);
+        mcp(ui, view, addr.port());
     } else if let Some(error) = &view.error {
         ui.label(RichText::new(error).color(palette::WARN));
     }
@@ -199,6 +201,24 @@ fn web_remote(ui: &mut egui::Ui, view: &mut ApiView, port: u16, token: Option<St
         }
         if ui.button(t("api-web-remote-open")).clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(link));
+        }
+    });
+}
+
+/// The MCP server's address (L-01), for an AI assistant such as Claude: on
+/// this Mac or another one on the network (with the token as a bearer
+/// token when one is required).
+fn mcp(ui: &mut egui::Ui, view: &mut ApiView, port: u16) {
+    let host = lan_ip(view).map_or_else(|| "127.0.0.1".to_owned(), |ip| ip.to_string());
+    let url = format!("http://{host}:{port}/mcp");
+    ui.horizontal_wrapped(|ui| {
+        ui.label(t("api-mcp"));
+        ui.add(
+            egui::Label::new(RichText::new(&url).monospace().color(palette::TEXT)).selectable(true),
+        )
+        .on_hover_text(t("api-mcp-hint"));
+        if ui.button(t("copy")).on_hover_text(t("api-mcp-copy")).clicked() {
+            ui.ctx().copy_text(url.clone());
         }
     });
 }
