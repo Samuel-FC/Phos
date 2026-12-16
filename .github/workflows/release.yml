@@ -116,7 +116,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           {
-            cargo xtask release-notes
+            cargo xtask release-notes --version "$VERSION"
             printf '\n---\n'
             printf '**First install:** open the DMG, drag ProBS to Applications and open it. '
             printf 'macOS blocks the first launch because ProBS is not notarized: open System Settings → Privacy & Security and click **Open Anyway**. '

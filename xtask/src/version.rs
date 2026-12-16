@@ -6,7 +6,10 @@
 //! - a breaking change (`feat!:` or a `BREAKING CHANGE:` footer) bumps the
 //!   major version, or the minor version before 1.0;
 //! - `feat:` bumps the minor version;
-//! - anything else bumps the patch version, so every release gets a new number.
+//! - anything else bumps the patch version, so every release gets a new number;
+//! - a `Release-As: X.Y.Z` footer asks for that version when it is higher
+//!   (how 1.0.0 is released: breaking changes before 1.0 only bump the minor
+//!   version).
 //!
 //! An rc then takes the next free `-rc.N` for that version. The range is
 //! `vLAST..HEAD`, which also works when the stable tag is not an ancestor of
@@ -92,6 +95,18 @@ fn parse(commit: &Commit) -> Parsed<'_> {
     }
 }
 
+/// The version a commit asks for with a `Release-As: X.Y.Z` footer line.
+fn release_as(commit: &Commit) -> Option<Version> {
+    commit.body.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if !key.trim().eq_ignore_ascii_case("release-as") {
+            return None;
+        }
+        let version = Version::parse(value.trim().trim_start_matches('v')).ok()?;
+        (version.pre.is_empty() && version.build.is_empty()).then_some(version)
+    })
+}
+
 /// The release channel a version is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
@@ -122,6 +137,12 @@ pub fn next_version(tags: &[String], commits: &[Commit], channel: Channel) -> Re
         next = Version::new(base.major, base.minor + 1, 0);
     } else {
         next.patch += 1;
+    }
+    // A `Release-As:` footer only ever raises the version.
+    if let Some(asked) = commits.iter().filter_map(release_as).max()
+        && asked > next
+    {
+        next = asked;
     }
 
     let tag_exists = |v: &Version| tags.iter().any(|t| t == &format!("v{v}"));
@@ -245,12 +266,42 @@ pub fn run_version(mut args: Args) -> Result<()> {
     Ok(())
 }
 
-/// `release-notes`: prints the notes for the commits since the last stable tag.
-pub fn run_notes(args: Args) -> Result<()> {
+/// `release-notes [--version V]`: prints the notes for the commits since the
+/// last stable tag, after the hand-written highlights in
+/// `docs/release-notes/vX.Y.Z.md` when V's file exists (M8-05; an rc of
+/// X.Y.Z shows them too).
+pub fn run_notes(mut args: Args) -> Result<()> {
+    let version = args.value("--version")?;
     args.finish()?;
     let tags = git_tags()?;
-    print!("{}", release_notes(&commits_since_last_stable(&tags)?));
+    let highlights = match version {
+        Some(version) => {
+            let version = Version::parse(version.trim_start_matches('v'))
+                .with_context(|| format!("{version} is not a version"))?;
+            let file = format!(
+                "docs/release-notes/v{}.{}.{}.md",
+                version.major, version.minor, version.patch
+            );
+            std::fs::read_to_string(&file).ok()
+        }
+        None => None,
+    };
+    print!(
+        "{}",
+        with_highlights(
+            highlights.as_deref(),
+            &release_notes(&commits_since_last_stable(&tags)?)
+        )
+    );
     Ok(())
+}
+
+/// The notes after the highlights, if there are any.
+fn with_highlights(highlights: Option<&str>, notes: &str) -> String {
+    match highlights.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(highlights) => format!("{highlights}\n\n{notes}"),
+        None => notes.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -322,6 +373,40 @@ mod tests {
     #[test]
     fn breaking_changes_before_1_0_bump_the_minor_version() {
         assert_eq!(next(&["v0.3.1"], &["feat!: x"], Channel::Stable), "0.4.0");
+    }
+
+    #[test]
+    fn highlights_come_first() {
+        let notes = "### New\n- X (abc)\n";
+        assert_eq!(with_highlights(None, notes), notes);
+        assert_eq!(with_highlights(Some("  \n"), notes), notes);
+        assert_eq!(
+            with_highlights(Some("### Highlights\n- One\n"), notes),
+            "### Highlights\n- One\n\n### New\n- X (abc)\n"
+        );
+    }
+
+    /// M8-05: `Release-As: 1.0.0` is how 1.0.0 comes out; it never lowers a
+    /// version, and once released the bumps go on from it.
+    #[test]
+    fn a_release_as_footer_raises_the_version() {
+        let mut c = commit("chore: release 1.0.0");
+        c.body = "Ready for the church.\n\nRelease-As: 1.0.0".into();
+        let commits = vec![commit("feat: x"), c.clone()];
+        let t = tags(&["v0.8.0", "v0.9.0-rc.6"]);
+        let v = |channel| next_version(&t, &commits, channel).unwrap().to_string();
+        assert_eq!(v(Channel::Rc), "1.0.0-rc.1");
+        assert_eq!(v(Channel::Stable), "1.0.0");
+        // Lower than the bump: ignored.
+        c.body = "release-as: v0.5.0".into();
+        let lower = next_version(&tags(&["v0.8.0"]), &[commit("feat: x"), c], Channel::Stable);
+        assert_eq!(lower.unwrap().to_string(), "0.9.0");
+        // A pre-release or nonsense value is ignored.
+        let mut odd = commit("chore: x");
+        odd.body = "Release-As: 2.0.0-beta.1\nRelease-As: soon".into();
+        assert_eq!(release_as(&odd), None);
+        // After v1.0.0 the commits since it bump as usual.
+        assert_eq!(next(&["v1.0.0"], &["fix: a"], Channel::Stable), "1.0.1");
     }
 
     #[test]

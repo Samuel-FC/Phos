@@ -116,6 +116,19 @@ GitHub's Mac runners often queue, so the macOS jobs (CI and releases) run on Sam
 - **On Samuel's Mac** the jobs use his Rust toolchain (`~/.cargo`, `~/.rustup`) and Homebrew's `gh`, keep `target/` between jobs (`git clean -ffdx -e /target/`), upload no caches, check for trunk 0.22.2 instead of installing it, and sign in a temporary keychain that stays out of his search list and is deleted afterwards.
 - **The status token:** github.com → Settings → Developer settings → Fine-grained tokens → Generate: name "ProBS runner status", repository access only `Samuel-FC/ProBS`, Repository permissions → **Administration: Read-only**, longest expiry. Store it with `gh secret set RUNNER_STATUS_TOKEN --repo Samuel-FC/ProBS` (paste when asked). When it expires, the Route job warns and everything runs on GitHub until it is renewed.
 
+## v1.0.0 checklist (M8-05)
+
+Prepared by Claude (2026-12-16); **Samuel decides when to go**. Before 1.0 a breaking change only bumps the minor version, so 1.0.0 is asked for with a `Release-As: 1.0.0` footer (`xtask/src/version.rs`: it only ever raises the version; once `v1.0.0` is tagged the commits since it bump as usual).
+
+1. **Scope.** Every M0–M7 card is in Done on Trello (Testing empty: Samuel tested each), and the "Bugs, Changes and Wishes" list holds nothing that must be in 1.0.
+2. **Soak test on the church Mac mini** (M8's goal): the latest rc through the in-app updater, then a full service rehearsal and at least 4 hours with every output engaged, NDI and DeckLink out, sound and a livestream to an unlisted YouTube event. Check Activity Monitor (memory stays flat, CPU steady) and the render statistics (no dropped frames), and that updates wait while outputs or the stream run.
+3. **Manual.** `docs/manual/` matches the app, and Help → ProBS Manual opens it on `main` (it only exists there after the release).
+4. **Hygiene.** `cargo xtask notices --check` passes, no copyrighted texts are in the repo, `cargo clippy` and the tests are green on `dev`, and the secrets below are valid (the signing p12, the minisign key, `RUNNER_STATUS_TOKEN` not expired).
+5. **Release notes.** Read and adjust `docs/release-notes/v1.0.0.md` (`### Highlights` and `- ` bullets only: the update dialog shows nothing else). `cargo xtask release-notes --version 1.0.0` puts it before the generated notes; `release.yml` passes the version, so rcs of 1.0.0 show it too.
+6. **Release candidate.** On `dev`, commit `chore: release 1.0.0` with the footer `Release-As: 1.0.0` (an empty commit is fine: `git commit --allow-empty`), then the `dev` → `test` PR. The release is `v1.0.0-rc.1`; Samuel installs it on the Mac mini and checks a service.
+7. **Stable.** The `test` → `main` PR (only after Samuel's OK). The release is `v1.0.0` (Latest), and "Sync main into dev" merges it back.
+8. **After.** Set the church Mac's update channel to stable (Settings → Updates), move M8-04/M8-05 to Done, and note the release in `docs/PROGRESS.md`.
+
 ## Secrets checklist
 
 | Secret | Purpose |
