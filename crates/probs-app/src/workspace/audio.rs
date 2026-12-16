@@ -239,12 +239,14 @@ impl Workspace {
     /// The Audio tab: a strip per screen, in column order, then a strip per
     /// element with sound, in library order (L-02).
     pub(super) fn audio_tab(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let sounding: Vec<&Source> = snap
+        let mut sounding: Vec<&Source> = snap
             .project
             .sources
             .values()
             .filter(|s| s.kind.plays_sound())
             .collect();
+        // A–Z (FB-45).
+        sounding.sort_by(|a, b| super::by_name(&a.name, &b.name));
         egui::ScrollArea::horizontal()
             .id_salt("audio-strips")
             .show(ui, |ui| {

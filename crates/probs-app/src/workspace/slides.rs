@@ -1335,6 +1335,7 @@ impl Workspace {
                     ui.close();
                 }
                 self.layer_format_menu(ui, project, item.id);
+                self.reset_original_button(ui, project, item);
                 ui.separator();
                 if ui
                     .add_enabled(

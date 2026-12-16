@@ -290,6 +290,9 @@ pub(crate) struct Workspace {
     pub(crate) render_stats: HashMap<ScreenId, ScreenStats>,
     /// Image files that are missing, online-only, unreadable or loading.
     pub(crate) media_status: HashMap<PathBuf, MediaStatus>,
+    /// Reads the shape of pictures being placed (FB-44); set by the shell
+    /// once the media side runs.
+    pub(crate) shapes: Option<Arc<dyn ShapeReader>>,
     /// Connected displays, for the output pickers.
     pub(crate) displays: Vec<DisplayChoice>,
     /// The canvas editor, when open (it replaces the columns).
@@ -394,6 +397,7 @@ impl Workspace {
             canvases: HashMap::new(),
             render_stats: HashMap::new(),
             media_status: HashMap::new(),
+            shapes: None,
             displays: Vec::new(),
             canvas_editor: None,
             editor_canvas: None,
@@ -509,6 +513,12 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn close_duplicate_for_test(&mut self) {
         self.duplicate = None;
+    }
+
+    /// Types in the Elements tab's search field, for the UI snapshot test.
+    #[cfg(test)]
+    pub(crate) fn search_elements_for_test(&mut self, text: &str) {
+        text.clone_into(&mut self.element_search);
     }
 
     #[cfg(test)]
@@ -634,7 +644,8 @@ impl Workspace {
     }
 
     /// Runs a command and shows its error, if any, in the status bar.
-    pub(crate) fn run(&mut self, command: Command) -> Option<Reply> {
+    pub(crate) fn run(&mut self, mut command: Command) -> Option<Reply> {
+        self.shape_new_layers(&mut command);
         match self.engine.execute(command, Origin::Ui) {
             Ok(reply) => Some(reply),
             Err(error) => {
@@ -642,6 +653,96 @@ impl Workspace {
                 None
             }
         }
+    }
+
+    /// FB-44: a new image or video layer without a box of its own gets the
+    /// picture's shape, as large as fits its canvas, centred. Without the
+    /// shape (an online-only file) it keeps the whole canvas, and the
+    /// picture is fitted inside it.
+    fn shape_new_layers(&self, command: &mut Command) {
+        let Some(shapes) = &self.shapes else {
+            return;
+        };
+        let snap = self.engine.snapshot();
+        let project = &snap.project;
+        let screen_canvas = |r: &Ref| {
+            probs_core::apply::resolve_screen(project, r)
+                .ok()
+                .and_then(|id| project.screen(id))
+                .map(|s| s.canvas)
+        };
+        let show_size = |r: &Ref| {
+            probs_core::apply::resolve_source(project, r)
+                .ok()
+                .and_then(|id| match &project.sources.get(&id)?.kind {
+                    SourceKind::Slideshow(show) => Some(show.size),
+                    _ => None,
+                })
+        };
+        let element_kind = |r: &Ref| {
+            probs_core::apply::resolve_source(project, r)
+                .ok()
+                .and_then(|id| project.sources.get(&id))
+                .map(|s| s.kind.clone())
+        };
+        let (kind, canvas, transform) = match command {
+            Command::Batch { commands } => {
+                for command in commands {
+                    self.shape_new_layers(command);
+                }
+                return;
+            }
+            Command::ItemCreate {
+                screen,
+                kind,
+                transform,
+                ..
+            } => (Some(kind.clone()), screen_canvas(screen), transform),
+            Command::ItemAdd {
+                screen,
+                source,
+                transform,
+                ..
+            } => (element_kind(source), screen_canvas(screen), transform),
+            Command::SlideshowItemCreate {
+                source,
+                kind,
+                transform,
+                ..
+            } => (Some(kind.clone()), show_size(source), transform),
+            Command::SlideshowItemAdd {
+                source,
+                element,
+                transform,
+                ..
+            } => (element_kind(element), show_size(source), transform),
+            _ => return,
+        };
+        if transform.is_none()
+            && let (Some(kind), Some(canvas)) = (kind, canvas)
+            && let Some(shape) = shapes.shape(&kind)
+        {
+            *transform = Some(probs_core::model::Transform::fitted(shape, canvas));
+        }
+    }
+
+    /// Reset to Original (FB-44): the picture's own proportions, no rotation
+    /// and no crop, keeping the layer's centre and width.
+    fn reset_to_original(&mut self, project: &Project, item: &SceneItem) {
+        let kind = project.sources.get(&item.source).map(|s| s.kind.clone());
+        let shape = kind
+            .as_ref()
+            .and_then(|kind| self.shapes.as_ref()?.shape(kind));
+        let Some(shape) = shape else {
+            self.notice = Some((t("reset-original-failed").to_owned(), Instant::now()));
+            return;
+        };
+        let transform = item.transform.with_shape(shape);
+        self.run(item_update(item.id, |u| {
+            if let Command::ItemUpdate { transform: t, .. } = u {
+                *t = Some(transform);
+            }
+        }));
     }
 
     /// The window title: project name and edited state.
@@ -1776,7 +1877,7 @@ impl Workspace {
                         .color(palette::TEXT_DIM),
                 );
             }
-            for timer in snap.project.timers.values() {
+            for timer in timers_by_name(&snap.project) {
                 if ui.button(&timer.name).clicked() {
                     let kind = SourceKind::Timer { timer: timer.id };
                     self.create_item(target, Some(timer.name.clone()), kind);
@@ -1809,12 +1910,13 @@ impl Workspace {
         }
         ui.separator();
         ui.menu_button(t("from-library"), |ui| {
-            let elements: Vec<&Source> = snap
+            let mut elements: Vec<&Source> = snap
                 .project
                 .sources
                 .values()
                 .filter(|s| !s.slide_only)
                 .collect();
+            elements.sort_by(|a, b| library_order(a, b));
             if elements.is_empty() {
                 ui.label(
                     RichText::new(t("no-elements"))
@@ -2220,6 +2322,7 @@ impl Workspace {
                 }
                 ui.separator();
                 self.layer_format_menu(ui, project, item.id);
+                self.reset_original_button(ui, project, item);
                 ui.separator();
                 if ui
                     .add_enabled(index + 1 < count, egui::Button::new(t("bring-forward")))
@@ -2440,6 +2543,9 @@ impl Workspace {
                 }
             }));
         }
+        if shows_picture(&source.kind) {
+            self.scale_row(ui, source, item);
+        }
         let mut opacity = item.opacity * 100.0;
         if ui
             .add(
@@ -2483,6 +2589,8 @@ impl Workspace {
             .chain(item.overrides.0.keys())
             .filter(|k| !styled || !text_style::STYLE_KEYS.contains(&k.as_str()))
             .filter(|k| !FEED_KEYS.contains(&k.as_str()))
+            // Scale has its own row under Transform (FB-44).
+            .filter(|k| k.as_str() != probs_core::props::keys::FIT)
             .cloned()
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -2533,6 +2641,52 @@ impl Workspace {
         self.component_info(ui, project, source);
         self.countdown_video(ui, project, source);
         self.source_defaults(ui, source);
+    }
+
+    /// Reset to Original in a layer's right-click menu (FB-44), for an
+    /// image or video.
+    pub(super) fn reset_original_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        item: &SceneItem,
+    ) {
+        let picture = project
+            .sources
+            .get(&item.source)
+            .is_some_and(|s| matches!(s.kind, SourceKind::Image { .. } | SourceKind::Video { .. }));
+        if picture && ui.button(t("reset-original")).clicked() {
+            self.reset_to_original(project, item);
+            ui.close();
+        }
+    }
+
+    /// Scale (FB-44): Fit, Fill or Stretch for this layer, and for an
+    /// image or video Reset to Original.
+    fn scale_row(&mut self, ui: &mut egui::Ui, source: &Source, item: &SceneItem) {
+        use probs_core::props::keys;
+        let current = match effective(&source.props, &item.overrides, keys::FIT) {
+            Some((PropValue::Text(fit), _)) => fit.clone(),
+            _ => keys::FIT_STRETCH.to_owned(),
+        };
+        if let Some(value) = scale_choice(ui, &current) {
+            self.run(Command::ItemSetOverride {
+                item: item.id,
+                key: keys::FIT.to_owned(),
+                value: PropValue::Text(value.to_owned()),
+            });
+        }
+        if matches!(
+            source.kind,
+            SourceKind::Image { .. } | SourceKind::Video { .. }
+        ) && ui
+            .button(t("reset-original"))
+            .on_hover_text(t("reset-original-hint"))
+            .clicked()
+        {
+            let snap = self.engine.snapshot();
+            self.reset_to_original(&snap.project, item);
+        }
     }
 
     /// Hide after x seconds (FB-36): the layer fades out a while after its
@@ -2604,7 +2758,7 @@ impl Workspace {
             egui::ComboBox::from_id_salt(("timer-of", source.id))
                 .selected_text(current)
                 .show_ui(ui, |ui| {
-                    for other in project.timers.values() {
+                    for other in timers_by_name(project) {
                         if ui
                             .selectable_label(other.id == *timer, &other.name)
                             .clicked()
@@ -2840,9 +2994,25 @@ impl Workspace {
             .iter()
             .filter(|(k, _)| !styled || !text_style::STYLE_KEYS.contains(&k.as_str()))
             .filter(|(k, _)| !FEED_KEYS.contains(&k.as_str()))
+            .filter(|(k, _)| k.as_str() != probs_core::props::keys::FIT)
             .collect();
         if matches!(source.kind, SourceKind::Text) {
             self.text_url(ui, source);
+        }
+        // FB-44: the element's Scale, for its layers without their own.
+        if shows_picture(&source.kind) {
+            use probs_core::props::keys;
+            let current = match source.props.get(keys::FIT) {
+                Some(PropValue::Text(fit)) => fit.clone(),
+                _ => keys::FIT_STRETCH.to_owned(),
+            };
+            if let Some(value) = scale_choice(ui, &current) {
+                self.run(Command::SourceSetProp {
+                    source: Ref::from(source.id),
+                    key: keys::FIT.to_owned(),
+                    value: PropValue::Text(value.to_owned()),
+                });
+            }
         }
         if props.is_empty() {
             return;
@@ -2998,7 +3168,7 @@ impl Workspace {
                                     .color(palette::TEXT_DIM),
                             );
                         }
-                        for timer in snap.project.timers.values() {
+                        for timer in timers_by_name(&snap.project) {
                             if ui.button(&timer.name).clicked() {
                                 self.create_source(
                                     &timer.name,
@@ -3071,7 +3241,7 @@ impl Workspace {
         });
         ui.separator();
         let search = self.element_search.trim().to_lowercase();
-        let shown: Vec<&Source> = snap
+        let mut shown: Vec<&Source> = snap
             .project
             .sources
             .values()
@@ -3080,6 +3250,8 @@ impl Workspace {
             .filter(|s| self.element_filter.matches(&s.kind))
             .filter(|s| search.is_empty() || s.name.to_lowercase().contains(&search))
             .collect();
+        // Built-ins first, then A–Z (FB-45).
+        shown.sort_by(|a, b| library_order(a, b));
         // The built-in elements are always there (FB-35).
         let none_yet = snap.project.sources.values().all(|s| s.slide_only);
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -3870,6 +4042,73 @@ fn item_update(item: ItemId, set: impl FnOnce(&mut Command)) -> Command {
     command
 }
 
+/// Natural A–Z with case ignored (FB-45): "Element 2" before "Element 10".
+pub(super) fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
+    probs_media::slides::natural_cmp(&a.to_lowercase(), &b.to_lowercase())
+}
+
+/// The library's order (FB-45): the built-in elements first, in their
+/// menu order, then the project's elements A–Z.
+pub(super) fn library_order(a: &Source, b: &Source) -> std::cmp::Ordering {
+    let rank = |s: &Source| {
+        SourceKind::builtins()
+            .iter()
+            .position(|k| k.same_kind(&s.kind))
+            .unwrap_or(usize::MAX)
+    };
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| by_name(&a.name, &b.name))
+}
+
+/// The project's timers A–Z (FB-45).
+pub(super) fn timers_by_name(project: &Project) -> Vec<&probs_core::model::TimerDef> {
+    let mut timers: Vec<_> = project.timers.values().collect();
+    timers.sort_by(|a, b| by_name(&a.name, &b.name));
+    timers
+}
+
+/// Reads a picture's shape (width and height, or the same proportions)
+/// for placing it (FB-44); the media side does it.
+pub(crate) trait ShapeReader: Send + Sync {
+    fn shape(&self, kind: &SourceKind) -> Option<[u32; 2]>;
+}
+
+/// Scale: Fit, Fill or Stretch (FB-44), `current` marked. Returns the one
+/// clicked, if it changed.
+fn scale_choice(ui: &mut egui::Ui, current: &str) -> Option<&'static str> {
+    use probs_core::props::keys;
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(t("scale")).color(palette::TEXT_DIM))
+            .on_hover_text(t("scale-hint"));
+        for (value, label) in [
+            (keys::FIT_CONTAIN, t("scale-fit")),
+            (keys::FIT_COVER, t("scale-fill")),
+            (keys::FIT_STRETCH, t("scale-stretch")),
+        ] {
+            if ui.selectable_label(current == value, label).clicked() && current != value {
+                picked = Some(value);
+            }
+        }
+    });
+    picked
+}
+
+/// Whether a layer of `kind` shows a picture that can fit, fill or stretch
+/// its box (FB-44).
+fn shows_picture(kind: &SourceKind) -> bool {
+    matches!(
+        kind,
+        SourceKind::Image { .. }
+            | SourceKind::Video { .. }
+            | SourceKind::Camera { .. }
+            | SourceKind::ScreenCapture { .. }
+            | SourceKind::NdiIn { .. }
+            | SourceKind::DeckLinkIn { .. }
+    )
+}
+
 fn item_name(project: &Project, item: &SceneItem) -> String {
     item.name.clone().unwrap_or_else(|| {
         project
@@ -4332,6 +4571,98 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         ctx
+    }
+
+    /// FB-44: a new picture gets its own shape, as large as fits and
+    /// centred, and Fit; Reset to Original puts its shape back after it was
+    /// squashed and turned.
+    #[test]
+    fn pictures_are_placed_in_their_own_shape() {
+        use probs_core::model::SourceKind;
+        use probs_core::props::{PropValue, keys};
+        struct Portrait;
+        impl super::ShapeReader for Portrait {
+            fn shape(&self, kind: &SourceKind) -> Option<[u32; 2]> {
+                matches!(kind, SourceKind::Image { .. }).then_some([3, 4])
+            }
+        }
+        let (_engine, mut workspace, _) = workspace();
+        workspace.shapes = Some(std::sync::Arc::new(Portrait));
+        let item: ItemId = workspace
+            .run(Command::ItemCreate {
+                screen: "Wall".into(),
+                scene: "Welcome".into(),
+                kind: SourceKind::Image {
+                    path: "/photos/portrait.jpg".into(),
+                },
+                name: None,
+                props: None,
+                transform: None,
+            })
+            .and_then(|r| r.created)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let layer = |w: &Workspace| {
+            let snap = w.engine.snapshot();
+            let (_, _, item) = snap.project.item(item).unwrap();
+            (
+                item.clone(),
+                snap.project.sources[&item.source].props.clone(),
+            )
+        };
+        let canvas = workspace.engine.snapshot().project.screens[0].canvas;
+        let (placed, props) = layer(&workspace);
+        let t = placed.transform;
+        assert_eq!(t.height, canvas.height as f32, "as large as fits");
+        assert_eq!(t.width, canvas.height as f32 * 0.75, "its own shape");
+        assert_eq!(t.x * 2.0 + t.width, canvas.width as f32, "centred");
+        assert_eq!(
+            props.get(keys::FIT),
+            Some(&PropValue::Text(keys::FIT_CONTAIN.into()))
+        );
+
+        // Squashed and turned, then reset: its shape, upright, same centre.
+        let squashed = probs_core::model::Transform {
+            height: 200.0,
+            rotation: 20.0,
+            ..t
+        };
+        workspace.run(super::item_update(item, |u| {
+            if let Command::ItemUpdate { transform, .. } = u {
+                *transform = Some(squashed);
+            }
+        }));
+        let (squashed_item, _) = layer(&workspace);
+        let snap = workspace.engine.snapshot();
+        workspace.reset_to_original(&snap.project, &squashed_item);
+        let (reset, _) = layer(&workspace);
+        let r = reset.transform;
+        assert_eq!(
+            (r.width, r.height, r.rotation),
+            (t.width, t.width * 4.0 / 3.0, 0.0)
+        );
+        assert_eq!(r.y + r.height / 2.0, squashed.y + squashed.height / 2.0);
+    }
+
+    /// FB-45: the built-in elements first, in their menu order, then the
+    /// others A–Z, digits by value and case ignored.
+    #[test]
+    fn the_library_is_sorted_by_name() {
+        use probs_core::model::{Source, SourceKind};
+        let mut list = [
+            Source::new("element 10", SourceKind::Text),
+            Source::new("Clock", SourceKind::Clock),
+            Source::new("Element 2", SourceKind::Text),
+            Source::new("Lyrics", SourceKind::LyricsCurrent),
+            Source::new("apple", SourceKind::Color),
+        ];
+        list.sort_by(super::library_order);
+        let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Lyrics", "Clock", "apple", "Element 2", "element 10"]
+        );
     }
 
     /// FB-39: Return in the rename popup saves the name and closes it.

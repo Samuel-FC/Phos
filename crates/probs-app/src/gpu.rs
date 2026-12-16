@@ -1623,7 +1623,12 @@ mod tests {
             w.show_tab_for_test(crate::workspace::Tab::Elements);
         }
         let mut updates = new_updates();
+        // FB-45: built-ins first, then A–Z.
         show(&mut workspace, &mut updates, "elements");
+        if let Some(w) = &mut workspace.workspace {
+            w.search_elements_for_test("logo");
+        }
+        show(&mut workspace, &mut updates, "elements-search");
         let logo_id = h
             .snapshot()
             .project
@@ -1740,6 +1745,7 @@ mod tests {
         if let Some(w) = &mut workspace.workspace {
             w.input_status
                 .insert(live, crate::inputs::InputStatus::NoInput);
+            w.search_elements_for_test("");
             w.select_source_for_test(live);
             w.filter_live_video_for_test();
             w.show_tab_for_test(crate::workspace::Tab::Elements);

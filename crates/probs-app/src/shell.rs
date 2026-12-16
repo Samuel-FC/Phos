@@ -437,6 +437,9 @@ impl App {
                 .clone();
             if let Some(media) = &w.media {
                 workspace.media_status = media.statuses();
+                if workspace.shapes.is_none() {
+                    workspace.shapes = Some(media.shapes());
+                }
                 workspace.video_status = media.play_statuses();
                 workspace.audio_devices = media.audio_devices();
                 workspace.input_status = media.input_statuses();

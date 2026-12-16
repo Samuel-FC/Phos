@@ -1563,3 +1563,83 @@ fn taps_read_the_program_back() {
         "black below"
     );
 }
+
+/// FB-44: a tall picture over the whole red canvas (64×36) fits inside its
+/// box keeping its shape (red bars either side), fills it cropped (its
+/// middle rows across the whole box), or stretches to it.
+#[test]
+fn pictures_fit_fill_or_stretch() {
+    let mut r = renderer_or_skip!();
+    let (mut project, mut live) = service();
+    // 8×16: white rows 0–3, blue rows 4–7, green rows 8–15.
+    let path = PathBuf::from("/fit/tall.png");
+    let mut rgba = [255u8, 255, 255, 255].repeat(8 * 4);
+    rgba.extend([0u8, 0, 255, 255].repeat(8 * 4));
+    rgba.extend([0u8, 255, 0, 255].repeat(8 * 8));
+    r.set_image(&path, 8, 16, &rgba);
+    run(
+        &mut project,
+        &mut live,
+        r#"{"type":"item.create","screen":"Wall","scene":"Red","kind":{"type":"image","path":"/fit/tall.png"}}"#,
+    );
+    let item = project.screens[0]
+        .instances
+        .values()
+        .flat_map(|i| i.items.iter())
+        .find(|i| matches!(project.sources[&i.source].kind, SourceKind::Image { .. }))
+        .unwrap()
+        .id;
+    let draw = |r: &mut Renderer, project: &Project, live: &LiveState| {
+        let screen = project.screens[0].clone();
+        let state = live.screen(screen.id);
+        // Well after the take's transition.
+        let now = state.transition.map_or(0, |t| t.started_ms) + 60_000;
+        r.set_live(now, live);
+        r.begin_draw();
+        let target = r.compositor.render_target(64, 36);
+        let mut encoder = r
+            .compositor
+            .device()
+            .create_command_encoder(&Default::default());
+        r.render_program(&mut encoder, target, project, &screen, &state, now);
+        r.compositor.queue().submit([encoder.finish()]);
+        r.compositor.read_rgba(target).unwrap()
+    };
+    let (white, blue, green, red) = (
+        [255, 255, 255, 255],
+        [0, 0, 255, 255],
+        [0, 255, 0, 255],
+        [255, 0, 0, 255],
+    );
+    // Fit (new images): 18×36 in the middle, red at the sides.
+    let rgba = draw(&mut r, &project, &live);
+    assert!(near(pixel(&rgba, 64, 32, 4), white, 2), "fit: the top");
+    assert!(near(pixel(&rgba, 64, 32, 28), green, 2), "fit: the bottom");
+    assert!(near(pixel(&rgba, 64, 4, 18), red, 2), "fit: a bar left");
+    assert!(near(pixel(&rgba, 64, 60, 18), red, 2), "fit: a bar right");
+    // Fill: rows 5.75–10.25 across the whole box (no white, no bars).
+    let set = |project: &mut Project, live: &mut LiveState, fit: &str| {
+        run(
+            project,
+            live,
+            &format!(
+                r#"{{"type":"item.set_override","item":"{item}","key":"fit","value":{{"text":"{fit}"}}}}"#
+            ),
+        );
+    };
+    set(&mut project, &mut live, "cover");
+    let rgba = draw(&mut r, &project, &live);
+    assert!(
+        near(pixel(&rgba, 64, 4, 4), blue, 2),
+        "fill: cropped, no bar"
+    );
+    assert!(near(pixel(&rgba, 64, 60, 32), green, 2), "fill: the bottom");
+    // Stretch: the whole picture over the whole box.
+    set(&mut project, &mut live, "stretch");
+    let rgba = draw(&mut r, &project, &live);
+    assert!(near(pixel(&rgba, 64, 4, 4), white, 2), "stretch: the top");
+    assert!(
+        near(pixel(&rgba, 64, 60, 32), green, 2),
+        "stretch: the bottom"
+    );
+}

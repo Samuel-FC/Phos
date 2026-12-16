@@ -145,6 +145,14 @@ overridden = Overridden on this layer
 inherited = Inherited from the element
 reset = Reset
 reset-hint = Go back to the element’s global value
+scale = Scale
+scale-hint = How the picture fills the layer's box: Fit shows all of it in its own shape, Fill covers the box and crops what sticks out, Stretch fills the box exactly.
+scale-fit = Fit
+scale-fill = Fill
+scale-stretch = Stretch
+reset-original = Reset to Original
+reset-original-hint = The picture's own proportions again, with no rotation or crop. The layer keeps its centre and width.
+reset-original-failed = Can't read the picture's shape (is the file missing or only in the cloud?)
 global-defaults = Global defaults
 global-defaults-hint = Changing these updates every layer that does not override them.
 
