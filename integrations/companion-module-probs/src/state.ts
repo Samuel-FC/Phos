@@ -47,7 +47,7 @@ export function streamState(status: Status, stream = ''): 'off' | 'connecting' |
 export interface SlideshowStatus {
 	id: string
 	name: string
-	/** In the slideshow's order: its own name, its folder's, or "Slide n". */
+	/** In the slideshow's order: its own name, its image's file name, or "Slide n". */
 	slides: { id: string; name: string }[]
 	/** The slide shown (in `slides`). */
 	slide: number | null

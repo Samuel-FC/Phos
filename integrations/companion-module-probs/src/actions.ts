@@ -88,7 +88,7 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 		default: slideNames[0] ?? '',
 		allowCustom: true,
 		minChoicesForSearch: 8,
-		tooltip: 'A slide by its name in the slideshow (a folder slide is named after its folder).',
+		tooltip: 'A slide by its name in the slideshow (an image slide is named after its file).',
 	}
 	const show = (options: Options) => ({ source: str(options, 'slideshow') })
 	const position: SomeCompanionActionInputField = {
@@ -294,7 +294,7 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 		},
 		slideshow_go_to: {
 			name: 'Slideshow: show slide by name',
-			description: 'Shows the slide with this name (for a folder slide, its first image), on every screen.',
+			description: 'Shows the slide with this name, on every screen.',
 			options: [slideshow, slide],
 			callback: async ({ options }) => send({ type: 'slideshow.go_to', ...show(options), name: str(options, 'slide') }),
 		},

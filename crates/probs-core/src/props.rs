@@ -132,6 +132,9 @@ pub mod keys {
     pub const BOX_COLOR: &str = "box_color";
     pub const BOX_PADDING: &str = "box_padding";
     pub const BOX_RADIUS: &str = "box_radius";
+    /// How an image fills its layer's box: `stretch` (the default) or
+    /// `contain` (whole, centred, with bars). A slide's image is contained.
+    pub const FIT: &str = "fit";
     /// Timer, clock and video countdown format (`timers::TimeFormat`).
     pub const FORMAT: &str = "format";
     /// A countdown's colour once it reaches zero.

@@ -229,9 +229,16 @@ mod tests {
         assert!(matches!(&kinds[2], Some((_, SourceKind::Audio { .. }))));
         assert!(kinds[3].is_none(), "not media");
         let folder = dir.file_name().unwrap().to_string_lossy().into_owned();
+        // The folder, which the engine turns into a followed folder.
         assert!(matches!(
             &kinds[4],
-            Some((n, SourceKind::Slideshow(show))) if *n == folder && show.folders().eq([dir.as_path()])
+            Some((n, SourceKind::Slideshow(show))) if *n == folder && matches!(
+                show.slides.as_slice(),
+                [slide] if matches!(
+                    &slide.content,
+                    probs_core::slideshow::SlideContent::Folder { folder } if *folder == dir
+                )
+            )
         ));
         let screen = ScreenId::new();
         let scene = SceneId::new();

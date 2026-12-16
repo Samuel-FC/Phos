@@ -21,7 +21,6 @@ pub mod thread;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use probs_core::clock;
@@ -31,26 +30,11 @@ use probs_core::model::{
     BlendMode, Project, SceneItem, Screen, Source, SourceKind, TransitionKind, VideoEnd,
 };
 use probs_core::props::{PropValue, PropertyBag, keys};
-use probs_core::slideshow::{SlideContent, Slideshow};
+use probs_core::slideshow::{Slide, Slideshow};
 use probs_core::timers::{self, TimeFormat};
 
 pub use compositor::{Blend, CANVAS_FORMAT, Compositor, Content, Layer, TexId, linear};
 use text::{TextRenderer, TextStyle};
-
-/// The image a step of a slideshow shows (FB-10): an image of a folder
-/// slide (from the folder's listing) or of an images slide; `None` for a
-/// designed slide.
-pub fn slide_image<'a>(
-    show: &'a Slideshow,
-    step: &SlideStep,
-    folders: &'a HashMap<PathBuf, Arc<Vec<PathBuf>>>,
-) -> Option<&'a PathBuf> {
-    match &show.slides.get(step.slide)?.content {
-        SlideContent::Folder { folder } => folders.get(folder)?.get(step.image),
-        SlideContent::Images { files } => files.get(step.image),
-        SlideContent::Designed { .. } => None,
-    }
-}
 
 fn blend(mode: BlendMode) -> Blend {
     match mode {
@@ -153,16 +137,14 @@ pub struct Renderer {
     on_air: Option<(u64, u64)>,
     /// The theme of the scene being drawn (FB-20).
     theme: ThemeId,
-    /// The images of each slideshow folder, in show order.
-    slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
     /// What is live (slideshows, timers, the stage message), and the time
     /// the frame is drawn for: [`clock::now_ms`] and the local time of day.
     live: LiveState,
     now_ms: u64,
     wall_ms: u64,
-    /// The last image slide each slideshow showed, kept up while the next
-    /// one still loads.
-    shown_slides: HashMap<SourceId, PathBuf>,
+    /// The last slide each slideshow showed whole, kept up while the
+    /// images of the next one still load (up to [`HOLD_LOADING_MS`]).
+    shown_slides: HashMap<SourceId, SlideId>,
     /// The canvas each designed slide is drawn into (FB-10), at its
     /// slideshow's size, and the frame it was last used in.
     slide_canvases: HashMap<(SourceId, SlideId), (TexId, u64)>,
@@ -179,6 +161,9 @@ pub struct Renderer {
 
 /// How many slides ahead of the current one are decoded in advance.
 const SLIDES_AHEAD: i64 = 2;
+/// How long a slideshow keeps its last slide up while the images of the
+/// one due still load (a jump to a slide not decoded ahead).
+const HOLD_LOADING_MS: u64 = 2000;
 
 impl Renderer {
     /// A renderer. The text thread starts and loads the fonts.
@@ -204,7 +189,6 @@ impl Renderer {
             video_lengths: HashMap::new(),
             on_air: None,
             theme: ThemeId::DEFAULT,
-            slide_folders: HashMap::new(),
             live: LiveState::default(),
             now_ms: 0,
             wall_ms: 0,
@@ -247,11 +231,6 @@ impl Renderer {
         }
     }
 
-    /// Sets the listing of a slideshow folder.
-    pub fn set_slide_folder(&mut self, folder: PathBuf, files: Arc<Vec<PathBuf>>) {
-        self.slide_folders.insert(folder, files);
-    }
-
     /// The time and live state the next draws are for.
     pub fn set_live(&mut self, now_ms: u64, live: &LiveState) {
         self.set_live_at(now_ms, clock::wall_ms(), live);
@@ -283,14 +262,11 @@ impl Renderer {
     }
 
     /// The image files a project needs now: its images, and for each
-    /// slideshow the slides around the one shown (the previous, for the
-    /// dissolve, and the next ones, decoded before they are due).
-    pub fn wanted_images(
-        project: &Project,
-        live: &LiveState,
-        folders: &HashMap<PathBuf, Arc<Vec<PathBuf>>>,
-        now_ms: u64,
-    ) -> BTreeSet<PathBuf> {
+    /// slideshow the images of the slides around the one shown (the
+    /// previous, for the dissolve, and the next ones, decoded before they
+    /// are due). A slide's own image (a slide-only element) loads only then,
+    /// so a folder of hundreds of photos costs a handful of textures.
+    pub fn wanted_images(project: &Project, live: &LiveState, now_ms: u64) -> BTreeSet<PathBuf> {
         let mut wanted: BTreeSet<PathBuf> = Self::image_paths(project).into_iter().collect();
         for source in project.sources.values() {
             let SourceKind::Slideshow(show) = &source.kind else {
@@ -300,14 +276,28 @@ impl Renderer {
             let pos = live.slideshow(source.id).at(now_ms, &steps);
             let around = (pos.current - 1..=pos.current + SLIDES_AHEAD).chain(pos.previous);
             for n in around {
-                let image =
-                    slide_index(n, steps.len()).and_then(|i| slide_image(show, &steps[i], folders));
-                if let Some(path) = image {
-                    wanted.insert(path.clone());
+                if let Some(i) = slide_index(n, steps.len()) {
+                    wanted.extend(Self::slide_images(project, &show.slides[steps[i].slide]));
                 }
             }
         }
         wanted
+    }
+
+    /// The files of a slide's own images (slide-only elements).
+    pub fn slide_images(project: &Project, slide: &Slide) -> Vec<PathBuf> {
+        slide
+            .items()
+            .iter()
+            .filter_map(|item| match project.sources.get(&item.source) {
+                Some(Source {
+                    slide_only: true,
+                    kind: SourceKind::Image { path },
+                    ..
+                }) => Some(path.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The folders the project's slideshows show.
@@ -484,39 +474,12 @@ impl Renderer {
             return;
         };
         let canvas = [show.size.width.max(1), show.size.height.max(1)];
-        let layers = match &show.slides[index].content {
-            SlideContent::Designed { items } => {
-                // Themes change nothing on a slide (FB-10).
-                let theme = std::mem::replace(&mut self.theme, ThemeId::DEFAULT);
-                self.in_slide = true;
-                let layers = self.items_layers(project, items);
-                self.in_slide = false;
-                self.theme = theme;
-                layers
-            }
-            _ => {
-                let first = SlideStep {
-                    slide: index,
-                    image: 0,
-                    time_ms: 0,
-                    fade_ms: 0,
-                };
-                slide_image(show, &first, &self.slide_folders)
-                    .and_then(|path| self.images.get(path).copied())
-                    .and_then(|id| {
-                        let [w, h] = self.compositor.size(id)?;
-                        let (cw, ch) = (canvas[0] as f32, canvas[1] as f32);
-                        let scale = (cw / w as f32).min(ch / h as f32);
-                        let (lw, lh) = (w as f32 * scale, h as f32 * scale);
-                        Some(Layer::texture(
-                            id,
-                            [(cw - lw) / 2.0, (ch - lh) / 2.0, lw, lh],
-                        ))
-                    })
-                    .into_iter()
-                    .collect()
-            }
-        };
+        // Themes change nothing on a slide (FB-10).
+        let theme = std::mem::replace(&mut self.theme, ThemeId::DEFAULT);
+        self.in_slide = true;
+        let layers = self.items_layers(project, show.slides[index].items());
+        self.in_slide = false;
+        self.theme = theme;
         let Some(view) = self.compositor.view(target).cloned() else {
             return;
         };
@@ -524,27 +487,17 @@ impl Renderer {
             .draw(encoder, &view, CANVAS_FORMAT, canvas, Some(BLACK), &layers);
     }
 
-    /// The images the slide tiles of `source` show (FB-10b): the first of
-    /// each folder or images slide, for the image loader.
-    pub fn slide_thumb_images(
-        project: &Project,
-        source: SourceId,
-        folders: &HashMap<PathBuf, Arc<Vec<PathBuf>>>,
-    ) -> Vec<PathBuf> {
+    /// The images the slide tiles of `source` show (FB-10b): each slide's
+    /// own images, for the image loader.
+    pub fn slide_thumb_images(project: &Project, source: SourceId) -> Vec<PathBuf> {
         let Some(SourceKind::Slideshow(show)) = project.sources.get(&source).map(|s| &s.kind)
         else {
             return Vec::new();
         };
-        (0..show.slides.len().min(thread::MAX_SLIDE_THUMBS))
-            .filter_map(|slide| {
-                let first = SlideStep {
-                    slide,
-                    image: 0,
-                    time_ms: 0,
-                    fade_ms: 0,
-                };
-                slide_image(show, &first, folders).cloned()
-            })
+        show.slides
+            .iter()
+            .take(thread::MAX_SLIDE_THUMBS)
+            .flat_map(|slide| Self::slide_images(project, slide))
             .collect()
     }
 
@@ -717,6 +670,8 @@ impl Renderer {
         project
             .sources
             .values()
+            // A slide's own images load with their slides.
+            .filter(|s| !s.slide_only)
             .flat_map(Source::all_kinds)
             .filter_map(|kind| match kind.as_ref() {
                 SourceKind::Image { path } => Some(path.clone()),
@@ -847,15 +802,31 @@ impl Renderer {
         let Some(current_step) = step(pos.current) else {
             return;
         };
-        let current = match self.slide_picture(source.id, show, &current_step, pos.since_ms) {
-            Some(picture) => Some(picture),
-            // An image still loading: keep the last one up rather than
-            // going black.
-            None => self
-                .shown_slides
-                .get(&source.id)
-                .and_then(|p| self.images.get(p))
-                .map(|id| (*id, false)),
+        // A slide whose images still load: the last whole slide stays up
+        // a moment rather than showing it half.
+        let slide = &show.slides[current_step.slide];
+        let loading = self.now_ms.saturating_sub(pos.since_ms) < HOLD_LOADING_MS
+            && !self.images_loaded(project, slide);
+        let held = loading
+            .then(|| self.shown_slides.get(&source.id))
+            .flatten()
+            .and_then(|id| show.slides.iter().position(|s| s.id == *id))
+            .filter(|index| *index != current_step.slide);
+        let current = match held {
+            Some(index) => {
+                self.wake_at(self.now_ms + 16);
+                let step = SlideStep {
+                    slide: index,
+                    ..current_step
+                };
+                self.slide_picture(source.id, show, &step, pos.since_ms)
+            }
+            None => {
+                if !loading {
+                    self.shown_slides.insert(source.id, slide.id);
+                }
+                self.slide_picture(source.id, show, &current_step, pos.since_ms)
+            }
         };
         let previous = pos.previous.and_then(step).and_then(|s| {
             let since = pos.since_ms.saturating_sub(s.time_ms);
@@ -894,9 +865,8 @@ impl Renderer {
         out.extend(place(self, current, fade));
     }
 
-    /// What one step of a slideshow shows: an image when it is loaded, or a
-    /// designed slide's canvas (drawn before the layers that show it).
-    /// With whether the texture is premultiplied.
+    /// What one step of a slideshow shows: its slide's canvas (drawn before
+    /// the layers that show it). With whether the texture is premultiplied.
     fn slide_picture(
         &mut self,
         source: SourceId,
@@ -905,16 +875,20 @@ impl Renderer {
         since: u64,
     ) -> Option<(TexId, bool)> {
         let slide = show.slides.get(step.slide)?;
-        if let SlideContent::Designed { .. } = slide.content {
-            let size = [show.size.width, show.size.height];
-            let canvas = self.slide_canvas(source, slide.id, size);
-            self.pending_slides.push((source, step.slide, since));
-            return Some((canvas, true));
-        }
-        let path = slide_image(show, step, &self.slide_folders)?.clone();
-        let id = *self.images.get(&path)?;
-        self.shown_slides.insert(source, path);
-        Some((id, false))
+        let size = [show.size.width, show.size.height];
+        let canvas = self.slide_canvas(source, slide.id, size);
+        self.pending_slides.push((source, step.slide, since));
+        Some((canvas, true))
+    }
+
+    /// Whether every image on `slide` is decoded.
+    fn images_loaded(&self, project: &Project, slide: &Slide) -> bool {
+        slide.items().iter().all(
+            |item| match project.sources.get(&item.source).map(|s| &s.kind) {
+                Some(SourceKind::Image { path }) => self.images.contains_key(path),
+                _ => true,
+            },
+        )
     }
 
     /// A video's end (FB-29): fading to clear lowers its opacity, fading to
@@ -1071,6 +1045,22 @@ impl Renderer {
                     uv,
                     ..base(Content::Texture(id))
                 };
+                // A slide's image (and any image set so) fits inside its
+                // box, centred, keeping its shape.
+                if matches!(props.get(keys::FIT), Some(PropValue::Text(fit)) if fit == "contain") {
+                    let (cw, ch) = (
+                        (w - crop.left - crop.right).max(1.0),
+                        (h - crop.top - crop.bottom).max(1.0),
+                    );
+                    let scale = (t.width / cw).min(t.height / ch);
+                    let (lw, lh) = (cw * scale, ch * scale);
+                    layer.rect = [
+                        t.x + (t.width - lw) / 2.0,
+                        t.y + (t.height - lh) / 2.0,
+                        lw,
+                        lh,
+                    ];
+                }
                 self.video_end(project, source, theme, &mut layer);
                 Some(layer)
             }

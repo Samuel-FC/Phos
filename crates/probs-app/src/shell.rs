@@ -96,7 +96,7 @@ struct ControlWindow {
     editor_sent: Option<probs_render::thread::EditTarget>,
     /// The slide tiles' textures (FB-10b), and the slideshow last asked for.
     slide_tiles: crate::gpu::SlideTiles,
-    slide_tiles_sent: Option<probs_core::ids::SourceId>,
+    slide_tiles_sent: Option<crate::media::SlideTilesFor>,
     gpu: Gpu,
     surface: WindowSurface,
     painter: EguiPainter,
@@ -437,7 +437,6 @@ impl App {
                 .clone();
             if let Some(media) = &w.media {
                 workspace.media_status = media.statuses();
-                workspace.slide_folders = media.slide_folders();
                 workspace.video_status = media.play_statuses();
                 workspace.audio_devices = media.audio_devices();
                 workspace.input_status = media.input_statuses();
@@ -518,8 +517,11 @@ impl App {
             }
             let tiles = workspace.slide_tiles_target();
             if tiles != w.slide_tiles_sent {
+                let source = tiles.map(|(source, _)| source);
+                if source != w.slide_tiles_sent.map(|(source, _)| source) {
+                    let _ = render.sender().send(RenderMessage::SlideThumbs(source));
+                }
                 w.slide_tiles_sent = tiles;
-                let _ = render.sender().send(RenderMessage::SlideThumbs(tiles));
                 if let Some(media) = &w.media {
                     media.set_slide_tiles(tiles);
                 }

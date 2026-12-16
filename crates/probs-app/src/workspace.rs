@@ -297,13 +297,14 @@ pub(crate) struct Workspace {
     /// The editor's canvas as the render thread draws it: screen, scene,
     /// texture.
     pub(crate) editor_canvas: Option<(EditTarget, egui::TextureId)>,
-    /// The images of each slideshow folder, in show order.
-    pub(crate) slide_folders: HashMap<PathBuf, Arc<Vec<PathBuf>>>,
     /// The slide tiles' pictures as the render thread draws them (FB-10b):
     /// the slideshow, and a texture per slide.
     pub(crate) slide_tiles: Option<(SourceId, HashMap<probs_core::ids::SlideId, egui::TextureId>)>,
     /// The slideshow whose slides the Inspector showed this frame.
     tiles_shown: Option<SourceId>,
+    /// A slide to bring into view in the slide tiles or the slideshow
+    /// editor's list (one just added or opened).
+    scroll_to_slide: Option<probs_core::ids::SlideId>,
     /// The slide whose settings the Inspector shows (FB-10).
     selected_slide: Option<(SourceId, probs_core::ids::SlideId)>,
     /// The length of each played video, or why it does not play.
@@ -398,7 +399,7 @@ impl Workspace {
             editor_canvas: None,
             slide_tiles: None,
             tiles_shown: None,
-            slide_folders: HashMap::new(),
+            scroll_to_slide: None,
             selected_slide: None,
             video_status: HashMap::new(),
             audio_devices: Vec::new(),
@@ -465,9 +466,19 @@ impl Workspace {
         self.canvas_editor.as_ref().map(|e| e.target)
     }
 
-    /// The slideshow whose slide tiles the Inspector shows (FB-10b).
-    pub(crate) fn slide_tiles_target(&self) -> Option<SourceId> {
-        self.tiles_shown
+    /// The slideshow whose slide tiles show (FB-10b), in the Inspector or
+    /// the slideshow editor, and the slide of it being edited.
+    pub(crate) fn slide_tiles_target(&self) -> Option<crate::media::SlideTilesFor> {
+        let editing = match self.editor_target() {
+            Some(EditTarget::Slide(source, slide)) => Some((source, slide)),
+            _ => None,
+        };
+        self.tiles_shown.map(|source| {
+            let slide = editing
+                .filter(|(s, _)| *s == source)
+                .map(|(_, slide)| slide);
+            (source, slide)
+        })
     }
 
     fn open_editor(&mut self, screen: ScreenId, scene: SceneId) {
@@ -475,10 +486,23 @@ impl Workspace {
         self.canvas_editor = Some(CanvasEditor::new(EditTarget::Scene(screen, scene)));
     }
 
-    /// Opens a designed slide in the canvas editor (FB-10).
+    /// Opens the slideshow editor on one of its slides (FB-10, slideshow
+    /// feedback). The Inspector shows the slideshow and that slide.
     fn open_slide_editor(&mut self, source: SourceId, slide: probs_core::ids::SlideId) {
         self.selected_item = None;
-        self.canvas_editor = Some(CanvasEditor::new(EditTarget::Slide(source, slide)));
+        self.selected_source = Some(source);
+        self.selected_slide = Some((source, slide));
+        self.picks.layers.clear();
+        self.scroll_to_slide = Some(slide);
+        let target = EditTarget::Slide(source, slide);
+        match &mut self.canvas_editor {
+            // Another slide of the same editor: snapping and the safe
+            // areas stay as they were.
+            Some(editor) if matches!(editor.target, EditTarget::Slide(s, _) if s == source) => {
+                editor.target = target;
+            }
+            _ => self.canvas_editor = Some(CanvasEditor::new(target)),
+        }
     }
 
     /// Closes the Duplicate… dialog, for the UI snapshot test.
@@ -515,7 +539,6 @@ impl Workspace {
     ) {
         self.open_slide_editor(source, slide);
         self.selected_item = Some(layer);
-        self.selected_source = None;
     }
 
     /// Selects an element and closes the canvas editor, for the UI snapshot
@@ -1717,9 +1740,10 @@ impl Workspace {
                 }
             }
         }
-        // FB-28: the ways to make a slideshow in a submenu (not on a slide:
-        // a slideshow cannot go on a slide).
-        if matches!(target, EditTarget::Scene(..)) {
+        // FB-28: the ways to make a slideshow in a submenu; greyed out on a
+        // slide, as a slideshow cannot go on a slide.
+        let on_slide = matches!(target, EditTarget::Slide(..));
+        ui.add_enabled_ui(!on_slide, |ui| {
             ui.menu_button(t("kind-slideshow"), |ui| {
                 if ui.button(t("menu-slideshow-empty")).clicked() {
                     ui.close();
@@ -1740,8 +1764,10 @@ impl Workspace {
                         self.create_item(target, name, new_slideshow(None, files));
                     }
                 }
-            });
-        }
+            })
+            .response
+            .on_disabled_hover_text(t("slideshow-not-on-slide"));
+        });
         ui.menu_button(t("kind-timer"), |ui| {
             if snap.project.timers.is_empty() {
                 ui.label(
@@ -1783,7 +1809,12 @@ impl Workspace {
         }
         ui.separator();
         ui.menu_button(t("from-library"), |ui| {
-            let elements: Vec<&Source> = snap.project.sources.values().collect();
+            let elements: Vec<&Source> = snap
+                .project
+                .sources
+                .values()
+                .filter(|s| !s.slide_only)
+                .collect();
             if elements.is_empty() {
                 ui.label(
                     RichText::new(t("no-elements"))
@@ -1796,9 +1827,12 @@ impl Workspace {
                 .show(ui, |ui| {
                     for source in elements {
                         let label = format!("{} · {}", source.name, source.kind.label());
-                        let fits = matches!(target, EditTarget::Scene(..))
-                            || !matches!(source.kind, SourceKind::Slideshow(_));
-                        if fits && ui.button(label).clicked() {
+                        let fits = !on_slide || !matches!(source.kind, SourceKind::Slideshow(_));
+                        if ui
+                            .add_enabled(fits, egui::Button::new(label))
+                            .on_disabled_hover_text(t("slideshow-not-on-slide"))
+                            .clicked()
+                        {
                             self.place(target, source.id);
                             ui.close();
                         }
@@ -2163,14 +2197,15 @@ impl Workspace {
                 return;
             }
             response.context_menu(|ui| {
-                if let Some(source) = project.sources.get(&item.source)
-                    && ui.button(t("rename")).clicked()
-                {
-                    self.rename = Some(Rename {
-                        target: RenameTarget::Source(source.id),
-                        text: source.name.clone(),
-                    });
-                    ui.close();
+                if let Some(source) = project.sources.get(&item.source) {
+                    self.edit_slideshow_button(ui, source);
+                    if ui.button(t("rename")).clicked() {
+                        self.rename = Some(Rename {
+                            target: RenameTarget::Source(source.id),
+                            text: source.name.clone(),
+                        });
+                        ui.close();
+                    }
                 }
                 if ui
                     .add(egui::Button::new(t("copy-layer")).shortcut_text("⌘C"))
@@ -3040,11 +3075,13 @@ impl Workspace {
             .project
             .sources
             .values()
+            // A slide's own images belong to their slide (slideshow feedback).
+            .filter(|s| !s.slide_only)
             .filter(|s| self.element_filter.matches(&s.kind))
             .filter(|s| search.is_empty() || s.name.to_lowercase().contains(&search))
             .collect();
         // The built-in elements are always there (FB-35).
-        let none_yet = snap.project.sources.is_empty();
+        let none_yet = snap.project.sources.values().all(|s| s.slide_only);
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for source in shown.iter().copied() {
@@ -3154,6 +3191,7 @@ impl Workspace {
     /// Right-click on an element in the Elements library: Rename…,
     /// Duplicate, the scenes using it, Delete (FB-15).
     fn element_menu(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
+        self.edit_slideshow_button(ui, source);
         if ui.button(t("rename")).clicked() {
             self.rename = Some(Rename {
                 target: RenameTarget::Source(source.id),

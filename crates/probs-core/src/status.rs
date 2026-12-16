@@ -508,9 +508,15 @@ mod tests {
             crate::slideshow::Slide::new(crate::slideshow::SlideContent::Designed {
                 items: Vec::new(),
             }),
-            crate::slideshow::Slide::new(crate::slideshow::SlideContent::Folder {
-                folder: "/Media/Photos".into(),
-            }),
+            crate::slideshow::Slide {
+                image: Some(crate::slideshow::SlideImage {
+                    file: "/Media/Photos/Welcome.jpg".into(),
+                    followed: true,
+                }),
+                ..crate::slideshow::Slide::new(crate::slideshow::SlideContent::Designed {
+                    items: Vec::new(),
+                })
+            },
         ]);
         let source = crate::model::Source::new("Announcements", SourceKind::Slideshow(show));
         let id = source.id;
@@ -523,12 +529,8 @@ mod tests {
         let show = &status.slideshows[0];
         assert_eq!(show.id, id);
         let names: Vec<&str> = show.slides.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["Slide 1", "Photos"]);
-        assert_eq!(
-            show.slide,
-            Some(0),
-            "the designed slide; the folder has no images yet"
-        );
+        assert_eq!(names, ["Slide 1", "Welcome"], "an image slide by its file");
+        assert_eq!(show.slide, Some(0));
         assert!(show.playing && !show.on_air);
     }
 }
