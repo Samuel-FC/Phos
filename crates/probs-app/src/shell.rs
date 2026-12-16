@@ -94,6 +94,9 @@ struct ControlWindow {
     editor: Option<EditorCanvas>,
     /// The scene the render thread was last asked to draw for the editor.
     editor_sent: Option<probs_render::thread::EditTarget>,
+    /// The slide tiles' textures (FB-10b), and the slideshow last asked for.
+    slide_tiles: crate::gpu::SlideTiles,
+    slide_tiles_sent: Option<probs_core::ids::SourceId>,
     gpu: Gpu,
     surface: WindowSurface,
     painter: EguiPainter,
@@ -249,6 +252,13 @@ impl App {
             MenuAction::About => self.ui.about_open = true,
             MenuAction::Settings => self.ui.settings_open = true,
             MenuAction::CheckForUpdates => self.updates.check_from_menu(),
+            MenuAction::OpenManual => {
+                if let Some(window) = &self.window {
+                    window
+                        .egui_ctx
+                        .open_url(egui::OpenUrl::new_tab(ui::MANUAL_URL));
+                }
+            }
             MenuAction::OpenWebsite => {
                 if let Some(window) = &self.window {
                     window
@@ -409,6 +419,17 @@ impl App {
             w.painter
                 .sync_editor(&w.gpu, editor.as_ref(), &mut w.editor);
             workspace.editor_canvas = w.editor.map(|e| (e.target, e.texture));
+            let tiles = render
+                .slide_thumbs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            w.painter
+                .sync_slide_tiles(&w.gpu, tiles.as_ref(), &mut w.slide_tiles);
+            workspace.slide_tiles = w
+                .slide_tiles
+                .source
+                .map(|source| (source, w.slide_tiles.textures.clone()));
             workspace.render_stats = render
                 .stats
                 .lock()
@@ -494,6 +515,14 @@ impl App {
             if wanted != w.editor_sent {
                 w.editor_sent = wanted;
                 let _ = render.sender().send(RenderMessage::Editor(wanted));
+            }
+            let tiles = workspace.slide_tiles_target();
+            if tiles != w.slide_tiles_sent {
+                w.slide_tiles_sent = tiles;
+                let _ = render.sender().send(RenderMessage::SlideThumbs(tiles));
+                if let Some(media) = &w.media {
+                    media.set_slide_tiles(tiles);
+                }
             }
         }
 
@@ -743,6 +772,8 @@ impl ControlWindow {
             canvases: HashMap::new(),
             editor: None,
             editor_sent: None,
+            slide_tiles: crate::gpu::SlideTiles::default(),
+            slide_tiles_sent: None,
             gpu,
             surface,
             painter,

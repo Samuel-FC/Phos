@@ -1,7 +1,7 @@
 //! A slideshow's slides (FB-10). The Inspector shows where a slideshow is,
-//! its controls and settings, its slides (a click shows one, a double-click
-//! edits a designed one, a drag reorders) and the selected slide's own time,
-//! transition and content. A designed slide is edited like a scene, in the
+//! its controls and settings, its slides as tiles with their picture
+//! (FB-10b; a click shows one, a double-click edits a designed one, a drag
+//! reorders) and the selected slide's own time, transition and content. A designed slide is edited like a scene, in the
 //! canvas editor at the slideshow's size.
 
 use std::path::Path;
@@ -15,7 +15,7 @@ use probs_core::ids::{ItemId, SlideId, SourceId};
 use probs_core::live::{LiveState, MIN_SLIDE_MS, SlideStep, slide_index};
 use probs_core::model::{Project, SceneItem, Size, Source, SourceKind};
 use probs_core::slideshow::{Slide, SlideContent, SlideTime, Slideshow};
-use probs_render::thread::EditTarget;
+use probs_render::thread::{EditTarget, MAX_SLIDE_THUMBS};
 
 use super::{
     EditorAction, LAYER_ICONS, Rename, RenameTarget, Workspace, drop, drop_index, drop_target,
@@ -26,6 +26,19 @@ use crate::canvas_editor::CanvasEditor;
 use crate::fonts;
 use crate::i18n::{t, tf};
 use crate::theme::palette;
+
+/// A slide tile's narrowest width, in points: as many as fit go in a row.
+const TILE_MIN_WIDTH: f32 = 104.0;
+
+/// What one slide tile shows.
+struct SlideTile {
+    index: usize,
+    images: Option<usize>,
+    shown: bool,
+    texture: Option<egui::TextureId>,
+    /// The picture's size (the caption goes below).
+    size: egui::Vec2,
+}
 
 /// A slide dragged in the Inspector's list, to reorder it.
 #[derive(Clone, Copy)]
@@ -182,7 +195,11 @@ impl Workspace {
             );
         }
         let shown = current.map(|s| s.slide);
-        for index in 0..show.slides.len() {
+        // Tiles with their picture (FB-10b), drawn by the render thread for
+        // the slideshow shown here; rows past MAX_SLIDE_THUMBS.
+        self.tiles_shown = Some(source.id);
+        self.slide_tile_grid(ui, source.id, show, facts, shown);
+        for index in MAX_SLIDE_THUMBS..show.slides.len() {
             let images = facts
                 .and_then(|f| f.images.get(&show.slides[index].id))
                 .copied();
@@ -247,8 +264,214 @@ impl Workspace {
         }
     }
 
+    /// The first slides as tiles, as many to a row as fit (FB-10b).
+    fn slide_tile_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: SourceId,
+        show: &Slideshow,
+        facts: Option<&probs_core::live::SlideFacts>,
+        shown: Option<usize>,
+    ) {
+        let count = show.slides.len().min(MAX_SLIDE_THUMBS);
+        if count == 0 {
+            return;
+        }
+        let gap = 6.0;
+        let width = ui.available_width().max(100.0);
+        let columns = (((width + gap) / (TILE_MIN_WIDTH + gap)).floor() as usize).clamp(1, 6);
+        let tile = (width - gap * (columns - 1) as f32) / columns as f32;
+        let aspect = show.size.height.max(1) as f32 / show.size.width.max(1) as f32;
+        let picture = (tile * aspect).clamp(20.0, tile * 2.0);
+        let textures = self
+            .slide_tiles
+            .as_ref()
+            .filter(|(s, _)| *s == source)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default();
+        for row in (0..count).collect::<Vec<_>>().chunks(columns) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &index in row {
+                    let images = facts
+                        .and_then(|f| f.images.get(&show.slides[index].id))
+                        .copied();
+                    let texture = textures.get(&show.slides[index].id).copied();
+                    let tile = SlideTile {
+                        index,
+                        images,
+                        shown: shown == Some(index),
+                        texture,
+                        size: vec2(tile, picture),
+                    };
+                    self.slide_tile(ui, source, show, &tile);
+                }
+            });
+            ui.add_space(gap - ui.spacing().item_spacing.y);
+        }
+    }
+
+    /// One slide tile: its picture with its number, its name and time; the
+    /// one shown has a red edge, the selected one a blue edge.
+    fn slide_tile(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: SourceId,
+        show: &Slideshow,
+        tile: &SlideTile,
+    ) {
+        let index = tile.index;
+        let slide = &show.slides[index];
+        let selected = self.selected_slide == Some((source, slide.id));
+        let caption = 30.0;
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(tile.size.x, tile.size.y + caption),
+            Sense::click_and_drag(),
+        );
+        let picture = egui::Rect::from_min_size(rect.min, tile.size);
+        let painter = ui.painter_at(rect.expand(2.0));
+        painter.rect_filled(picture, 3.0, Color32::BLACK);
+        if let Some(texture) = tile.texture {
+            painter.image(
+                texture,
+                picture,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        let (edge, width) = if tile.shown {
+            (palette::LIVE, 2.0)
+        } else if selected {
+            (palette::ACCENT, 2.0)
+        } else if response.hovered() {
+            (palette::TEXT_DIM, 1.0)
+        } else {
+            (palette::BORDER, 1.0)
+        };
+        painter.rect_stroke(
+            picture,
+            3.0,
+            egui::Stroke::new(width, edge),
+            egui::StrokeKind::Inside,
+        );
+        // Its number, top left.
+        let number = (index + 1).to_string();
+        let galley =
+            painter.layout_no_wrap(number, egui::FontId::proportional(11.0), Color32::WHITE);
+        let badge =
+            egui::Rect::from_min_size(picture.min + vec2(4.0, 4.0), galley.size() + vec2(8.0, 2.0));
+        painter.rect_filled(
+            badge,
+            3.0,
+            if tile.shown {
+                palette::LIVE
+            } else {
+                Color32::from_black_alpha(170)
+            },
+        );
+        painter.galley(badge.min + vec2(4.0, 1.0), galley, Color32::WHITE);
+        // Its name and time.
+        let mut name = RichText::new(slide_name(slide, index)).small();
+        if tile.shown || selected {
+            name = name.strong();
+        }
+        let below =
+            egui::Rect::from_min_max(egui::pos2(rect.left(), picture.bottom() + 2.0), rect.max);
+        let mut caption_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(below)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        caption_ui.spacing_mut().item_spacing.y = 0.0;
+        caption_ui.add(egui::Label::new(name).truncate().selectable(false));
+        caption_ui.add(
+            egui::Label::new(
+                RichText::new(time_label(show, slide))
+                    .small()
+                    .color(palette::TEXT_DIM),
+            )
+            .truncate()
+            .selectable(false),
+        );
+        let designed = matches!(slide.content, SlideContent::Designed { .. });
+        let hint = if designed {
+            t("slide-row-hint-designed")
+        } else {
+            t("slide-row-hint")
+        };
+        let response = response.on_hover_text(format!(
+            "{} · {}\n{}",
+            content_label(slide, tile.images),
+            time_label(show, slide),
+            hint
+        ));
+        // Drag to reorder: before or after the tile, by which half.
+        response.dnd_set_drag_payload(SlideDrag(slide.id));
+        if response.dnd_hover_payload::<SlideDrag>().is_some()
+            && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        {
+            let after = pointer.x > picture.center().x;
+            let x = if after {
+                rect.right() + 3.0
+            } else {
+                rect.left() - 3.0
+            };
+            ui.painter().vline(
+                x,
+                picture.y_range(),
+                egui::Stroke::new(2.0, palette::ACCENT),
+            );
+            if let Some(dragged) = response.dnd_release_payload::<SlideDrag>()
+                && let Some(from) = show.slides.iter().position(|s| s.id == dragged.0)
+            {
+                let to = drop_index(from, index, after);
+                if to != from {
+                    self.run(Command::SlideshowSlideMove {
+                        source: Ref::from(source),
+                        slide: dragged.0,
+                        to,
+                    });
+                }
+            }
+        }
+        self.slide_clicks(&response, source, show, index);
+    }
+
+    /// A click on a slide shows it and selects it; a double-click edits a
+    /// designed one; right-click opens its menu.
+    fn slide_clicks(
+        &mut self,
+        response: &egui::Response,
+        source: SourceId,
+        show: &Slideshow,
+        index: usize,
+    ) {
+        let slide = &show.slides[index];
+        if response.clicked() {
+            self.selected_slide = Some((source, slide.id));
+            let facts = self
+                .engine
+                .snapshot()
+                .live
+                .slide_facts
+                .get(&source)
+                .cloned();
+            if let Some(step) = show.first_step(index, facts.as_ref()) {
+                self.run(Command::SlideshowGoTo {
+                    source: Ref::from(source),
+                    slide: step,
+                    name: None,
+                });
+            }
+        }
+        if response.double_clicked() && matches!(slide.content, SlideContent::Designed { .. }) {
+            self.open_slide_editor(source, slide.id);
+        }
+        response.context_menu(|ui| self.slide_menu(ui, source, slide));
+    }
+
     /// One slide in the Inspector's list: its number, name, kind and time;
-    /// the one shown is marked.
+    /// the one shown is marked. For slides past the tiles.
     fn slide_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -314,27 +537,7 @@ impl Workspace {
                     });
                 }
             }
-            if response.clicked() {
-                self.selected_slide = Some((source, slide.id));
-                let facts = self
-                    .engine
-                    .snapshot()
-                    .live
-                    .slide_facts
-                    .get(&source)
-                    .cloned();
-                if let Some(step) = show.first_step(index, facts.as_ref()) {
-                    self.run(Command::SlideshowGoTo {
-                        source: Ref::from(source),
-                        slide: step,
-                        name: None,
-                    });
-                }
-            }
-            if response.double_clicked() && designed {
-                self.open_slide_editor(source, slide.id);
-            }
-            response.context_menu(|ui| self.slide_menu(ui, source, slide));
+            self.slide_clicks(&response, source, show, index);
         });
     }
 

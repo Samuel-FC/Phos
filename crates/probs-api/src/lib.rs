@@ -9,10 +9,11 @@
 //! Implemented: `GET /api/v1/state` and `/status`, the lists, `POST
 //! /api/v1/command`, the shortcuts in [`rest`], `GET /api/v1/ws`, the OpenAPI
 //! document at `/api/openapi.json` with a docs page at `/api/docs`, and the
-//! optional bearer token.
+//! optional bearer token, and an MCP server at `/mcp` ([`mcp`], L-01).
 //!
 //! Design: `docs/ARCHITECTURE.md` §11.
 
+mod mcp;
 mod mdns;
 mod openapi;
 mod remote;
@@ -301,6 +302,8 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/undo", post(rest::undo))
         .route("/api/v1/redo", post(rest::redo))
         .route("/api/v1/ws", get(websocket))
+        // The MCP server (L-01), behind the same token.
+        .route_service("/mcp", mcp::service(state.engine.clone()))
         .fallback(|| async { rest::not_found("no such API route; see /api/docs") })
         .layer(middleware::from_fn_with_state(state.clone(), authorize));
     // The documentation and the web remote's files hold no secrets, so they

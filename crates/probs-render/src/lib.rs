@@ -464,6 +464,90 @@ impl Renderer {
         self.compositor.draw_into(encoder, target, BLACK, &layers);
     }
 
+    /// Draws a slide small, for the Inspector's slide tiles (FB-10b): a
+    /// designed slide's layers, or a folder or images slide's first image
+    /// fitted (black while it loads). `target` may be any size: the
+    /// slideshow's canvas is stretched over it.
+    pub fn render_slide_thumb(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: TexId,
+        project: &Project,
+        source: SourceId,
+        slide: SlideId,
+    ) {
+        let Some(SourceKind::Slideshow(show)) = project.sources.get(&source).map(|s| &s.kind)
+        else {
+            return;
+        };
+        let Some(index) = show.slides.iter().position(|s| s.id == slide) else {
+            return;
+        };
+        let canvas = [show.size.width.max(1), show.size.height.max(1)];
+        let layers = match &show.slides[index].content {
+            SlideContent::Designed { items } => {
+                // Themes change nothing on a slide (FB-10).
+                let theme = std::mem::replace(&mut self.theme, ThemeId::DEFAULT);
+                self.in_slide = true;
+                let layers = self.items_layers(project, items);
+                self.in_slide = false;
+                self.theme = theme;
+                layers
+            }
+            _ => {
+                let first = SlideStep {
+                    slide: index,
+                    image: 0,
+                    time_ms: 0,
+                    fade_ms: 0,
+                };
+                slide_image(show, &first, &self.slide_folders)
+                    .and_then(|path| self.images.get(path).copied())
+                    .and_then(|id| {
+                        let [w, h] = self.compositor.size(id)?;
+                        let (cw, ch) = (canvas[0] as f32, canvas[1] as f32);
+                        let scale = (cw / w as f32).min(ch / h as f32);
+                        let (lw, lh) = (w as f32 * scale, h as f32 * scale);
+                        Some(Layer::texture(
+                            id,
+                            [(cw - lw) / 2.0, (ch - lh) / 2.0, lw, lh],
+                        ))
+                    })
+                    .into_iter()
+                    .collect()
+            }
+        };
+        let Some(view) = self.compositor.view(target).cloned() else {
+            return;
+        };
+        self.compositor
+            .draw(encoder, &view, CANVAS_FORMAT, canvas, Some(BLACK), &layers);
+    }
+
+    /// The images the slide tiles of `source` show (FB-10b): the first of
+    /// each folder or images slide, for the image loader.
+    pub fn slide_thumb_images(
+        project: &Project,
+        source: SourceId,
+        folders: &HashMap<PathBuf, Arc<Vec<PathBuf>>>,
+    ) -> Vec<PathBuf> {
+        let Some(SourceKind::Slideshow(show)) = project.sources.get(&source).map(|s| &s.kind)
+        else {
+            return Vec::new();
+        };
+        (0..show.slides.len().min(thread::MAX_SLIDE_THUMBS))
+            .filter_map(|slide| {
+                let first = SlideStep {
+                    slide,
+                    image: 0,
+                    time_ms: 0,
+                    fade_ms: 0,
+                };
+                slide_image(show, &first, folders).cloned()
+            })
+            .collect()
+    }
+
     /// Draws the designed slides the layers built last show into their
     /// canvases (FB-10), before those layers are drawn. A slide's layers
     /// that hide after a while count from when the slide came up.

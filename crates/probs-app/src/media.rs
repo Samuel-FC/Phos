@@ -84,6 +84,9 @@ pub(crate) struct Media {
     /// Each sounding element's meter (L-02): the files playing, the live
     /// inputs with their sound on, and the Live sound elements.
     source_meters: SourceMeters,
+    /// The slideshow whose slide tiles the Inspector shows (FB-10b): the
+    /// first image of each of its slides is decoded too.
+    slide_tiles: Arc<Mutex<Option<SourceId>>>,
     ndi_outputs: NdiOutStatuses,
     decklink_outputs: DeckLinkOutStatuses,
     streams: StreamOutStatuses,
@@ -120,6 +123,8 @@ impl Media {
         let source_meters: SourceMeters = Arc::default();
         let mut live_sounds = LiveSounds::new(Arc::clone(&live_statuses));
         let shared_meters = Arc::clone(&source_meters);
+        let slide_tiles: Arc<Mutex<Option<SourceId>>> = Arc::default();
+        let follow_tiles = Arc::clone(&slide_tiles);
         let mut ndi_outputs = NdiOutputs::new(render.clone(), Arc::clone(&ndi_statuses));
         let mut decklink_outputs =
             DeckLinkOutputs::new(render.clone(), Arc::clone(&decklink_statuses));
@@ -201,12 +206,23 @@ impl Media {
                         folders.set_wanted(wanted_folders.iter().cloned());
                         last_folders = wanted_folders;
                     }
-                    let images = Renderer::wanted_images(
+                    let listings = folders.listings();
+                    let mut images = Renderer::wanted_images(
                         &snap.project,
                         &snap.live,
-                        &folders.listings(),
+                        &listings,
                         clock::now_ms(),
                     );
+                    // The first image of each slide in the Inspector's
+                    // slide tiles (FB-10b).
+                    let tiles = *follow_tiles.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(source) = tiles {
+                        images.extend(Renderer::slide_thumb_images(
+                            &snap.project,
+                            source,
+                            &listings,
+                        ));
+                    }
                     if images != last_images {
                         loader.set_wanted(images.iter().cloned());
                         last_images = images;
@@ -262,6 +278,7 @@ impl Media {
             input_sounds: sound_statuses,
             live_sounds: live_statuses,
             source_meters,
+            slide_tiles,
             ndi_outputs: ndi_statuses,
             decklink_outputs: decklink_statuses,
             streams: stream_statuses,
@@ -293,6 +310,15 @@ impl Media {
                 .map(|(id, status)| (*id, status.clone())),
         );
         sounds
+    }
+
+    /// Decodes the first image of each slide of `source` for its slide
+    /// tiles (FB-10b), or stops.
+    pub(crate) fn set_slide_tiles(&self, source: Option<SourceId>) {
+        *self
+            .slide_tiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = source;
     }
 
     /// Each sounding element's peak level (left, right; 0–1, after its

@@ -44,6 +44,8 @@ if-addrs = "0.15.0"
 # The web remote's files, built by trunk into web-remote/dist, served at
 # /remote (M6-05). Read from disk in debug builds, embedded in release.
 rust-embed = "8.14.0"
+# The MCP server (L-01): Streamable HTTP on the API's port.
+rmcp = { version = "3.15.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 # The web remote itself (web-remote/, compiled to WebAssembly).
 leptos = { version = "0.8.23", features = ["csr"] }
 wasm-bindgen = "0.2.130"

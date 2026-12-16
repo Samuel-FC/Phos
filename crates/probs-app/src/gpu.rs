@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use probs_core::ids::ScreenId;
-use probs_render::thread::{EditTarget, EditorView, MonitorViews};
+use probs_core::ids::{ScreenId, SlideId, SourceId};
+use probs_render::thread::{EditTarget, EditorView, MonitorViews, SlideThumbs};
 
 use anyhow::{Context as _, Result, anyhow};
 use winit::dpi::PhysicalSize;
@@ -187,6 +187,14 @@ pub(crate) struct Canvas {
     pub(crate) preview: egui::TextureId,
 }
 
+/// The slide tiles' pictures, as egui sees them (FB-10b).
+#[derive(Default)]
+pub(crate) struct SlideTiles {
+    generation: u64,
+    pub(crate) source: Option<SourceId>,
+    pub(crate) textures: HashMap<SlideId, egui::TextureId>,
+}
+
 /// The canvas editor's texture, as egui sees it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EditorCanvas {
@@ -269,6 +277,37 @@ impl EguiPainter {
                     };
                     canvases.insert(*id, canvas);
                 }
+            }
+        }
+    }
+
+    /// Keeps the slide tiles' egui textures in step with the render thread.
+    pub(crate) fn sync_slide_tiles(
+        &mut self,
+        gpu: &Gpu,
+        view: Option<&SlideThumbs>,
+        tiles: &mut SlideTiles,
+    ) {
+        if let Some(view) = view
+            && tiles.source == Some(view.source)
+            && tiles.generation == view.generation
+        {
+            return;
+        }
+        for (_, texture) in tiles.textures.drain() {
+            self.renderer.free_texture(&texture);
+        }
+        *tiles = SlideTiles::default();
+        if let Some(view) = view {
+            tiles.source = Some(view.source);
+            tiles.generation = view.generation;
+            for (slide, texture) in &view.slides {
+                let id = self.renderer.register_native_texture(
+                    &gpu.device,
+                    texture,
+                    wgpu::FilterMode::Linear,
+                );
+                tiles.textures.insert(*slide, id);
             }
         }
     }
@@ -1073,10 +1112,47 @@ mod tests {
             serde_json::json!({"type":"slideshow.slide_update","source":source,
             "slide":slide,"name":"Welcome","time":{"ms":10000}}),
         );
+        // FB-10b: the slides as tiles, drawn by the render thread.
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::SlideThumbs(Some(
+                show_id,
+            )))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while render
+            .slide_thumbs
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|t| t.slides.len() < 2)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Text arrives from the text thread and redraws the tiles.
+        std::thread::sleep(Duration::from_millis(700));
+        let tiles = render.slide_thumbs.lock().unwrap().clone();
+        assert_eq!(
+            tiles.as_ref().map(|t| t.slides.len()),
+            Some(2),
+            "a tile per slide"
+        );
+        let mut slide_tiles = super::SlideTiles::default();
+        painter
+            .borrow_mut()
+            .sync_slide_tiles(&gpu, tiles.as_ref(), &mut slide_tiles);
         if let Some(w) = workspace.workspace.as_mut() {
             w.select_slide_for_test(show_id, slide);
+            w.slide_tiles = slide_tiles
+                .source
+                .map(|source| (source, slide_tiles.textures.clone()));
         }
         show(&mut workspace, &mut new_updates(), "slideshow-slides");
+        render
+            .sender()
+            .send(probs_render::thread::RenderMessage::SlideThumbs(None))
+            .unwrap();
         let edited = probs_render::thread::EditTarget::Slide(show_id, slide);
         render
             .sender()
