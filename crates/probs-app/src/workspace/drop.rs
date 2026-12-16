@@ -1,15 +1,17 @@
 //! Files dropped from Finder (FB-27). Each image, video or sound file becomes
 //! an element and a folder becomes a slideshow, referenced by path (never
 //! copied). Dropped on a scene (its row, its LAYERS or the canvas editor)
-//! they are added on top as layers; dropped on the Elements tab they become
-//! library elements only. One drop is one `batch`, so one undo step.
+//! they are added on top as layers; dropped on a designed slide in the
+//! canvas editor, on top of its layers (FB-10; folders are skipped there,
+//! a slideshow cannot go on a slide); dropped on the Elements tab they
+//! become library elements only. One drop is one `batch`, so one undo step.
 
 use std::path::{Path, PathBuf};
 
 use egui::{Rect, Stroke, StrokeKind};
 use probs_core::Reply;
 use probs_core::command::{Command, Ref};
-use probs_core::ids::{ItemId, SceneId, ScreenId, SourceId};
+use probs_core::ids::{ItemId, SceneId, ScreenId, SlideId, SourceId};
 use probs_core::model::SourceKind;
 
 use super::{FileKind, Workspace, new_slideshow};
@@ -21,6 +23,8 @@ use crate::theme::palette;
 pub(crate) enum DropTarget {
     /// On top of a scene on a screen, as new layers (and elements).
     Scene(ScreenId, SceneId),
+    /// On top of a designed slide, as new layers (and elements).
+    Slide(SourceId, SlideId),
     /// The Elements library only.
     Library,
 }
@@ -60,10 +64,25 @@ pub(crate) fn drop_commands(paths: &[PathBuf], target: DropTarget) -> (Vec<Comma
             skipped += 1;
             continue;
         };
+        if matches!(
+            (target, &kind),
+            (DropTarget::Slide(..), SourceKind::Slideshow(_))
+        ) {
+            skipped += 1;
+            continue;
+        }
         commands.push(match target {
             DropTarget::Scene(screen, scene) => Command::ItemCreate {
                 screen: Ref::from(screen),
                 scene: Ref::from(scene),
+                kind,
+                name: Some(name),
+                props: None,
+                transform: None,
+            },
+            DropTarget::Slide(source, slide) => Command::SlideshowItemCreate {
+                source: Ref::from(source),
+                slide,
                 kind,
                 name: Some(name),
                 props: None,
@@ -162,6 +181,13 @@ impl Workspace {
                 let created: Vec<ItemId> = created_ids(reply);
                 self.select_layers(screen, scene, created);
             }
+            DropTarget::Slide(..) => {
+                let created: Vec<ItemId> = created_ids(reply);
+                if let Some(last) = created.last() {
+                    self.selected_item = Some(*last);
+                    self.selected_source = None;
+                }
+            }
             DropTarget::Library => {
                 let created: Vec<SourceId> = created_ids(reply);
                 if let Some(last) = created.last() {
@@ -205,7 +231,7 @@ mod tests {
         let folder = dir.file_name().unwrap().to_string_lossy().into_owned();
         assert!(matches!(
             &kinds[4],
-            Some((n, SourceKind::Slideshow { folder: Some(f), .. })) if *n == folder && *f == dir
+            Some((n, SourceKind::Slideshow(show))) if *n == folder && show.folders().eq([dir.as_path()])
         ));
         let screen = ScreenId::new();
         let scene = SceneId::new();
@@ -215,6 +241,15 @@ mod tests {
             commands
                 .iter()
                 .all(|c| matches!(c, Command::ItemCreate { .. }))
+        );
+        // On a slide: no slideshow (the folder is skipped).
+        let slide = DropTarget::Slide(SourceId::new(), SlideId::new());
+        let (commands, skipped) = drop_commands(&paths, slide);
+        assert_eq!((commands.len(), skipped), (3, 2));
+        assert!(
+            commands
+                .iter()
+                .all(|c| matches!(c, Command::SlideshowItemCreate { .. }))
         );
         let (commands, _) = drop_commands(&paths, DropTarget::Library);
         assert!(

@@ -487,10 +487,8 @@ fn spacing_x(ui: &egui::Ui) -> f32 {
     ui.spacing().item_spacing.x
 }
 
-/// A file (or for a slideshow, a folder) for a theme.
+/// A file for a theme (images and videos only: themes change nothing on a
+/// slideshow, FB-10).
 fn pick_theme_file(kind: &SourceKind) -> Option<std::path::PathBuf> {
-    match kind {
-        SourceKind::Slideshow { .. } => rfd::FileDialog::new().pick_folder(),
-        _ => FileKind::of(kind).and_then(|(_, kind)| pick_media(kind)),
-    }
+    FileKind::of(kind).and_then(|(_, kind)| pick_media(kind))
 }

@@ -1,6 +1,6 @@
 //! The remote's page: scenes and Transition All, themes, Lyrics and Bible
-//! as two tabs (each with its playlist and slides to tap), timers and stage
-//! messages. On an iPad two columns: scenes, timers and messages left, the
+//! as two tabs (each with its playlist and slides to tap), slideshows,
+//! timers and stage messages. On an iPad two columns: scenes, timers and messages left, the
 //! tabs right. On a phone one, with the tabs before timers (`style.css`).
 
 use leptos::prelude::*;
@@ -29,6 +29,7 @@ pub fn App() -> impl IntoView {
                         </button>
                     </Show>
                     <Themes/>
+                    <Slideshows/>
                     <Timers/>
                     <Messages/>
                 </div>
@@ -429,6 +430,97 @@ fn Themes() -> impl IntoView {
                 </div>
             </section>
         </Show>
+    }
+}
+
+/// Each slideshow (FB-10): previous, play or pause, next, and its slides to
+/// tap; the one shown is lit while the slideshow is on air.
+#[component]
+fn Slideshows() -> impl IntoView {
+    let link = link();
+    let shows = Memo::new(move |_| {
+        link.status.with(|s| {
+            s.slideshows
+                .iter()
+                .map(|show| (show.id.clone(), show.name.clone()))
+                .collect::<Vec<_>>()
+        })
+    });
+    view! {
+        <Show when=move || !shows.with(Vec::is_empty)>
+            <section class="slideshows">
+                <h2>"SLIDESHOWS"</h2>
+                <For each=move || shows.get() key=|s| s.clone() let:s>
+                    <SlideshowCard id=s.0 name=s.1/>
+                </For>
+            </section>
+        </Show>
+    }
+}
+
+#[component]
+fn SlideshowCard(id: String, name: String) -> impl IntoView {
+    let link = link();
+    let find = id.clone();
+    let show = Memo::new(move |_| {
+        link.status
+            .with(|s| s.slideshows.iter().find(|show| show.id == find).cloned())
+    });
+    let playing = move || show.with(|s| s.as_ref().is_some_and(|s| s.playing));
+    let (previous, toggle, next) = (id.clone(), id.clone(), id.clone());
+    let slides = Memo::new(move |_| {
+        show.with(|s| {
+            s.as_ref()
+                .map(|s| {
+                    s.slides
+                        .iter()
+                        .map(|sl| sl.name.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+    });
+    view! {
+        <div class="card slideshow" class:on-air=move || show.with(|s| s.as_ref().is_some_and(|s| s.on_air))>
+            <div class="what">
+                <span class="name">{name}</span>
+                <span class="shown">
+                    {move || show.with(|s| {
+                        s.as_ref()
+                            .and_then(|s| s.slide.and_then(|i| s.slides.get(i)).map(|sl| sl.name.clone()))
+                            .unwrap_or_default()
+                    })}
+                </span>
+            </div>
+            <div class="row">
+                <button on:click=move |_| link::send(json!({"type": "slideshow.previous", "source": previous}))>"◀ Prev"</button>
+                <button class:running=playing on:click=move |_| {
+                    let kind = if playing() { "slideshow.pause" } else { "slideshow.play" };
+                    link::send(json!({"type": kind, "source": toggle}));
+                }>{move || if playing() { "Pause" } else { "Play" }}</button>
+                <button class="next" on:click=move |_| link::send(json!({"type": "slideshow.next", "source": next}))>"Next ▶"</button>
+            </div>
+            <div class="chips">
+                {move || {
+                    slides
+                        .get()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, slide)| {
+                            let source = id.clone();
+                            let shown = move || show.with(|s| s.as_ref().is_some_and(|s| s.slide == Some(i)));
+                            let tap = slide.clone();
+                            view! {
+                                <button class="chip" class:on-air=shown
+                                    on:click=move |_| link::send(json!({"type": "slideshow.go_to", "source": source, "name": tap}))>
+                                    {slide}
+                                </button>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </div>
+        </div>
     }
 }
 

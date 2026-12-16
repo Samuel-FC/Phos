@@ -8,8 +8,12 @@
 //! photos costs a handful of textures.
 //!
 //! Videos (M2-06) get one player per source while a scene with them is on a
-//! program, a preview or fading out; the player follows the video's
-//! position in the live state.
+//! program, a preview or fading out (or a slide with them is shown or next,
+//! FB-10); the player follows the video's position in the live state.
+//!
+//! What only this side knows about slideshows (how many images a folder
+//! slide has, how long an until-its-video-ends slide's video plays) is
+//! reported to the engine with `slideshow.facts`.
 //!
 //! Live inputs (M7, [`crate::inputs`]), NDI outputs ([`crate::ndi_out`]) and
 //! DeckLink outputs ([`crate::decklink`])
@@ -20,11 +24,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use probs_core::Snapshot;
 use probs_core::clock;
+use probs_core::command::Ref;
 use probs_core::ids::{OutputId, ScreenId, SourceId, ThemeId};
-use probs_core::live::LiveState;
+use probs_core::live::{LiveState, SlideFacts};
 use probs_core::model::{Project, SourceKind};
+use probs_core::slideshow::{SlideContent, SlideTime};
+use probs_core::{Command, Origin, Snapshot};
 use probs_media::video::PlayheadFn;
 use probs_media::{Listing, Playhead, SlideFolders, VideoEvent, VideoOpener, VideoPlayer};
 use probs_platform_macos::audio::AudioDevice;
@@ -161,6 +167,9 @@ impl Media {
             .spawn(move || {
                 let mut last_images = BTreeSet::new();
                 let mut last_folders = BTreeSet::new();
+                // The length of each video seen, so a slide keeps its time
+                // after its player stops.
+                let mut lengths = HashMap::new();
                 loop {
                     let (Some(loader), Some(folders)) =
                         (weak_loader.upgrade(), weak_folders.upgrade())
@@ -184,6 +193,13 @@ impl Media {
                         last_images = images;
                     }
                     players.follow(&snap);
+                    report_slide_facts(
+                        &follower,
+                        &snap,
+                        &folders.listings(),
+                        &players,
+                        &mut lengths,
+                    );
                     let changed = inputs.follow(&snap)
                         | ndi_outputs.follow(&snap)
                         | decklink_outputs.follow(&snap);
@@ -408,17 +424,92 @@ fn shown_videos(project: &Project, live: &LiveState) -> BTreeMap<(SourceId, Them
                     shown.insert((item.source, key), path.clone());
                 }
             }
+            // The videos of the slides shown and the next one (FB-10;
+            // themes change nothing on a slide).
+            for item in probs_core::live::slide_layers(project, live, &instance.items, now, true) {
+                if let Some(SourceKind::Video { path, .. }) =
+                    project.sources.get(&item.source).map(|s| &s.kind)
+                {
+                    shown.insert((item.source, ThemeId::DEFAULT), path.clone());
+                }
+            }
         }
     }
     shown
 }
 
+/// Tells the engine what changed in what only the media side knows about
+/// each slideshow (FB-10): the images in its folder slides, and how long
+/// the first video of each until-its-video-ends slide plays (trimmed).
+fn report_slide_facts(
+    engine: &EngineHandle,
+    snap: &Snapshot,
+    folders: &HashMap<PathBuf, Listing>,
+    players: &Players,
+    lengths: &mut HashMap<(SourceId, PathBuf), u64>,
+) {
+    let project = &snap.project;
+    {
+        let statuses = players
+            .statuses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for ((id, _), (path, _)) in &players.playing {
+            if let Some(PlayStatus::Ready { duration_ms }) = statuses.get(id) {
+                lengths.insert((*id, path.clone()), *duration_ms);
+            }
+        }
+    }
+    for source in project.sources.values() {
+        let SourceKind::Slideshow(show) = &source.kind else {
+            continue;
+        };
+        let mut facts = SlideFacts::default();
+        for slide in &show.slides {
+            match &slide.content {
+                SlideContent::Folder { folder } => {
+                    let count = folders.get(folder).map_or(0, |l| l.len());
+                    facts.images.insert(slide.id, count);
+                }
+                SlideContent::Designed { items }
+                    if matches!(slide.time, SlideTime::UntilVideoEnds) =>
+                {
+                    let length = items.iter().filter(|i| i.visible).find_map(|item| {
+                        let SourceKind::Video { path, playback, .. } =
+                            &project.sources.get(&item.source)?.kind
+                        else {
+                            return None;
+                        };
+                        let duration = lengths.get(&(item.source, path.clone()))?;
+                        Some(playback.length(*duration))
+                    });
+                    if let Some(ms) = length.filter(|ms| *ms > 0) {
+                        facts.video_ms.insert(slide.id, ms);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let known = snap.live.slide_facts.get(&source.id);
+        if known.unwrap_or(&SlideFacts::default()) != &facts {
+            engine.send(
+                Command::SlideshowFacts {
+                    source: Ref::from(source.id),
+                    facts,
+                },
+                Origin::Internal,
+            );
+        }
+    }
+}
+
 /// Where a video or audio element should be, from the live state: what its
-/// picture and sound players follow.
+/// picture and sound players follow. A video on a slide counts from when
+/// its slide came up (FB-10).
 pub(crate) fn playhead(engine: EngineHandle, id: SourceId) -> PlayheadFn {
     Box::new(move || {
         let snap = engine.snapshot();
-        let state = snap.live.media(id);
+        let state = probs_core::live::media_state(&snap.project, &snap.live, id, clock::now_ms());
         let mut head = Playhead {
             media_ms: state.media_ms(clock::now_ms()),
             playing: state.playing,

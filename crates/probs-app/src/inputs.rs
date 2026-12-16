@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use probs_core::Snapshot;
 use probs_core::clock;
-use probs_core::ids::{SceneId, ScreenId, SourceId, ThemeId};
+use probs_core::ids::{SourceId, ThemeId};
 use probs_core::live::LiveState;
 use probs_core::model::{Project, SourceKind};
 use probs_media::VideoFrame;
@@ -40,7 +40,7 @@ use probs_media::live::{
 use probs_ndi_sys::{LoadError, Ndi, Received};
 use probs_platform_macos::audio::{self as mac_audio, AudioDevice, InputStream};
 use probs_platform_macos::permissions::{self, Permission, Status};
-use probs_render::thread::{Editor, RenderMessage};
+use probs_render::thread::{EditTarget, Editor, RenderMessage};
 
 /// How long a failed or lost input waits before it is tried again.
 const RETRY: Duration = Duration::from_secs(2);
@@ -239,7 +239,7 @@ impl Inputs {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|e| (e.screen, e.scene));
+            .map(|e| e.target);
         let shown = shown_sources(&snap.project, &snap.live, editor);
 
         // Only a change to the picture restarts an input; its sound
@@ -670,33 +670,45 @@ fn placed_inputs(project: &Project) -> BTreeMap<SourceId, SourceKind> {
 fn shown_sources(
     project: &Project,
     live: &LiveState,
-    editor: Option<(ScreenId, SceneId)>,
+    editor: Option<EditTarget>,
 ) -> HashSet<SourceId> {
     let now = clock::now_ms();
     let mut shown = HashSet::new();
+    let mut add = |items: &[probs_core::model::SceneItem]| {
+        shown.extend(items.iter().filter(|i| i.visible).map(|i| i.source));
+        // The layers of the slides shown and the next one (FB-10).
+        shown.extend(
+            probs_core::live::slide_layers(project, live, items, now, true)
+                .into_iter()
+                .map(|i| i.source),
+        );
+    };
     for screen in &project.screens {
         let slot = live.screen(screen.id);
         let from = slot
             .transition
             .filter(|t| t.progress(now) < 1.0)
             .and_then(|t| t.from);
-        let edited = editor
-            .filter(|(s, _)| *s == screen.id)
-            .map(|(_, scene)| scene);
+        let edited = match editor {
+            Some(EditTarget::Scene(s, scene)) if s == screen.id => Some(scene),
+            _ => None,
+        };
         for scene in [slot.program, slot.preview, from, edited]
             .into_iter()
             .flatten()
         {
             if let Some(instance) = screen.instances.get(&scene) {
-                shown.extend(
-                    instance
-                        .items
-                        .iter()
-                        .filter(|i| i.visible)
-                        .map(|i| i.source),
-                );
+                add(&instance.items);
             }
         }
+    }
+    // A slide in the canvas editor shows its live inputs.
+    if let Some(EditTarget::Slide(source, slide)) = editor
+        && let Some(probs_core::model::SourceKind::Slideshow(show)) =
+            project.sources.get(&source).map(|s| &s.kind)
+        && let Some(slide) = show.slide(slide)
+    {
+        shown.extend(slide.items().iter().filter(|i| i.visible).map(|i| i.source));
     }
     shown
 }
@@ -932,7 +944,7 @@ mod tests {
             .find(|s| s.name == "Camera")
             .map(|s| s.id);
         assert!(!shown_sources(&snap.project, &snap.live, None).contains(&id));
-        let editing = camera.map(|scene| (screen, scene));
+        let editing = camera.map(|scene| EditTarget::Scene(screen, scene));
         assert!(shown_sources(&snap.project, &snap.live, editing).contains(&id));
         run(r#"{"type":"scene.take","scene":"Camera"}"#);
         let snap = handle.snapshot();

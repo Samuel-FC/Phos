@@ -65,6 +65,21 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 	}
 	const timer = listField('timer', 'Timer', status.timers)
 	const message = listField('message', 'Message', status.messages)
+	const slideshows = status.slideshows ?? []
+	const slideshow = listField('slideshow', 'Slideshow', slideshows)
+	// Every slide name once, for the dropdown; another can be typed.
+	const slideNames = [...new Set(slideshows.flatMap((s) => s.slides.map((sl) => sl.name)))]
+	const slide: CompanionInputFieldDropdown = {
+		id: 'slide',
+		type: 'dropdown',
+		label: 'Slide',
+		choices: slideNames.map((name) => ({ id: name, label: name })),
+		default: slideNames[0] ?? '',
+		allowCustom: true,
+		minChoicesForSearch: 8,
+		tooltip: 'A slide by its name in the slideshow (a folder slide is named after its folder).',
+	}
+	const show = (options: Options) => ({ source: str(options, 'slideshow') })
 	const position: SomeCompanionActionInputField = {
 		id: 'position',
 		type: 'number',
@@ -255,6 +270,43 @@ export function actionDefinitions(self: ProbsInstance, status: Status): Companio
 				{ id: 'seconds', type: 'number', label: 'Seconds (negative takes off)', default: 60, min: -35999, max: 35999, asInteger: true },
 			],
 			callback: async ({ options }) => send({ type: 'timer.adjust', timer: str(options, 'timer'), seconds: num(options, 'seconds') }),
+		},
+		slideshow_next: {
+			name: 'Slideshow: next slide',
+			options: [slideshow],
+			callback: async ({ options }) => send({ type: 'slideshow.next', ...show(options) }),
+		},
+		slideshow_previous: {
+			name: 'Slideshow: previous slide',
+			options: [slideshow],
+			callback: async ({ options }) => send({ type: 'slideshow.previous', ...show(options) }),
+		},
+		slideshow_go_to: {
+			name: 'Slideshow: show slide by name',
+			description: 'Shows the slide with this name (for a folder slide, its first image), on every screen.',
+			options: [slideshow, slide],
+			callback: async ({ options }) => send({ type: 'slideshow.go_to', ...show(options), name: str(options, 'slide') }),
+		},
+		slideshow_play: {
+			name: 'Slideshow: play (move on by itself)',
+			options: [slideshow],
+			callback: async ({ options }) => send({ type: 'slideshow.play', ...show(options) }),
+		},
+		slideshow_pause: {
+			name: 'Slideshow: pause (stay on the slide shown)',
+			options: [slideshow],
+			callback: async ({ options }) => send({ type: 'slideshow.pause', ...show(options) }),
+		},
+		slideshow_toggle: {
+			name: 'Slideshow: play or pause',
+			options: [slideshow],
+			callback: async ({ options }) => {
+				const wanted = str(options, 'slideshow')
+				const found = (self.status.slideshows ?? []).find(
+					(s) => s.id === wanted || s.name.toLowerCase() === wanted.toLowerCase(),
+				)
+				await send({ type: found?.playing ? 'slideshow.pause' : 'slideshow.play', source: wanted })
+			},
 		},
 		message_show: {
 			name: 'Stage message: show',

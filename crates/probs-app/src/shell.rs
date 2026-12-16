@@ -16,7 +16,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Theme, Window, WindowId};
 
 use probs_api::{ApiConfig, ApiHost, ApiServer};
-use probs_core::ids::{SceneId, ScreenId};
+use probs_core::ids::ScreenId;
 use probs_core::model::Project;
 use probs_core::persist::{self, Recovery};
 use probs_core::{Engine, EngineConfig, EngineHandle, FileOp};
@@ -93,7 +93,7 @@ struct ControlWindow {
     canvases: HashMap<ScreenId, Canvas>,
     editor: Option<EditorCanvas>,
     /// The scene the render thread was last asked to draw for the editor.
-    editor_sent: Option<(ScreenId, SceneId)>,
+    editor_sent: Option<probs_render::thread::EditTarget>,
     gpu: Gpu,
     surface: WindowSurface,
     painter: EguiPainter,
@@ -392,7 +392,7 @@ impl App {
                 .clone();
             w.painter
                 .sync_editor(&w.gpu, editor.as_ref(), &mut w.editor);
-            workspace.editor_canvas = w.editor.map(|e| (e.screen, e.scene, e.texture));
+            workspace.editor_canvas = w.editor.map(|e| (e.target, e.texture));
             workspace.render_stats = render
                 .stats
                 .lock()
