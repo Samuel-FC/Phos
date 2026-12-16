@@ -42,6 +42,7 @@ serde_json.workspace = true
 tracing.workspace = true
 # Text from a URL (FB-38), as the updater fetches.
 ureq.workspace = true
+jiff.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

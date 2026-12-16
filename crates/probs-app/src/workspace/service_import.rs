@@ -8,6 +8,7 @@
 //! references, the readings are ticked; quotes and mentions can be ticked
 //! too. Passages are read in the translation in use, like + Passage.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use egui::{Align, Layout, RichText, vec2};
@@ -18,7 +19,9 @@ use probs_lyrics::SongSummary;
 
 use super::Workspace;
 use crate::i18n::{t, tf};
-use crate::integrations::{self, App, BibleRef, Failure, Job, Service, Setlist, SharedAddresses};
+use crate::integrations::{
+    self, App, BibleRef, Failure, Found, Job, Service, Setlist, SharedAddresses,
+};
 use crate::theme::palette;
 
 /// A list being fetched, fetched, or not.
@@ -82,11 +85,41 @@ pub(super) struct SetlistImport {
     /// This Mac's song for each of the picked setlist's songs, and the
     /// setlist and library revision that was worked out for.
     matched: Option<Matched>,
+    /// Songs picked by hand: (setlist, song number) → the song, or `None`:
+    /// not imported.
+    by_hand: HashMap<(i64, usize), Option<SongSummary>>,
+    /// The song whose library search is open, and what is typed in it.
+    search: Option<(usize, String)>,
+    /// The search field takes the keyboard next frame.
+    focus_search: bool,
 }
 
 /// A setlist's songs as found in this Mac's library, and what that was
 /// worked out for: the setlist and the library revision.
-type Matched = ((i64, u64), Vec<Option<SongSummary>>);
+type Matched = ((i64, u64), Vec<Found>);
+
+/// What a setlist song becomes.
+enum Pick<'a> {
+    Exact(&'a SongSummary),
+    /// The closest title: to be checked.
+    Close(&'a SongSummary),
+    ByHand(&'a SongSummary),
+    /// Not imported, by hand.
+    Skipped,
+    Missing,
+}
+
+impl SetlistImport {
+    fn pick<'a>(&'a self, list: i64, n: usize, found: &'a Found) -> Pick<'a> {
+        match (self.by_hand.get(&(list, n)), found) {
+            (Some(Some(song)), _) => Pick::ByHand(song),
+            (Some(None), _) => Pick::Skipped,
+            (None, Found::Exact(song)) => Pick::Exact(song),
+            (None, Found::Close(song)) => Pick::Close(song),
+            (None, Found::Missing) => Pick::Missing,
+        }
+    }
+}
 
 /// The Vertaling window.
 pub(super) struct SermonImport {
@@ -128,6 +161,9 @@ impl Workspace {
             lists: fetch_setlists(ctx, &self.addresses),
             chosen: None,
             matched: None,
+            by_hand: HashMap::new(),
+            search: None,
+            focus_search: false,
         });
     }
 
@@ -142,14 +178,20 @@ impl Workspace {
         });
     }
 
-    /// Both import windows; Esc closes them.
+    /// Both import windows; Esc closes a song's library search, or else
+    /// the windows.
     pub(super) fn import_windows(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         if (self.setlist_import.is_some() || self.sermon_import.is_some())
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
-            self.setlist_import = None;
-            self.sermon_import = None;
-            return;
+            match &mut self.setlist_import {
+                Some(view) if view.search.is_some() => view.search = None,
+                _ => {
+                    self.setlist_import = None;
+                    self.sermon_import = None;
+                    return;
+                }
+            }
         }
         self.setlist_window(ctx, snap);
         self.sermon_window(ctx, snap);
@@ -263,62 +305,205 @@ impl Workspace {
                         .unwrap_or_default();
                     view.matched = Some((key, integrations::match_songs(&list.songs, &library)));
                 }
-                let matched = view
-                    .matched
-                    .as_ref()
-                    .map(|(_, m)| m.as_slice())
-                    .unwrap_or_default();
-                egui::ScrollArea::vertical()
-                    .id_salt("voordienst-songs")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if list.songs.is_empty() {
-                            ui.label(RichText::new(t("import-no-songs")).color(palette::TEXT_DIM));
-                        }
-                        for (n, (song, found)) in list.songs.iter().zip(matched).enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("{}", n + 1))
-                                        .small()
-                                        .color(palette::TEXT_DIM),
-                                );
-                                match found {
-                                    Some(found) => {
-                                        let label = ui.label(&found.title);
-                                        if found.title != song.title {
-                                            label.on_hover_text(tf(
-                                                "import-song-as",
-                                                &[("title", &song.title)],
-                                            ));
-                                        }
-                                    }
-                                    None => {
-                                        ui.label(RichText::new(&song.title).color(palette::WARN));
-                                        ui.label(
-                                            RichText::new(t("import-song-missing"))
-                                                .small()
-                                                .color(palette::WARN),
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                    });
+                self.setlist_songs_ui(ui, view, list);
             });
         });
         let Some(list) = view.chosen.and_then(|id| lists.iter().find(|l| l.id == id)) else {
             return Outcome::Stay;
         };
-        let found: Vec<String> = view
+        let matched = view
             .matched
             .as_ref()
-            .map(|(_, m)| m.iter().flatten().map(|s| s.id.to_string()).collect())
+            .map(|(_, m)| m.as_slice())
             .unwrap_or_default();
-        let summary = tf(
+        let mut items = Vec::new();
+        let mut close = false;
+        for (n, found) in matched.iter().enumerate() {
+            match view.pick(list.id, n, found) {
+                Pick::Exact(song) | Pick::ByHand(song) => items.push(song.id.to_string()),
+                Pick::Close(song) => {
+                    close = true;
+                    items.push(song.id.to_string());
+                }
+                Pick::Skipped | Pick::Missing => {}
+            }
+        }
+        let mut summary = tf(
             "import-songs-found",
-            &[("count", &found.len()), ("total", &list.songs.len())],
+            &[("count", &items.len()), ("total", &list.songs.len())],
         );
-        import_buttons(ui, &summary, found)
+        if close {
+            summary = format!("{summary} {}", t("import-songs-close"));
+        }
+        import_buttons(ui, &summary, items)
+    }
+
+    /// The picked setlist's songs: what each becomes, with Change… to pick
+    /// another song from the library (or none).
+    fn setlist_songs_ui(&mut self, ui: &mut egui::Ui, view: &mut SetlistImport, list: &Setlist) {
+        let matched: Vec<Found> = view
+            .matched
+            .as_ref()
+            .map(|(_, m)| m.clone())
+            .unwrap_or_default();
+        egui::ScrollArea::vertical()
+            .id_salt("voordienst-songs")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if list.songs.is_empty() {
+                    ui.label(RichText::new(t("import-no-songs")).color(palette::TEXT_DIM));
+                }
+                for (n, (song, found)) in list.songs.iter().zip(&matched).enumerate() {
+                    let pick = view.pick(list.id, n, found);
+                    let mut change = false;
+                    ui.horizontal_top(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}", n + 1))
+                                .small()
+                                .color(palette::TEXT_DIM),
+                        );
+                        ui.vertical(|ui| {
+                            ui.set_width(270.0);
+                            let voordienst: &dyn std::fmt::Display = &song.title;
+                            let (title, note) = match &pick {
+                                Pick::Exact(found) => (RichText::new(&found.title), None),
+                                Pick::Close(found) => (
+                                    RichText::new(&found.title).color(palette::WARN),
+                                    Some((
+                                        tf("import-close-match", &[("title", voordienst)]),
+                                        palette::WARN,
+                                    )),
+                                ),
+                                Pick::ByHand(found) => (
+                                    RichText::new(&found.title),
+                                    Some((
+                                        tf("import-by-hand", &[("title", voordienst)]),
+                                        palette::TEXT_DIM,
+                                    )),
+                                ),
+                                Pick::Skipped => (
+                                    RichText::new(&song.title)
+                                        .strikethrough()
+                                        .color(palette::TEXT_DIM),
+                                    Some((t("import-song-skipped").to_owned(), palette::TEXT_DIM)),
+                                ),
+                                Pick::Missing => (
+                                    RichText::new(&song.title).color(palette::WARN),
+                                    Some((t("import-song-missing").to_owned(), palette::WARN)),
+                                ),
+                            };
+                            let label = ui.add(egui::Label::new(title).truncate());
+                            if let Pick::Exact(found) = &pick
+                                && found.title != song.title
+                            {
+                                label
+                                    .on_hover_text(tf("import-song-as", &[("title", &song.title)]));
+                            }
+                            if let Some((note, colour)) = note {
+                                ui.add(
+                                    egui::Label::new(RichText::new(note).small().color(colour))
+                                        .truncate(),
+                                );
+                            }
+                        });
+                        let open = view.search.as_ref().is_some_and(|(i, _)| *i == n);
+                        let text = if matches!(pick, Pick::Missing | Pick::Skipped) {
+                            t("import-choose")
+                        } else {
+                            t("import-change")
+                        };
+                        change = ui
+                            .add(egui::Button::selectable(open, RichText::new(text).small()))
+                            .on_hover_text(t("import-change-hint"))
+                            .clicked();
+                    });
+                    if change {
+                        view.search = if view.search.as_ref().is_some_and(|(i, _)| *i == n) {
+                            None
+                        } else {
+                            view.focus_search = true;
+                            Some((n, String::new()))
+                        };
+                    }
+                    if view.search.as_ref().is_some_and(|(i, _)| *i == n) {
+                        self.library_search_ui(ui, view, list.id, n);
+                    }
+                }
+            });
+    }
+
+    /// A song's library search: type, then click a song (or press Enter for
+    /// the first); or don't import the song at all.
+    fn library_search_ui(&self, ui: &mut egui::Ui, view: &mut SetlistImport, list: i64, n: usize) {
+        let Some((_, query)) = &mut view.search else {
+            return;
+        };
+        let mut chosen: Option<Option<Option<SongSummary>>> = None;
+        let mut cancel = false;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let field = ui.add(
+                egui::TextEdit::singleline(query)
+                    .hint_text(t("import-search-library"))
+                    .desired_width(f32::INFINITY),
+            );
+            if std::mem::take(&mut view.focus_search) {
+                field.request_focus();
+            }
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let results = self
+                .library
+                .as_ref()
+                .and_then(|l| l.search(query, 8).ok())
+                .unwrap_or_default();
+            if results.is_empty() {
+                ui.label(
+                    RichText::new(t("import-search-none"))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+            }
+            for song in &results {
+                let mut text = RichText::new(&song.title);
+                if !song.authors.is_empty() {
+                    text = RichText::new(format!("{}  ·  {}", song.title, song.authors));
+                }
+                if ui
+                    .add(egui::Button::selectable(false, text).truncate())
+                    .clicked()
+                {
+                    chosen = Some(Some(Some(song.clone())));
+                }
+            }
+            if entered && let Some(first) = results.first() {
+                chosen = Some(Some(Some(first.clone())));
+            }
+            ui.horizontal(|ui| {
+                if ui.small_button(t("import-dont-import")).clicked() {
+                    chosen = Some(Some(None));
+                }
+                if view.by_hand.contains_key(&(list, n))
+                    && ui.small_button(t("import-back-to-match")).clicked()
+                {
+                    chosen = Some(None);
+                }
+                cancel = ui.small_button(t("cancel")).clicked();
+            });
+        });
+        if cancel {
+            view.search = None;
+        }
+        match chosen {
+            Some(Some(song)) => {
+                view.by_hand.insert((list, n), song);
+                view.search = None;
+            }
+            Some(None) => {
+                view.by_hand.remove(&(list, n));
+                view.search = None;
+            }
+            None => {}
+        }
     }
 
     fn sermon_window(&mut self, ctx: &egui::Context, snap: &Snapshot) {
@@ -386,6 +571,8 @@ impl Workspace {
             return Outcome::Stay;
         }
         let translation = self.translation(snap).unwrap_or_default();
+        let zone = jiff::tz::TimeZone::system();
+        let today = jiff::ZonedDateTime::now().date();
         let mut pick_file: Option<String> = None;
         let height = LIST_HEIGHT;
         // A fixed row: the separator between the columns is as tall as it.
@@ -431,21 +618,42 @@ impl Workspace {
                             for file in &service.files {
                                 let picked =
                                     view.file.as_ref().is_some_and(|(id, _)| *id == file.id);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(12.0);
-                                    if ui
-                                        .add(
-                                            egui::Button::selectable(
-                                                picked,
-                                                RichText::new(&file.name).small(),
-                                            )
-                                            .truncate(),
+                                // When it was uploaded or last changed, so
+                                // last week's sermon is told from the new one.
+                                let changed = file
+                                    .modified
+                                    .as_deref()
+                                    .and_then(|m| integrations::changed(m, &zone, today))
+                                    .map(|(when, days)| {
+                                        tf(
+                                            "import-changed",
+                                            &[("when", &when), ("ago", &ago(days))],
                                         )
-                                        .on_hover_text(&file.name)
-                                        .clicked()
-                                    {
-                                        pick_file = Some(file.id.clone());
-                                    }
+                                    });
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(12.0);
+                                    ui.vertical(|ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::selectable(
+                                                    picked,
+                                                    RichText::new(&file.name).small(),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(&file.name)
+                                            .clicked()
+                                        {
+                                            pick_file = Some(file.id.clone());
+                                        }
+                                        if let Some(changed) = &changed {
+                                            ui.label(
+                                                RichText::new(changed)
+                                                    .size(10.5)
+                                                    .color(palette::TEXT_DIM),
+                                            );
+                                        }
+                                    });
                                 });
                             }
                         }
@@ -524,7 +732,34 @@ impl Workspace {
             }
             view.titled = Some(key);
         }
-        super::section(ui, t("import-references"));
+        let mut tick: Option<bool> = None;
+        ui.horizontal(|ui| {
+            super::section(ui, t("import-references"));
+            if view.rows.is_empty() {
+                return;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button(t("import-readings-only"))
+                    .on_hover_text(t("import-readings-only-hint"))
+                    .clicked()
+                {
+                    tick = Some(false);
+                }
+                if ui
+                    .small_button(t("import-select-all"))
+                    .on_hover_text(t("import-select-all-hint"))
+                    .clicked()
+                {
+                    tick = Some(true);
+                }
+            });
+        });
+        if let Some(all) = tick {
+            for row in &mut view.rows {
+                row.ticked = row.title.is_ok() && (all || row.reference.is_reading());
+            }
+        }
         if view.rows.is_empty() {
             ui.label(RichText::new(t("import-no-references")).color(palette::TEXT_DIM));
             return;
@@ -561,6 +796,15 @@ impl Workspace {
                     });
                 }
             });
+    }
+}
+
+/// "today", "yesterday", "5 days ago".
+fn ago(days: i32) -> String {
+    match days {
+        ..=0 => t("import-today").to_owned(),
+        1 => t("import-yesterday").to_owned(),
+        _ => tf("import-days-ago", &[("count", &days)]),
     }
 }
 
@@ -637,7 +881,7 @@ impl Workspace {
             r#"[{"id":1,"date":"2026-12-20T10:00:00","service_type":"Zondagochtend","leader":"Anna",
                  "songs":[{"position":0,"title":"Morning light"},{"position":1,"title":"Nieuw lied",
                  "original_title":"Één lied"},{"position":2,"title":"Not Here Yet"},
-                 {"position":3,"title":"Evening Hymn"}]},
+                 {"position":3,"title":"Evening Hymns (live)"}]},
                 {"id":2,"date":"2026-12-24T19:30:00","service_type":"Kerstavond","songs":[]}]"#,
         )
         .unwrap_or_default();
@@ -646,6 +890,9 @@ impl Workspace {
             lists: Loading::Ready(lists),
             chosen: Some(1),
             matched: None,
+            by_hand: HashMap::new(),
+            search: Some((2, "e".into())),
+            focus_search: false,
         });
     }
 
@@ -654,8 +901,8 @@ impl Workspace {
     pub(crate) fn open_sermon_import_for_test(&mut self) {
         let services: Vec<Service> = serde_json::from_str(
             r#"[{"id":"id:a","name":"2026-12-20 Zondagochtend","files":[
-                   {"id":"id:f1","name":"Preek De verloren zoon.docx"},
-                   {"id":"id:f2","name":"Kindermoment.pdf"}]},
+                   {"id":"id:f1","name":"Preek De verloren zoon.docx","modified":"2026-12-11T21:14:03Z"},
+                   {"id":"id:f2","name":"Kindermoment.pdf","modified":"2026-12-04T09:02:00Z"}]},
                 {"id":"id:b","name":"2026-12-13 Zondagochtend","files":[]}]"#,
         )
         .unwrap_or_default();
