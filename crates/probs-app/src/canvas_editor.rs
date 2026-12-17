@@ -44,6 +44,9 @@ pub(crate) struct CanvasEditor {
     pub(crate) target: EditTarget,
     pub(crate) safe_areas: bool,
     pub(crate) snapping: bool,
+    /// The scene's canvas Edit Slideshow was opened from: Done and Esc go
+    /// back to it (FB-57).
+    pub(crate) back_to: Option<EditTarget>,
     drag: Option<Drag>,
 }
 
@@ -101,6 +104,7 @@ impl CanvasEditor {
             target,
             safe_areas: false,
             snapping: true,
+            back_to: None,
             drag: None,
         }
     }

@@ -17,19 +17,22 @@ use probs_core::clock;
 use probs_core::command::{Command, Ref};
 use probs_core::ids::{ItemId, SlideId, SourceId};
 use probs_core::live::{LiveState, MIN_SLIDE_MS, SlideStep, slide_index};
-use probs_core::model::{Project, SceneItem, Size, Source, SourceKind};
+use probs_core::model::{
+    Project, SceneItem, Size, Source, SourceKind, TransitionKind, TransitionSpec,
+};
 use probs_core::slideshow::{Slide, SlideContent, SlideTime, Slideshow};
 use probs_media::MediaStatus;
 use probs_render::thread::{EditTarget, MAX_SLIDE_THUMBS};
 
 use super::{
     EditorAction, LAYER_ICONS, Rename, RenameTarget, Workspace, drop, drop_index, drop_target,
-    icons, item_name, item_update, pick_images, section, status_warning, transition_editor,
-    transition_summary,
+    icons, item_name, item_update, pick_images, status_warning,
 };
 use crate::canvas_editor::CanvasEditor;
 use crate::fonts;
 use crate::i18n::{t, tf};
+use crate::kit::{self, IconLook, Num};
+use crate::symbols::Sym;
 use crate::theme::palette;
 
 /// A slide tile's narrowest width, in points: as many as fit go in a row.
@@ -201,99 +204,104 @@ impl Workspace {
             Some(EditTarget::Slide(s, _)) if s == source.id
         );
 
-        // Where it is.
-        match current {
-            Some(step) => {
-                let slide = &show.slides[step.slide];
-                ui.label(tf(
-                    "slideshow-slide",
-                    &[
-                        ("n", &(step.slide + 1)),
-                        ("count", &show.slides.len()),
-                        ("name", &slide_name(slide, step.slide)),
-                    ],
-                ));
-                if let Some(warning) = self.slide_warning(show, slide) {
-                    ui.label(RichText::new(warning).small().color(palette::WARN));
-                }
-            }
-            None => {
-                let why = if show.slides.is_empty() {
-                    t("slideshow-no-slides")
-                } else {
-                    t("slideshow-nothing")
+        // FB-56: one SLIDESHOW section: the controls as icons, then its
+        // settings in labelled rows.
+        kit::section(ui, "slideshow", t("kind-slideshow"), true, |ui| {
+            kit::row(ui, None, t("slideshow-now"), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let look = IconLook {
+                    filled: true,
+                    size: vec2(28.0, 22.0),
+                    enabled: !steps.is_empty(),
+                    ..IconLook::default()
                 };
-                ui.label(RichText::new(why).small().color(palette::WARN));
-            }
-        }
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(!steps.is_empty(), |ui| {
-                if ui.button(t("slideshow-previous")).clicked() {
+                if kit::icon_button_with(ui, Sym::Previous, t("slideshow-previous"), look).clicked()
+                {
                     self.run(Command::SlideshowPrevious { source: id.clone() });
                 }
-                let (label, command) = if state.playing {
+                let (sym, label, command) = if state.playing {
                     (
+                        Sym::Pause,
                         t("slideshow-pause"),
                         Command::SlideshowPause { source: id.clone() },
                     )
                 } else {
                     (
+                        Sym::Play,
                         t("slideshow-play"),
                         Command::SlideshowPlay { source: id.clone() },
                     )
                 };
-                if ui.button(label).clicked() {
+                if kit::icon_button_with(ui, sym, label, look).clicked() {
                     self.run(command);
                 }
-                if ui.button(t("slideshow-next")).clicked() {
+                if kit::icon_button_with(ui, Sym::Next, t("slideshow-next"), look).clicked() {
                     self.run(Command::SlideshowNext { source: id.clone() });
                 }
+                // Where it is.
+                ui.add_space(4.0);
+                match current {
+                    Some(step) => {
+                        ui.label(
+                            RichText::new(tf(
+                                "slideshow-slide",
+                                &[("n", &(step.slide + 1)), ("count", &show.slides.len())],
+                            ))
+                            .color(palette::TEXT_DIM),
+                        );
+                        if let Some(warning) = self.slide_warning(show, &show.slides[step.slide]) {
+                            kit::icon(ui, Sym::Warning, 12.0, palette::WARN).on_hover_text(warning);
+                        }
+                    }
+                    None => {
+                        let why = if show.slides.is_empty() {
+                            t("slideshow-no-slides")
+                        } else {
+                            t("slideshow-nothing")
+                        };
+                        ui.label(RichText::new(why).small().color(palette::WARN));
+                    }
+                }
             });
+            self.slideshow_settings(ui, source.id, show);
         });
-        if !editing
-            && ui
-                .button(t("edit-slideshow"))
-                .on_hover_text(t("edit-slideshow-hint"))
-                .clicked()
-        {
-            self.edit_slideshow(source.id);
-        }
-        ui.add_space(6.0);
-        self.slideshow_settings(ui, source.id, show);
 
         // The slides (in the slideshow editor while it is open).
         if !editing {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                section(
-                    ui,
-                    &tf("slideshow-slides", &[("count", &show.slides.len())]),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.menu_button(RichText::new("+").strong(), |ui| {
+            let title = tf("slideshow-slides", &[("count", &show.slides.len())]);
+            // The body is drawn after, as the header's + and pencil need
+            // the workspace too.
+            let open = kit::section_with(
+                ui,
+                "slideshow-slides",
+                &title,
+                true,
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let look = IconLook {
+                        size: vec2(22.0, 20.0),
+                        ..IconLook::default()
+                    };
+                    kit::icon_menu(ui, Sym::Plus, t("slide-add-hint"), look, |ui| {
                         self.add_slide_menu(ui, source.id, None, TilePlace::Inspector);
-                    })
-                    .response
-                    .on_hover_text(t("slide-add-hint"));
-                });
-            });
-            if show.slides.is_empty() {
-                ui.label(
-                    RichText::new(t("slideshow-no-slides-hint"))
-                        .small()
-                        .color(palette::TEXT_DIM),
-                );
-            }
-            let shown = current.map(|s| s.slide);
-            // Tiles with their picture (FB-10b), drawn by the render thread
-            // for the slideshow shown here; rows past MAX_SLIDE_THUMBS.
-            self.tiles_shown = Some(source.id);
-            self.slide_tile_grid(ui, source.id, show, shown);
-            for index in MAX_SLIDE_THUMBS..show.slides.len() {
-                self.slide_row(ui, source.id, show, index, shown == Some(index));
+                    });
+                    // FB-56: Edit Slideshow is a pencil by the +.
+                    if kit::icon_button_with(ui, Sym::Pencil, t("edit-slideshow-hint"), look)
+                        .clicked()
+                    {
+                        self.edit_slideshow(source.id);
+                    }
+                },
+                |_| (),
+            )
+            .is_some();
+            if open {
+                self.slide_tiles(ui, source.id, show, current.map(|s| s.slide));
             }
         }
-        self.followed_folders(ui, source.id, show);
+        if editing {
+            self.followed_folders(ui, source.id, show);
+        }
 
         // The selected slide.
         let selected = self
@@ -303,6 +311,32 @@ impl Workspace {
         if let Some(slide) = selected {
             self.slide_settings(ui, source.id, show, slide);
         }
+    }
+
+    /// The SLIDES section's body: the tiles, rows past the first ones, and
+    /// the folders it follows.
+    fn slide_tiles(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: SourceId,
+        show: &Slideshow,
+        shown: Option<usize>,
+    ) {
+        if show.slides.is_empty() {
+            ui.label(
+                RichText::new(t("slideshow-no-slides-hint"))
+                    .small()
+                    .color(palette::TEXT_DIM),
+            );
+        }
+        // Tiles with their picture (FB-10b), drawn by the render thread
+        // for the slideshow shown here; rows past MAX_SLIDE_THUMBS.
+        self.tiles_shown = Some(source);
+        self.slide_tile_grid(ui, source, show, shown);
+        for index in MAX_SLIDE_THUMBS..show.slides.len() {
+            self.slide_row(ui, source, show, index, shown == Some(index));
+        }
+        self.followed_folders(ui, source, show);
     }
 
     /// The folders a slideshow follows: their new images join as slides.
@@ -347,49 +381,58 @@ impl Workspace {
         }
     }
 
-    /// The slide size, the time each slide shows and how slides change.
+    /// The slide size, the time each slide shows and how slides change,
+    /// in labelled rows (FB-56).
     fn slideshow_settings(&mut self, ui: &mut egui::Ui, source: SourceId, show: &Slideshow) {
+        let id = |what: &str| egui::Id::unique(("slideshow", source, what));
+        let width = kit::controls_width(ui.available_width());
         let mut size = show.size;
-        let mut interval = f64::from(show.interval_ms) / 1000.0;
         let mut transition = show.transition;
-        let (mut resized, mut timed, mut changed) = (false, false, false);
-        egui::Grid::new(("slideshow-settings", source))
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label(RichText::new(t("slideshow-size")).color(palette::TEXT_DIM))
-                    .on_hover_text(t("slideshow-size-hint"));
-                ui.horizontal(|ui| {
-                    resized |= ui
-                        .add(egui::DragValue::new(&mut size.width).range(16..=7680))
-                        .changed();
-                    ui.label("×");
-                    resized |= ui
-                        .add(egui::DragValue::new(&mut size.height).range(16..=4320))
-                        .changed();
-                });
-                ui.end_row();
-                ui.label(RichText::new(t("slideshow-interval")).color(palette::TEXT_DIM));
-                timed |= ui
-                    .add(
-                        egui::DragValue::new(&mut interval)
-                            .range(f64::from(MIN_SLIDE_MS) / 1000.0..=3600.0)
-                            .speed(0.1)
-                            .suffix(format!(" {}", t("seconds-unit"))),
-                    )
-                    .changed();
-                ui.end_row();
-                ui.label(RichText::new(t("slideshow-transition")).color(palette::TEXT_DIM));
-                ui.vertical(|ui| changed |= transition_editor(ui, &mut transition));
-                ui.end_row();
-            });
-        if resized || timed || changed {
+        let (mut resized, mut interval, mut changed) = (false, None, false);
+        let pixels = Num::whole(16.0, 7680.0);
+        kit::row(ui, None, t("slideshow-size"), |ui| {
+            let field = ((width - 6.0 * 2.0 - 10.0) / 2.0).floor().min(80.0);
+            if let Some(v) = kit::number(ui, id("w"), f64::from(size.width), &pixels, field) {
+                size.width = v as u32;
+                resized = true;
+            }
+            ui.label(RichText::new("×").color(palette::TEXT_DIM));
+            let tall = Num {
+                max: 4320.0,
+                ..pixels
+            };
+            if let Some(v) = kit::number(ui, id("h"), f64::from(size.height), &tall, field) {
+                size.height = v as u32;
+                resized = true;
+            }
+        });
+        kit::row(ui, None, t("slideshow-interval"), |ui| {
+            let num = seconds_num(f64::from(MIN_SLIDE_MS) / 1000.0, 3600.0);
+            interval = kit::number(
+                ui,
+                id("interval"),
+                f64::from(show.interval_ms) / 1000.0,
+                &num,
+                70.0,
+            );
+        });
+        kit::row(ui, None, t("slideshow-transition"), |ui| {
+            if let Some(kind) = transition_pill(ui, Some(transition.kind), false, width) {
+                if let Some(kind) = kind {
+                    transition.kind = kind;
+                }
+                changed = true;
+            }
+        });
+        changed |= transition_details(ui, id("transition"), &mut transition);
+        if resized || interval.is_some() || changed {
             self.run(Command::SlideshowUpdate {
                 source: Ref::from(source),
                 size: resized.then_some(Size {
                     width: size.width.max(16),
                     height: size.height.max(16),
                 }),
-                interval_ms: timed.then(|| (interval * 1000.0).round() as u32),
+                interval_ms: interval.map(|v| (v * 1000.0).round() as u32),
                 transition: changed.then_some(transition),
             });
         }
@@ -458,11 +501,8 @@ impl Workspace {
         let index = tile.index;
         let slide = &show.slides[index];
         let selected = self.selected_slide == Some((source, slide.id));
-        let caption = 30.0;
-        let (rect, response) = ui.allocate_exact_size(
-            vec2(tile.size.x, tile.size.y + caption),
-            Sense::click_and_drag(),
-        );
+        // FB-56: the number badge only, no name or time under it.
+        let (rect, response) = ui.allocate_exact_size(tile.size, Sense::click_and_drag());
         if self.scroll_to_slide == Some(slide.id) {
             response.scroll_to_me(Some(Align::Center));
             self.scroll_to_slide = None;
@@ -509,33 +549,28 @@ impl Workspace {
             },
         );
         painter.galley(badge.min + vec2(4.0, 1.0), galley, Color32::WHITE);
-        // Its name, and its time or what is wrong with it.
-        let mut name = RichText::new(slide_name(slide, index)).small();
-        if tile.shown || selected {
-            name = name.strong();
+        // What is wrong with it: an amber sign, top right.
+        if let Some(warning) = self.slide_warning(show, slide) {
+            let at = egui::Rect::from_min_size(
+                egui::pos2(picture.right() - 20.0, picture.top() + 4.0),
+                vec2(16.0, 16.0),
+            );
+            painter.rect_filled(at, 3.0, Color32::from_black_alpha(170));
+            crate::symbols::paint(ui.ctx(), &painter, at, Sym::Warning, 11.0, palette::WARN);
+            ui.interact(
+                at,
+                egui::Id::unique(("slide-warning", slide.id)),
+                Sense::hover(),
+            )
+            .on_hover_text(warning);
         }
-        let below =
-            egui::Rect::from_min_max(egui::pos2(rect.left(), picture.bottom() + 2.0), rect.max);
-        let mut caption_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(below)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        caption_ui.spacing_mut().item_spacing.y = 0.0;
-        caption_ui.add(egui::Label::new(name).truncate().selectable(false));
-        let detail = match self.slide_warning(show, slide) {
-            Some(warning) => RichText::new(warning).small().color(palette::WARN),
-            None => RichText::new(time_label(show, slide))
-                .small()
-                .color(palette::TEXT_DIM),
-        };
-        caption_ui.add(egui::Label::new(detail).truncate().selectable(false));
         let hint = match place {
             TilePlace::Inspector => t("slide-row-hint"),
             TilePlace::Editor => t("slide-list-hint"),
         };
         let response = response.on_hover_text(format!(
-            "{} · {}\n{}",
+            "{}\n{} · {}\n{}",
+            tf("slide-number", &[("n", &(index + 1))]),
             content_label(slide),
             time_label(show, slide),
             hint
@@ -848,7 +883,8 @@ impl Workspace {
         }
     }
 
-    /// The selected slide's time, transition and what it is made from.
+    /// The selected slide's own settings (FB-56): how long it shows and
+    /// how it comes in, each a pill with Default first.
     fn slide_settings(
         &mut self,
         ui: &mut egui::Ui,
@@ -859,113 +895,65 @@ impl Workspace {
         let Some(index) = show.slides.iter().position(|s| s.id == slide.id) else {
             return;
         };
-        ui.add_space(8.0);
-        section(
-            ui,
-            &tf(
-                "slide-settings",
-                &[("n", &(index + 1)), ("name", &slide_name(slide, index))],
-            ),
-        );
-        let editing = matches!(
-            self.editor_target(),
-            Some(EditTarget::Slide(s, e)) if s == source && e == slide.id
-        );
-        let mut time = slide.time;
-        let mut own_transition = slide.transition.is_some();
-        let mut transition = show.transition_of(slide);
-        let (mut timed, mut changed) = (false, false);
-        egui::Grid::new(("slide-settings", slide.id))
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label(RichText::new(t("slide-time")).color(palette::TEXT_DIM));
-                ui.vertical(|ui| {
-                    let show_time = tf(
-                        "slide-time-show",
-                        &[(
-                            "seconds",
-                            &format!(
-                                "{} {}",
-                                f64::from(show.interval_ms) / 1000.0,
-                                t("seconds-unit")
-                            ),
-                        )],
-                    );
-                    timed |= ui
-                        .radio_value(&mut time, SlideTime::Show, show_time)
-                        .changed();
-                    let own = matches!(time, SlideTime::Ms(_));
-                    if ui.radio(own, t("slide-time-own")).clicked() && !own {
-                        time = SlideTime::Ms(show.interval_ms);
-                        timed = true;
-                    }
-                    if let SlideTime::Ms(ms) = &mut time {
-                        let mut seconds = f64::from(*ms) / 1000.0;
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut seconds)
-                                    .range(f64::from(MIN_SLIDE_MS) / 1000.0..=3600.0)
-                                    .speed(0.1)
-                                    .suffix(format!(" {}", t("seconds-unit"))),
-                            )
-                            .changed()
-                        {
-                            *ms = (seconds * 1000.0).round() as u32;
-                            timed = true;
-                        }
-                    }
-                    timed |= ui
-                        .radio_value(&mut time, SlideTime::UntilVideoEnds, t("slide-time-video"))
-                        .on_hover_text(t("slide-time-video-hint"))
-                        .changed();
+        let title = tf("slide-settings", &[("n", &(index + 1))]);
+        let width = kit::controls_width(ui.available_width());
+        let id = |what: &str| egui::Id::unique(("slide", slide.id, what));
+        let mut time = None;
+        let mut transition: Option<Option<TransitionSpec>> = None;
+        kit::section(ui, "slide-settings", &title, true, |ui| {
+            kit::row(ui, None, t("slide-time"), |ui| {
+                let current = match slide.time {
+                    SlideTime::Show => TimeChoice::Default,
+                    SlideTime::UntilVideoEnds => TimeChoice::Video,
+                    SlideTime::Ms(_) => TimeChoice::Custom,
+                };
+                let options = [
+                    (TimeChoice::Default, kit::Seg::Text(t("slide-default"))),
+                    (TimeChoice::Video, kit::Seg::Text(t("slide-time-video"))),
+                    (TimeChoice::Custom, kit::Seg::Text(t("slide-custom"))),
+                ];
+                let picked = kit::segmented(ui, Some(current), &options, Some(width));
+                time = picked.map(|choice| match choice {
+                    TimeChoice::Default => SlideTime::Show,
+                    TimeChoice::Video => SlideTime::UntilVideoEnds,
+                    TimeChoice::Custom => SlideTime::Ms(show.interval_ms),
                 });
-                ui.end_row();
-                ui.label(RichText::new(t("slide-transition")).color(palette::TEXT_DIM));
-                ui.vertical(|ui| {
-                    let show_transition = tf(
-                        "slide-transition-show",
-                        &[("summary", &transition_summary(&show.transition))],
-                    );
-                    if ui.radio(!own_transition, show_transition).clicked() && own_transition {
-                        own_transition = false;
-                        changed = true;
-                    }
-                    if ui
-                        .radio(own_transition, t("slide-transition-own"))
-                        .clicked()
-                        && !own_transition
-                    {
-                        own_transition = true;
-                        changed = true;
-                    }
-                    if own_transition {
-                        changed |= transition_editor(ui, &mut transition);
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new(t("slide-shows")).color(palette::TEXT_DIM));
-                ui.horizontal(|ui| {
-                    let label = ui.add(egui::Label::new(content_label(slide)).truncate());
-                    if let Some(image) = &slide.image {
-                        label.on_hover_text(image.file.display().to_string());
-                    }
-                    if !editing && ui.small_button(t("slide-edit")).clicked() {
-                        self.open_slide_editor(source, slide.id);
-                    }
-                });
-                ui.end_row();
             });
-        if let Some(warning) = self.slide_warning(show, slide) {
-            ui.label(RichText::new(warning).small().color(palette::WARN));
-        }
-        if timed || changed {
+            if let SlideTime::Ms(ms) = slide.time {
+                kit::row(ui, None, "", |ui| {
+                    let num = seconds_num(f64::from(MIN_SLIDE_MS) / 1000.0, 3600.0);
+                    if let Some(v) = kit::number(ui, id("time"), f64::from(ms) / 1000.0, &num, 70.0)
+                    {
+                        time = Some(SlideTime::Ms((v * 1000.0).round() as u32));
+                    }
+                });
+            }
+            kit::row(ui, None, t("slideshow-transition"), |ui| {
+                let current = slide.transition.map(|tr| tr.kind);
+                if let Some(picked) = transition_pill(ui, current, true, width) {
+                    transition = Some(picked.map(|kind| TransitionSpec {
+                        kind,
+                        ..show.transition_of(slide)
+                    }));
+                }
+            });
+            if let Some(mut own) = slide.transition
+                && transition_details(ui, id("transition"), &mut own)
+            {
+                transition = Some(Some(own));
+            }
+            if let Some(warning) = self.slide_warning(show, slide) {
+                ui.label(RichText::new(warning).small().color(palette::WARN));
+            }
+        });
+        if time.is_some() || transition.is_some() {
             self.run(Command::SlideshowSlideUpdate {
                 source: Ref::from(source),
                 slide: slide.id,
                 name: None,
-                time: timed.then_some(time),
-                transition: (changed && own_transition).then_some(transition),
-                show_transition: changed && !own_transition,
+                time,
+                transition: transition.flatten(),
+                show_transition: matches!(transition, Some(None)),
                 content: None,
             });
         }
@@ -1009,20 +997,15 @@ impl Workspace {
         let mut close = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("edit-slideshow-title")).font(fonts::semibold(15.0)));
+            // FB-56/57: slides have numbers, not names; no size here.
             ui.label(
                 RichText::new(format!(
-                    "{} · {} · {}×{}",
+                    "{} · {}",
                     element.name,
                     tf(
                         "slideshow-slide",
-                        &[
-                            ("n", &(index + 1)),
-                            ("count", &show.slides.len()),
-                            ("name", &slide_name(current, index)),
-                        ],
+                        &[("n", &(index + 1)), ("count", &show.slides.len())],
                     ),
-                    show.size.width,
-                    show.size.height
                 ))
                 .color(palette::TEXT_DIM),
             );
@@ -1053,9 +1036,8 @@ impl Workspace {
         let selected = self
             .selected_item
             .filter(|id| items.iter().any(|i| i.id == *id));
+        // FB-57: no help line under the canvas.
         let mut area = ui.available_rect_before_wrap();
-        let footer = egui::Rect::from_min_max(egui::pos2(area.min.x, area.max.y - 18.0), area.max);
-        area.max.y = footer.min.y - 4.0;
         // The left column: the slide's layers, then the slides.
         let column = egui::Rect::from_min_size(area.min, vec2(EDITOR_COLUMN, area.height()));
         area.min.x = column.max.x + 8.0;
@@ -1108,30 +1090,13 @@ impl Workspace {
             }
         }
         self.run_batch(updates);
-        let hint = match selected.and_then(|id| items.iter().find(|i| i.id == id)) {
-            Some(item) => {
-                let t = item.transform;
-                format!(
-                    "X {:.0} · Y {:.0} · {:.0} × {:.0} · {:.1}°",
-                    t.x, t.y, t.width, t.height, t.rotation,
-                )
-            }
-            None => t("edit-canvas-help").to_owned(),
-        };
-        ui.painter().text(
-            footer.left_center(),
-            egui::Align2::LEFT_CENTER,
-            hint,
-            egui::FontId::proportional(11.0),
-            palette::TEXT_DIM,
-        );
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let dragging = self
             .canvas_editor
             .as_ref()
             .is_some_and(CanvasEditor::dragging);
         if close || (escape && !dragging && !ui.ctx().egui_wants_keyboard_input()) {
-            self.canvas_editor = None;
+            self.close_slide_editor();
         }
     }
 
@@ -1367,6 +1332,79 @@ impl Workspace {
             });
         });
     }
+}
+
+/// A slide's Duration pill (FB-56).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimeChoice {
+    Default,
+    Video,
+    Custom,
+}
+
+/// Seconds with one decimal, between `min` and `max`.
+fn seconds_num(min: f64, max: f64) -> Num {
+    Num::whole(min, max).decimals(1).step(0.5).suffix(" s")
+}
+
+/// The Cut · Fade · Dip pill (FB-56), with Default first when `default`
+/// (a slide's). Returns the pick: `Some(None)` is Default.
+fn transition_pill(
+    ui: &mut egui::Ui,
+    current: Option<TransitionKind>,
+    default: bool,
+    width: f32,
+) -> Option<Option<TransitionKind>> {
+    let mut options: Vec<(Option<TransitionKind>, kit::Seg<'_>)> = Vec::new();
+    if default {
+        options.push((None, kit::Seg::Text(t("slide-default"))));
+    }
+    options.extend([
+        (
+            Some(TransitionKind::Cut),
+            kit::Seg::Text(t("transition-cut")),
+        ),
+        (
+            Some(TransitionKind::Fade),
+            kit::Seg::Text(t("transition-fade")),
+        ),
+        (
+            Some(TransitionKind::Dip),
+            kit::Seg::Text(t("transition-dip")),
+        ),
+    ]);
+    kit::segmented(ui, Some(current), &options, Some(width))
+}
+
+/// A transition's Duration row and, for a dip, its Colour row (FB-56).
+fn transition_details(ui: &mut egui::Ui, id: egui::Id, spec: &mut TransitionSpec) -> bool {
+    let mut changed = false;
+    if spec.kind != TransitionKind::Cut {
+        kit::row(ui, None, t("transition-duration"), |ui| {
+            let num = Num::whole(0.05, 10.0).decimals(2).step(0.1).suffix(" s");
+            if let Some(v) = kit::number(
+                ui,
+                id.with("duration"),
+                f64::from(spec.duration_ms) / 1000.0,
+                &num,
+                70.0,
+            ) {
+                spec.duration_ms = (v * 1000.0).round() as u32;
+                changed = true;
+            }
+        });
+    }
+    if spec.kind == TransitionKind::Dip {
+        kit::row(ui, None, t("colour"), |ui| {
+            let mut color = super::to_color32(spec.color);
+            if ui.color_edit_button_srgba(&mut color).changed() {
+                let [r, g, b, _] = color.to_srgba_unmultiplied();
+                spec.color = probs_core::props::Rgba { r, g, b, a: 255 };
+                changed = true;
+            }
+        });
+    }
+    changed
 }
 
 #[cfg(test)]
