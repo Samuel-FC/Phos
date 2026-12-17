@@ -78,7 +78,7 @@ impl App {
 
     /// The token saved in the Keychain, if any.
     pub(crate) fn token(self) -> Option<String> {
-        probs_platform_macos::keychain::integration_token(self.account())
+        crate::secrets::integration_token(self.account())
     }
 
     /// The address and token to call it with.

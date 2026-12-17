@@ -219,6 +219,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-51 | Space as the Transition key | UI/UX | V (v0.10.0-rc.1) | Space = Transition All in Studio mode (no repeat), nothing in Direct; no longer steps slides |
 | FB-52 | Font options | Render Engine | V (v0.10.0-rc.1) | Typeface per family (`font_weight`), `underline`, `strikethrough`; Font group: Family, Typeface, B I U S + size, Colour |
 | FB-53 | Major UI overhaul | UI/UX | W (one release) | Decided 2026-12-17 (REQUIREMENTS, ADR-030): SF Pro, SF Symbols, Mac accent, shared macOS widgets; Inspector (lines, foldable, header, transform, align, scale pill, opacity, dot menu, Element section); one preview height; scene bar; toolbar, dock, column header, status bar, Settings sidebar, menu icons |
+| FB-54 | Keychain prompts while Claude works | Foundation | — (tests only) | The offscreen UI test read the real login Keychain (Voordienst/Vertaling keys, stream key) and each new test build is a new program to macOS, so it asked once per key; tests now use an in-memory key store (`secrets.rs`) |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

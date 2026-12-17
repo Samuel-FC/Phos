@@ -124,7 +124,7 @@ fn key_field(ui: &mut egui::Ui, app: App) {
             .desired_width(200.0),
     );
     if response.lost_focus() && !text.trim().is_empty() {
-        match probs_platform_macos::keychain::set_integration_token(app.account(), &text) {
+        match crate::secrets::set_integration_token(app.account(), &text) {
             Ok(()) => ui.data_mut(|d| {
                 d.insert_temp(saved_id, true);
                 d.remove::<TestSlot>(test_id(app));
@@ -146,7 +146,7 @@ fn key_field(ui: &mut egui::Ui, app: App) {
             .on_hover_text(t("integrations-key-forget-hint"))
             .clicked()
         {
-            probs_platform_macos::keychain::forget_integration_token(app.account());
+            crate::secrets::forget_integration_token(app.account());
             ui.data_mut(|d| {
                 d.insert_temp(saved_id, false);
                 d.remove::<TestSlot>(test_id(app));

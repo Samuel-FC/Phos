@@ -201,7 +201,7 @@ impl Streams {
                     .get(&id)
                     .is_none_or(|tried| tried.elapsed() >= KEY_RETRY);
                 let secret = due
-                    .then(|| probs_platform_macos::keychain::stream_key(&id.to_string()))
+                    .then(|| crate::secrets::stream_key(&id.to_string()))
                     .flatten();
                 let Some(secret) = secret else {
                     if due {
