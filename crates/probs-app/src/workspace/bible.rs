@@ -545,14 +545,7 @@ impl Workspace {
             });
             return;
         };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(passage.title()).strong());
-            ui.label(
-                RichText::new(&passage.translation.name)
-                    .small()
-                    .color(palette::TEXT_DIM),
-            );
-        });
+        // FB-55: no title row above the verses; the playlist names it.
         let slides = passage.slides(bible.split);
         let shown = bible
             .shown

@@ -38,8 +38,10 @@ use crate::decklink::DeckLinkOutStatus;
 use crate::fonts;
 use crate::i18n::{t, tf};
 use crate::inputs::{Devices, InputStatus};
+use crate::kit::{self, IconLook};
 use crate::media::PlayStatus;
 use crate::ndi_out::NdiOutStatus;
+use crate::symbols::Sym;
 use crate::theme::palette;
 use probs_platform_macos::audio::AudioDevice;
 
@@ -81,11 +83,14 @@ pub(crate) enum Tab {
     Elements,
     Lyrics,
     Bible,
+    /// Gone (FB-55): only read from layouts saved before, then dropped.
     Media,
     Timers,
     Audio,
     /// FB-20; added after the others, so saved layouts get it at the end.
     Themes,
+    /// FB-55: stage messages, once half of Timers & Messages.
+    Messages,
 }
 
 impl Tab {
@@ -94,8 +99,9 @@ impl Tab {
             Self::Elements => t("tab-elements"),
             Self::Lyrics => t("tab-lyrics"),
             Self::Bible => t("tab-bible"),
-            Self::Media => t("tab-media"),
+            Self::Media => "",
             Self::Timers => t("tab-timers"),
+            Self::Messages => t("tab-messages"),
             Self::Audio => t("tab-audio"),
             Self::Themes => t("tab-themes"),
         }
@@ -108,8 +114,8 @@ impl Tab {
             Self::Elements => Sym::Elements,
             Self::Lyrics => Sym::Lyrics,
             Self::Bible => Sym::Bible,
-            Self::Media => Sym::Media,
             Self::Timers => Sym::Timer,
+            Self::Messages | Self::Media => Sym::Message,
             Self::Audio => Sym::Audio,
             Self::Themes => Sym::Theme,
         }
@@ -157,8 +163,8 @@ impl Default for WorkspacePrefs {
                 Tab::Elements,
                 Tab::Lyrics,
                 Tab::Bible,
-                Tab::Media,
                 Tab::Timers,
+                Tab::Messages,
                 Tab::Themes,
                 Tab::Audio,
             ]),
@@ -176,11 +182,24 @@ impl WorkspacePrefs {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        // A layout saved before a tab existed gets it (FB-20: Themes).
-        if prefs.dock.find_tab(&Tab::Themes).is_none() {
-            prefs.dock.push_to_first_leaf(Tab::Themes);
-        }
+        prefs.upgrade_dock();
         prefs
+    }
+
+    /// A layout saved before a tab existed gets it (FB-20: Themes; FB-55:
+    /// Messages, after Timers), and the Media tab goes (FB-55).
+    fn upgrade_dock(&mut self) {
+        self.dock.retain_tabs(|tab| *tab != Tab::Media);
+        if self.dock.find_tab(&Tab::Themes).is_none() {
+            self.dock.push_to_first_leaf(Tab::Themes);
+        }
+        if self.dock.find_tab(&Tab::Messages).is_none() {
+            match self.dock.find_tab(&Tab::Timers) {
+                Some(path) => self.dock[path.surface][path.node]
+                    .insert_tab(egui_dock::TabIndex(path.tab.0 + 1), Tab::Messages),
+                None => self.dock.push_to_first_leaf(Tab::Messages),
+            }
+        }
     }
 
     pub(crate) fn save(&self) {
@@ -261,6 +280,8 @@ pub(crate) struct Workspace {
     pub(crate) prefs: WorkspacePrefs,
     selected_item: Option<ItemId>,
     selected_source: Option<SourceId>,
+    /// A timer picked in the Timers tab, shown in the Inspector (FB-55).
+    selected_timer: Option<probs_core::ids::TimerId>,
     /// The inspector's title being renamed (FB-15).
     title_edit: Option<TitleEdit>,
     /// Whether a layer's W and H keep its shape (the chain, FB-53), where
@@ -320,6 +341,10 @@ pub(crate) struct Workspace {
     pub(crate) hover_files_for_test: bool,
     /// A message for the status bar, e.g. a refused command.
     pub(crate) notice: Option<(String, Instant)>,
+    /// "Update to x.y.z" in the toolbar, set by the app each frame (FB-55).
+    pub(crate) update_badge: Option<String>,
+    /// The toolbar's update badge was clicked this frame.
+    pub(crate) update_badge_clicked: bool,
     /// The format Copy Format took (FB-32).
     format: Option<format::CopiedFormat>,
     /// Files from Finder this frame (FB-27).
@@ -373,7 +398,6 @@ pub(crate) struct Workspace {
     /// A picker showed windows this frame: the shell keeps them listed.
     pub(crate) wants_windows: bool,
     /// The timer whose form is open in Timers & Messages.
-    timer_edit: Option<timers::TimerEdit>,
     /// The quick message being typed.
     quick_message: String,
     /// The Themes window (FB-20).
@@ -441,6 +465,8 @@ impl Workspace {
             #[cfg(test)]
             hover_files_for_test: false,
             notice: None,
+            update_badge: None,
+            update_badge_clicked: false,
             format: None,
             files: drop::FileDrop::default(),
             dialog: None,
@@ -465,7 +491,7 @@ impl Workspace {
             devices: Arc::default(),
             ndi_installed: false,
             wants_windows: false,
-            timer_edit: None,
+            selected_timer: None,
             quick_message: String::new(),
             themes: themes::ThemesView::default(),
             meters: audio::Meters::default(),
@@ -559,7 +585,37 @@ impl Workspace {
             Some(editor) if matches!(editor.target, EditTarget::Slide(s, _) if s == source) => {
                 editor.target = target;
             }
+            // From a scene's canvas: Done goes back to it (FB-57).
+            Some(editor) if matches!(editor.target, EditTarget::Scene(..)) => {
+                let back = editor.target;
+                let mut slides = CanvasEditor::new(target);
+                slides.back_to = Some(back);
+                slides.snapping = editor.snapping;
+                slides.safe_areas = editor.safe_areas;
+                self.canvas_editor = Some(slides);
+            }
             _ => self.canvas_editor = Some(CanvasEditor::new(target)),
+        }
+    }
+
+    /// Closes the slideshow editor: back to the scene's canvas it was
+    /// opened from (FB-57), else to the screens.
+    fn close_slide_editor(&mut self) {
+        let back = self.canvas_editor.as_ref().and_then(|e| e.back_to);
+        match back {
+            Some(EditTarget::Scene(screen, scene)) => {
+                let snapping = self.canvas_editor.as_ref().is_none_or(|e| e.snapping);
+                let safe_areas = self.canvas_editor.as_ref().is_some_and(|e| e.safe_areas);
+                self.open_editor(screen, scene);
+                if let Some(editor) = &mut self.canvas_editor {
+                    editor.snapping = snapping;
+                    editor.safe_areas = safe_areas;
+                }
+                self.selected_item = None;
+                self.selected_source = None;
+                self.selected_slide = None;
+            }
+            _ => self.canvas_editor = None,
         }
     }
 
@@ -605,8 +661,17 @@ impl Workspace {
         self.selected_item = Some(layer);
     }
 
-    /// Selects an element and closes the canvas editor, for the UI snapshot
+    /// Selects a timer and closes the canvas editor, for the UI snapshot
     /// test.
+    #[cfg(test)]
+    pub(crate) fn select_timer_for_test(&mut self, timer: probs_core::ids::TimerId) {
+        self.canvas_editor = None;
+        self.selected_item = None;
+        self.selected_source = None;
+        self.selected_timer = Some(timer);
+    }
+
+    /// Selects an element, for the UI snapshot test.
     #[cfg(test)]
     pub(crate) fn select_source_for_test(&mut self, source: SourceId) {
         self.canvas_editor = None;
@@ -901,6 +966,9 @@ impl Workspace {
             || self
                 .selected_source
                 .is_some_and(|id| project.sources.contains_key(&id))
+            || self
+                .selected_timer
+                .is_some_and(|id| project.timers.contains_key(&id))
     }
 
     /// Shows or hides the inspector; hiding it also clears the selection.
@@ -912,21 +980,17 @@ impl Workspace {
         }
     }
 
-    /// Whether the inspector shows now, for the status bar's toggle.
+    /// Whether the inspector shows now, for tests.
+    #[cfg(test)]
     pub(crate) fn inspector_shown(&self) -> bool {
         self.inspector_visible(&self.engine.snapshot())
-    }
-
-    /// The status bar's Inspector toggle.
-    pub(crate) fn toggle_inspector_now(&mut self) {
-        let snap = self.engine.snapshot();
-        self.toggle_inspector(&snap);
     }
 
     fn close_inspector(&mut self) {
         self.inspector_open = false;
         self.selected_item = None;
         self.selected_source = None;
+        self.selected_timer = None;
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context, snap: &Snapshot) {
@@ -1008,7 +1072,6 @@ impl Workspace {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        use crate::kit::{self, IconLook};
         use crate::symbols::Sym;
         egui::Panel::top("toolbar")
             .resizable(false)
@@ -1112,6 +1175,14 @@ impl Workspace {
                         let hint = format!("{} (⌘Z)", t("undo"));
                         if kit::icon_button_with(ui, Sym::Undo, &hint, undo).clicked() {
                             self.run(Command::Undo);
+                        }
+                        // FB-55: the update badge left of Undo/Redo, now
+                        // that there is no status bar.
+                        if let Some(version) = &self.update_badge {
+                            ui.add_space(6.0);
+                            if update_badge(ui, version).clicked() {
+                                self.update_badge_clicked = true;
+                            }
                         }
                     });
                 });
@@ -2697,37 +2768,6 @@ impl Workspace {
         }
     }
 
-    /// For a timer element, which timer it shows.
-    fn component_info(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
-        let SourceKind::Timer { timer } = &source.kind else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t("timer-shows")).color(palette::TEXT_DIM));
-            let current = project
-                .timers
-                .get(timer)
-                .map_or(t("timer-missing"), |t| t.name.as_str());
-            egui::ComboBox::from_id_salt(("timer-of", source.id))
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for other in timers_by_name(project) {
-                        if ui
-                            .selectable_label(other.id == *timer, &other.name)
-                            .clicked()
-                        {
-                            self.run(Command::SourceUpdate {
-                                source: Ref::from(source.id),
-                                name: None,
-                                kind: Some(SourceKind::Timer { timer: other.id }),
-                            });
-                        }
-                    }
-                });
-        });
-        ui.add_space(6.0);
-    }
-
     /// The canvas editor in place of the columns: a header, the scene's
     /// layers on the left, and the canvas with handles.
     fn editor_panel(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -2742,8 +2782,7 @@ impl Workspace {
                 return;
             }
         };
-        let (Some(screen), Some(scene)) = (project.screen(screen_id), project.scene(scene_id))
-        else {
+        let (Some(screen), Some(_)) = (project.screen(screen_id), project.scene(scene_id)) else {
             self.canvas_editor = None;
             return;
         };
@@ -2751,13 +2790,8 @@ impl Workspace {
         let mut close = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("edit-canvas-title")).font(fonts::semibold(15.0)));
-            ui.label(
-                RichText::new(format!(
-                    "{} · {} · {}×{}",
-                    screen.name, scene.name, screen.canvas.width, screen.canvas.height
-                ))
-                .color(palette::TEXT_DIM),
-            );
+            // FB-57: no canvas size; the screen and scene are in the left
+            // column, with arrows to step through them.
             if live.program == Some(scene_id) {
                 ui.label(
                     RichText::new(t("edit-canvas-on-air"))
@@ -2788,6 +2822,7 @@ impl Workspace {
         });
         ui.add_space(6.0);
 
+        let excluded = screen.excludes(scene_id);
         let items = screen
             .instances
             .get(&scene_id)
@@ -2796,16 +2831,41 @@ impl Workspace {
         let selected = self
             .selected_item
             .filter(|id| items.iter().any(|i| i.id == *id));
+        // FB-57: no help line under the canvas.
         let mut area = ui.available_rect_before_wrap();
-        let footer = egui::Rect::from_min_max(egui::pos2(area.min.x, area.max.y - 18.0), area.max);
-        area.max.y = footer.min.y - 4.0;
         let layers = egui::Rect::from_min_size(area.min, vec2(200.0, area.height()));
         area.min.x = layers.max.x + 8.0;
+        let mut step = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(layers), |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| self.layer_stack(ui, snap, screen, scene_id));
+            step = self.canvas_steppers(ui, project, screen_id, scene_id);
+            ui.add_space(6.0);
+            if excluded {
+                self.not_on_screen(ui, screen_id, scene_id);
+            } else {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.layer_stack(ui, snap, screen, scene_id));
+            }
         });
+        if let Some((screen, scene)) = step {
+            self.step_editor(screen, scene);
+            return;
+        }
+        if excluded {
+            // A screen that leaves this scene out has no canvas for it.
+            ui.painter().text(
+                area.center(),
+                egui::Align2::CENTER_CENTER,
+                t("not-on-screen"),
+                egui::FontId::proportional(13.0),
+                palette::TEXT_DIM,
+            );
+            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if close || (escape && !ui.ctx().egui_wants_keyboard_input()) {
+                self.canvas_editor = None;
+            }
+            return;
+        }
         let texture = self
             .editor_canvas
             .filter(|(target, _)| *target == EditTarget::Scene(screen_id, scene_id))
@@ -2846,23 +2906,6 @@ impl Workspace {
             }
         }
         self.run_batch(updates);
-        let hint = match selected.and_then(|id| items.iter().find(|i| i.id == id)) {
-            Some(item) => {
-                let t = item.transform;
-                format!(
-                    "X {:.0} · Y {:.0} · {:.0} × {:.0} · {:.1}°",
-                    t.x, t.y, t.width, t.height, t.rotation,
-                )
-            }
-            None => t("edit-canvas-help").to_owned(),
-        };
-        ui.painter().text(
-            footer.left_center(),
-            egui::Align2::LEFT_CENTER,
-            hint,
-            egui::FontId::proportional(11.0),
-            palette::TEXT_DIM,
-        );
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let dragging = self
             .canvas_editor
@@ -2871,6 +2914,69 @@ impl Workspace {
         if close || (escape && !dragging && !ui.ctx().egui_wants_keyboard_input()) {
             self.canvas_editor = None;
         }
+    }
+
+    /// The canvas editor's screen and scene, each with arrows (FB-57):
+    /// ◀ ▶ step through the screens in column order, ▲ ▼ through the
+    /// scenes in their order; an arrow at either end is greyed. Returns
+    /// the screen and scene to edit next, when an arrow was clicked.
+    fn canvas_steppers(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        screen: ScreenId,
+        scene: SceneId,
+    ) -> Option<(ScreenId, SceneId)> {
+        let screens: Vec<(ScreenId, &str)> = project
+            .screens
+            .iter()
+            .map(|s| (s.id, s.name.as_str()))
+            .collect();
+        let scenes: Vec<(SceneId, &str)> = project
+            .scenes
+            .iter()
+            .map(|s| (s.id, s.name.as_str()))
+            .collect();
+        let mut step = None;
+        if let Some(to) = stepper(
+            ui,
+            &screens,
+            screen,
+            [Sym::ChevronLeft, Sym::ChevronRight],
+            [
+                t("edit-canvas-screen-previous"),
+                t("edit-canvas-screen-next"),
+            ],
+        ) {
+            step = Some((to, scene));
+        }
+        if let Some(to) = stepper(
+            ui,
+            &scenes,
+            scene,
+            [Sym::ChevronUp, Sym::ChevronDown],
+            [t("edit-canvas-scene-previous"), t("edit-canvas-scene-next")],
+        ) {
+            step = Some((screen, to));
+        }
+        step
+    }
+
+    /// Edits another screen's or scene's canvas, keeping Snap and Safe
+    /// areas as they were (FB-57).
+    fn step_editor(&mut self, screen: ScreenId, scene: SceneId) {
+        let kept = self
+            .canvas_editor
+            .as_ref()
+            .map(|e| (e.snapping, e.safe_areas));
+        self.open_editor(screen, scene);
+        if let (Some(editor), Some((snapping, safe_areas))) = (&mut self.canvas_editor, kept) {
+            editor.snapping = snapping;
+            editor.safe_areas = safe_areas;
+        }
+        self.selected_item = None;
+        self.selected_source = None;
+        self.picks.layers.clear();
     }
 
     /// "Placeholder", or the names of the screen's outputs.
@@ -3005,78 +3111,7 @@ impl Workspace {
             Sense::click(),
         );
         self.file_drop_zone(ui, ui.max_rect(), drop::DropTarget::Library);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button(t("new-element"), |ui| {
-                    for (label, kind) in simple_kinds() {
-                        if ui.button(label).clicked() {
-                            self.create_source(label, kind);
-                            ui.close();
-                        }
-                    }
-                    ui.menu_button(t("kind-timer"), |ui| {
-                        if snap.project.timers.is_empty() {
-                            ui.label(
-                                RichText::new(t("kind-timer-none"))
-                                    .small()
-                                    .color(palette::TEXT_DIM),
-                            );
-                        }
-                        for timer in timers_by_name(&snap.project) {
-                            if ui.button(&timer.name).clicked() {
-                                self.create_source(
-                                    &timer.name,
-                                    SourceKind::Timer { timer: timer.id },
-                                );
-                                ui.close();
-                            }
-                        }
-                        if let Some((video, name)) = video_countdown_menu(ui, &snap.project) {
-                            self.create_source(&name, SourceKind::VideoCountdown { video });
-                        }
-                    });
-                    ui.separator();
-                    // FB-28: the ways to make a slideshow in a submenu.
-                    ui.menu_button(t("kind-slideshow"), |ui| {
-                        if ui.button(t("menu-slideshow-folder")).clicked() {
-                            ui.close();
-                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                let name = folder.file_name().map_or_else(
-                                    || t("kind-slideshow").to_owned(),
-                                    |n| n.to_string_lossy().into_owned(),
-                                );
-                                self.create_source(&name, new_slideshow(Some(folder), Vec::new()));
-                            }
-                        }
-                        if ui.button(t("menu-slideshow-images")).clicked() {
-                            ui.close();
-                            if let Some(files) = pick_images() {
-                                self.create_source(t("kind-slideshow"), new_slideshow(None, files));
-                            }
-                        }
-                    });
-                    for kind in [FileKind::Image, FileKind::Video, FileKind::Audio] {
-                        let label = kind.label();
-                        if ui.button(format!("{label}…")).clicked() {
-                            ui.close();
-                            if let Some(path) = pick_media(kind) {
-                                let name = path.file_stem().map_or_else(
-                                    || label.to_owned(),
-                                    |n| n.to_string_lossy().into_owned(),
-                                );
-                                self.create_source(&name, kind.source(path, true));
-                            }
-                        }
-                    }
-                    ui.separator();
-                    if let Some((name, kind)) = self.input_menus(ui) {
-                        self.create_source(&name, kind);
-                    }
-                });
-            });
-        });
-        // Kind chips and a search field (FB-09).
-        // FB-53: the kinds as an icon pill.
+        // FB-55: the kind filter, search and + New Element on one line.
         ui.horizontal(|ui| {
             let options: Vec<(ElementFilter, crate::kit::Seg<'_>)> = ElementFilter::ALL
                 .iter()
@@ -3094,6 +3129,7 @@ impl Workspace {
                 self.element_filter = filter;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(t("new-element"), |ui| self.new_element_menu(ui, snap));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.element_search)
                         .hint_text(t("search-elements"))
@@ -3116,6 +3152,7 @@ impl Workspace {
         shown.sort_by(|a, b| library_order(a, b));
         // The built-in elements are always there (FB-35).
         let none_yet = snap.project.sources.values().all(|s| s.slide_only);
+        let used = snap.project.used_sources();
         egui::ScrollArea::vertical().show(ui, |ui| {
             // Rows of whole tiles, lined up by their tops (FB-53).
             let tile = ELEMENT_TILE_WIDTH + 22.0 + ui.spacing().item_spacing.x;
@@ -3127,83 +3164,88 @@ impl Workspace {
                         let selected = self.selected_source == Some(source.id)
                             || (self.picks.elements.many()
                                 && self.picks.elements.contains(source.id));
+                        let unused = !used.contains(&source.id);
+                        let warning = self.element_warning(source);
                         let body = ui.scope(|ui| {
                             egui::Frame::NONE
                                 .fill(if selected {
                                     palette::accent_bg()
+                                } else if unused {
+                                    palette::BG_PANEL
                                 } else {
                                     palette::BG_RAISED
                                 })
                                 .stroke(Stroke::new(1.0, palette::BORDER))
                                 .corner_radius(CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .inner_margin(egui::Margin::symmetric(10, 5))
                                 .show(ui, |ui| {
                                     // A fixed size: in a wrapping row a tile
                                     // would get only what is left of the row
                                     // and wrap its name one letter per line.
                                     ui.set_width(ELEMENT_TILE_WIDTH);
-                                    ui.set_height(34.0);
-                                    ui.horizontal_top(|ui| {
+                                    ui.set_height(18.0);
+                                    // FB-55: one line, the kind's icon
+                                    // instead of its name; greyed when no
+                                    // scene or slide uses it.
+                                    let (text, icon) = if unused && !selected {
+                                        (palette::TEXT_DIM, palette::TEXT_DIM.gamma_multiply(0.6))
+                                    } else {
+                                        (palette::TEXT, palette::TEXT_DIM)
+                                    };
+                                    ui.horizontal_centered(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
                                         crate::kit::icon(
                                             ui,
                                             crate::symbols::of_kind(&source.kind),
                                             14.0,
-                                            palette::TEXT_DIM,
+                                            icon,
                                         );
-                                        ui.vertical(|ui| {
-                                            ui.add(
-                                                egui::Label::new(&source.name)
+                                        // The name, then the sign at
+                                        // the right of the tile.
+                                        let room = ui.available_width()
+                                            - if warning.is_some() { 18.0 } else { 0.0 };
+                                        ui.allocate_ui_with_layout(
+                                            vec2(room, 18.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&source.name).color(text),
+                                                    )
                                                     .truncate()
                                                     .selectable(false),
-                                            );
-                                            let warning = match &source.kind {
-                                                SourceKind::Image { path } => self
-                                                    .media_status
-                                                    .get(path)
-                                                    .filter(|s| **s != MediaStatus::Loading)
-                                                    .and_then(status_warning),
-                                                SourceKind::Video { .. }
-                                                | SourceKind::Audio { .. } => {
-                                                    match self.video_status.get(&source.id) {
-                                                        Some(PlayStatus::Failed(why)) => Some(tf(
-                                                            "video-failed",
-                                                            &[("reason", why)],
-                                                        )),
-                                                        _ => None,
-                                                    }
-                                                }
-                                                SourceKind::Slideshow(show) => {
-                                                    slideshow_warning(show)
-                                                }
-                                                _ => None,
-                                            };
-                                            if crate::inputs::is_input(&source.kind) {
-                                                self.live_tile_detail(ui, source);
-                                            } else {
-                                                let detail = match warning {
-                                                    Some(warning) => RichText::new(warning)
-                                                        .small()
-                                                        .color(palette::WARN),
-                                                    None => RichText::new(source.kind.label())
-                                                        .small()
-                                                        .color(palette::TEXT_DIM),
-                                                };
-                                                ui.add(
-                                                    egui::Label::new(detail)
-                                                        .truncate()
-                                                        .selectable(false),
                                                 );
-                                            }
-                                        });
+                                            },
+                                        );
+                                        if let Some(warning) = &warning {
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    crate::kit::icon(
+                                                        ui,
+                                                        crate::symbols::Sym::Warning,
+                                                        12.0,
+                                                        palette::WARN,
+                                                    )
+                                                    .on_hover_text(warning);
+                                                },
+                                            );
+                                        }
                                     });
                                 });
                         });
                         // Click selects (the Inspector), drag adds it to a scene,
                         // right-click opens its menu (FB-15).
+                        let mut hover = source.name.clone();
+                        if let Some(warning) = &warning {
+                            hover = format!("{hover}\n{warning}");
+                        }
+                        if unused {
+                            hover = format!("{hover}\n{}", t("element-unused"));
+                        }
                         let response = ui
                             .interact(body.response.rect, id, Sense::click_and_drag())
-                            .on_hover_text(&source.name);
+                            .on_hover_text(hover);
                         response.dnd_set_drag_payload(source.id);
                         if response.dragged() {
                             drag_ghost(ui.ctx(), &source.name);
@@ -3238,6 +3280,92 @@ impl Workspace {
         });
         if empty.clicked() {
             self.close_inspector();
+        }
+    }
+
+    /// What is wrong with an element, for the amber sign on its tile
+    /// (FB-55): a file not found, a video that can't play, an input not
+    /// connected.
+    fn element_warning(&self, source: &Source) -> Option<String> {
+        match &source.kind {
+            SourceKind::Image { path } => self
+                .media_status
+                .get(path)
+                .filter(|s| **s != MediaStatus::Loading)
+                .and_then(status_warning),
+            SourceKind::Video { .. } | SourceKind::Audio { .. } => {
+                match self.video_status.get(&source.id) {
+                    Some(PlayStatus::Failed(why)) => Some(tf("video-failed", &[("reason", why)])),
+                    _ => None,
+                }
+            }
+            SourceKind::Slideshow(show) => slideshow_warning(show),
+            kind if crate::inputs::is_input(kind) => self.input_problem(source),
+            _ => None,
+        }
+    }
+
+    /// + New Element's menu: every kind of element.
+    fn new_element_menu(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        for (label, kind) in simple_kinds() {
+            if ui.button(label).clicked() {
+                self.create_source(label, kind);
+                ui.close();
+            }
+        }
+        ui.menu_button(t("kind-timer"), |ui| {
+            if snap.project.timers.is_empty() {
+                ui.label(
+                    RichText::new(t("kind-timer-none"))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+            }
+            for timer in timers_by_name(&snap.project) {
+                if ui.button(&timer.name).clicked() {
+                    self.create_source(&timer.name, SourceKind::Timer { timer: timer.id });
+                    ui.close();
+                }
+            }
+            if let Some((video, name)) = video_countdown_menu(ui, &snap.project) {
+                self.create_source(&name, SourceKind::VideoCountdown { video });
+            }
+        });
+        ui.separator();
+        // FB-28: the ways to make a slideshow in a submenu.
+        ui.menu_button(t("kind-slideshow"), |ui| {
+            if ui.button(t("menu-slideshow-folder")).clicked() {
+                ui.close();
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    let name = folder.file_name().map_or_else(
+                        || t("kind-slideshow").to_owned(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    self.create_source(&name, new_slideshow(Some(folder), Vec::new()));
+                }
+            }
+            if ui.button(t("menu-slideshow-images")).clicked() {
+                ui.close();
+                if let Some(files) = pick_images() {
+                    self.create_source(t("kind-slideshow"), new_slideshow(None, files));
+                }
+            }
+        });
+        for kind in [FileKind::Image, FileKind::Video, FileKind::Audio] {
+            let label = kind.label();
+            if ui.button(format!("{label}…")).clicked() {
+                ui.close();
+                if let Some(path) = pick_media(kind) {
+                    let name = path
+                        .file_stem()
+                        .map_or_else(|| label.to_owned(), |n| n.to_string_lossy().into_owned());
+                    self.create_source(&name, kind.source(path, true));
+                }
+            }
+        }
+        ui.separator();
+        if let Some((name, kind)) = self.input_menus(ui) {
+            self.create_source(&name, kind);
         }
     }
 
@@ -3544,7 +3672,7 @@ impl Workspace {
         }
     }
 
-    /// The status-bar notice, cleared after a few seconds.
+    /// The notice shown as a toast (FB-55), cleared after a few seconds.
     pub(crate) fn current_notice(&mut self) -> Option<&str> {
         if self
             .notice
@@ -3593,18 +3721,13 @@ impl TabViewer for DockViewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
-        let later = |ui: &mut egui::Ui, key: &'static str| {
-            ui.add_space(16.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new(t(key)).color(palette::TEXT_DIM));
-            });
-        };
         match tab {
             Tab::Elements => self.workspace.elements(ui, self.snap),
             Tab::Lyrics => self.workspace.lyrics_tab(ui, self.snap),
             Tab::Bible => self.workspace.bible_tab(ui, self.snap),
-            Tab::Media => later(ui, "tab-media-later"),
+            Tab::Media => {}
             Tab::Timers => self.workspace.timers_tab(ui, self.snap),
+            Tab::Messages => self.workspace.messages_tab(ui, self.snap),
             Tab::Themes => self.workspace.themes_tab(ui, self.snap),
             Tab::Audio => self.workspace.audio_tab(ui, self.snap),
         }
@@ -4307,8 +4430,12 @@ fn monitor(
 ) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6.0, Color32::BLACK);
+    // FB-58: everything sits inside the border, its round corners included
+    // (half a point under it, so no seam shows).
+    let inner = rect.shrink(MONITOR_BORDER - 0.5);
+    let painter = ui.painter_at(inner);
+    ui.painter()
+        .rect_filled(rect, MONITOR_RADIUS, Color32::BLACK);
     // FB-53: every monitor is as tall as the others; the canvas fits in it,
     // or with Fill covers it and its sides are cut.
     let (cw, ch) = (
@@ -4316,19 +4443,27 @@ fn monitor(
         screen.canvas.height.max(1) as f32,
     );
     let scale = if fill {
-        (rect.width() / cw).max(rect.height() / ch)
+        (inner.width() / cw).max(inner.height() / ch)
     } else {
-        (rect.width() / cw).min(rect.height() / ch)
+        (inner.width() / cw).min(inner.height() / ch)
     };
-    let image = egui::Rect::from_center_size(rect.center(), vec2(cw * scale, ch * scale));
+    let image = egui::Rect::from_center_size(inner.center(), vec2(cw * scale, ch * scale));
+    // FB-58: a faint checkerboard in the bars beside the screen, so a black
+    // screen shows where it ends.
+    bars_checker(ui.ctx(), &painter, inner);
+    let visible = image.intersect(inner);
+    let corners = touching_corners(visible, inner, MONITOR_RADIUS - MONITOR_BORDER + 0.5);
     if let Some(texture) = canvas {
-        painter.image(
-            texture,
-            image,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
+        let uv = egui::Rect::from_min_max(
+            ((visible.min - image.min) / image.size()).to_pos2(),
+            ((visible.max - image.min) / image.size()).to_pos2(),
+        );
+        painter.add(
+            egui::epaint::RectShape::filled(visible, corners, Color32::WHITE)
+                .with_texture(texture, uv),
         );
     } else if let Some(instance) = scene.and_then(|s| screen.instances.get(&s)) {
+        painter.rect_filled(visible, corners, Color32::BLACK);
         for item in instance.items.iter().filter(|i| i.visible) {
             let Some(source) = project.sources.get(&item.source) else {
                 continue;
@@ -4381,7 +4516,12 @@ fn monitor(
             }
         }
     }
-    painter.rect_stroke(rect, 6.0, Stroke::new(2.0, border), StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        rect,
+        MONITOR_RADIUS,
+        Stroke::new(MONITOR_BORDER, border),
+        StrokeKind::Inside,
+    );
     // FB-53: a small pill with the scene's name; its colour says Live or
     // Preview.
     let name = match status {
@@ -4402,6 +4542,108 @@ fn monitor(
     } else {
         response
     }
+}
+
+/// A name with two arrows at its right (FB-57): the arrows step to the
+/// item before or after `current` in `list`, greyed at either end.
+/// Returns the item stepped to.
+fn stepper<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    list: &[(T, &str)],
+    current: T,
+    arrows: [Sym; 2],
+    hints: [&str; 2],
+) -> Option<T> {
+    let index = list.iter().position(|(id, _)| *id == current)?;
+    let mut to = None;
+    ui.horizontal(|ui| {
+        ui.set_min_height(crate::theme::CONTROL_HEIGHT);
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let look = IconLook {
+            size: vec2(22.0, 22.0),
+            ..IconLook::default()
+        };
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let next = IconLook {
+                enabled: index + 1 < list.len(),
+                ..look
+            };
+            if kit::icon_button_with(ui, arrows[1], hints[1], next).clicked() {
+                to = list.get(index + 1).map(|(id, _)| *id);
+            }
+            let previous = IconLook {
+                enabled: index > 0,
+                ..look
+            };
+            if kit::icon_button_with(ui, arrows[0], hints[0], previous).clicked() {
+                to = index
+                    .checked_sub(1)
+                    .and_then(|i| list.get(i))
+                    .map(|(id, _)| *id);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(list[index].1).font(fonts::semibold(13.0)))
+                        .truncate(),
+                );
+            });
+        });
+    });
+    to
+}
+
+/// A monitor's border: its width and its corner radius.
+const MONITOR_BORDER: f32 = 2.0;
+const MONITOR_RADIUS: f32 = 6.0;
+
+/// Rounded corners for the part of the picture that is shown: round where
+/// it reaches a corner of the monitor, square where it stops short of it.
+fn touching_corners(visible: egui::Rect, inner: egui::Rect, radius: f32) -> CornerRadius {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let (left, right) = (
+        near(visible.left(), inner.left()),
+        near(visible.right(), inner.right()),
+    );
+    let (top, bottom) = (
+        near(visible.top(), inner.top()),
+        near(visible.bottom(), inner.bottom()),
+    );
+    let r = |on: bool| if on { radius.round() as u8 } else { 0 };
+    CornerRadius {
+        nw: r(left && top),
+        ne: r(right && top),
+        sw: r(left && bottom),
+        se: r(right && bottom),
+    }
+}
+
+/// The faint checkerboard behind a monitor's picture (FB-58): it shows in
+/// the bars when the screen's shape differs from the monitor's.
+fn bars_checker(ctx: &egui::Context, painter: &egui::Painter, inner: egui::Rect) {
+    const CELL: f32 = 6.0;
+    let id = egui::Id::unique("monitor-bars-checker");
+    let texture = ctx
+        .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let (dark, light) = (
+                Color32::from_rgb(0x0c, 0x0c, 0x0d),
+                Color32::from_rgb(0x15, 0x15, 0x17),
+            );
+            let image = egui::ColorImage::new([2, 2], vec![dark, light, light, dark]);
+            let handle = ctx.load_texture(
+                "monitor-bars-checker",
+                image,
+                egui::TextureOptions::NEAREST_REPEAT,
+            );
+            ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
+            handle
+        });
+    let uv = egui::Rect::from_min_size(egui::Pos2::ZERO, inner.size() / (2.0 * CELL));
+    let radius = (MONITOR_RADIUS - MONITOR_BORDER + 0.5).round() as u8;
+    painter.add(
+        egui::epaint::RectShape::filled(inner, radius, Color32::WHITE)
+            .with_texture(texture.id(), uv),
+    );
 }
 
 /// The slim Transition bar of an unlinked Studio screen (FB-53), between
@@ -4433,6 +4675,18 @@ fn transition_bar(ui: &mut egui::Ui) -> egui::Response {
     response
         .on_hover_text(t("transition-screen-hint"))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// "Update to <version>": the toolbar's (and the start screen's) way to
+/// the update dialog (FB-55).
+pub(crate) fn update_badge(ui: &mut egui::Ui, version: &str) -> egui::Response {
+    let badge = egui::Button::new(
+        RichText::new(tf("update-badge", &[("version", &version)]))
+            .color(palette::accent())
+            .small(),
+    )
+    .fill(palette::accent_bg());
+    ui.add(badge)
 }
 
 #[cfg(test)]
@@ -5021,6 +5275,105 @@ mod tests {
         h.execute(Command::Undo, Origin::Ui).unwrap();
         assert_eq!(layers(), (vec!["Title".to_owned()], 1), "one undo");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// FB-55: a layout saved with the Media tab and Timers & Messages
+    /// loses Media and gets Messages right after Timers.
+    #[test]
+    fn saved_layouts_lose_media_and_get_messages() {
+        use super::Tab;
+        let mut prefs = WorkspacePrefs {
+            dock: egui_dock::DockState::new(vec![
+                Tab::Elements,
+                Tab::Media,
+                Tab::Timers,
+                Tab::Audio,
+            ]),
+            ..WorkspacePrefs::default()
+        };
+        prefs.upgrade_dock();
+        let tabs: Vec<Tab> = prefs.dock.iter_all_tabs().map(|(_, t)| *t).collect();
+        assert_eq!(
+            tabs,
+            [
+                Tab::Elements,
+                Tab::Timers,
+                Tab::Messages,
+                Tab::Audio,
+                Tab::Themes
+            ]
+        );
+        // Upgrading again changes nothing.
+        prefs.upgrade_dock();
+        assert_eq!(prefs.dock.iter_all_tabs().count(), 5);
+    }
+
+    /// FB-57: the canvas editor steps to the next screen (same scene) and
+    /// the next scene (same screen), keeping Snap; Edit Slideshow opened
+    /// from it comes back to it.
+    #[test]
+    fn the_canvas_editor_steps_and_comes_back() {
+        use probs_render::thread::EditTarget;
+        let (engine, mut workspace, _) = workspace();
+        let h = engine.handle();
+        for json in [
+            r#"{"type":"screen.create","name":"Stage"}"#,
+            r#"{"type":"scene.create","name":"Sermon"}"#,
+        ] {
+            let command: Command = serde_json::from_str(json).unwrap();
+            h.execute(command, Origin::Ui).unwrap();
+        }
+        let project = h.snapshot().project.clone();
+        let (wall, stage) = (project.screens[0].id, project.screens[1].id);
+        let (welcome, sermon) = (project.scenes[0].id, project.scenes[1].id);
+        workspace.open_editor(wall, welcome);
+        if let Some(editor) = &mut workspace.canvas_editor {
+            editor.snapping = false;
+        }
+        workspace.step_editor(stage, welcome);
+        assert_eq!(
+            workspace.editor_target(),
+            Some(EditTarget::Scene(stage, welcome))
+        );
+        assert!(
+            workspace
+                .canvas_editor
+                .as_ref()
+                .is_some_and(|e| !e.snapping)
+        );
+        workspace.step_editor(stage, sermon);
+        assert_eq!(
+            workspace.editor_target(),
+            Some(EditTarget::Scene(stage, sermon))
+        );
+        // Edit Slideshow from this canvas, then Done: back on it.
+        let show: Command = serde_json::from_str(
+            r#"{"type":"source.create","name":"Show","kind":{"type":"slideshow"}}"#,
+        )
+        .unwrap();
+        let source = h
+            .execute(show, Origin::Ui)
+            .unwrap()
+            .created
+            .unwrap()
+            .parse()
+            .unwrap();
+        let slide = probs_core::ids::SlideId::new();
+        workspace.open_slide_editor(source, slide);
+        assert_eq!(
+            workspace.editor_target(),
+            Some(EditTarget::Slide(source, slide))
+        );
+        workspace.close_slide_editor();
+        assert_eq!(
+            workspace.editor_target(),
+            Some(EditTarget::Scene(stage, sermon))
+        );
+        // Opened from the screens, Done closes it.
+        workspace.canvas_editor = None;
+        workspace.open_slide_editor(source, slide);
+        workspace.close_slide_editor();
+        assert_eq!(workspace.editor_target(), None);
     }
 
     #[test]

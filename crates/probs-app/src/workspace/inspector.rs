@@ -52,7 +52,14 @@ impl Workspace {
             None if many => None,
             None => self.selected_source.and_then(|id| project.sources.get(&id)),
         };
-        self.inspector_header(ui, project, item, source);
+        // A timer from the Timers tab (FB-55), when nothing else is picked.
+        let timer = if item.is_some() || many || source.is_some() {
+            self.selected_timer = None;
+            None
+        } else {
+            self.selected_timer.and_then(|id| project.timers.get(&id))
+        };
+        self.inspector_header(ui, project, item, source, timer.map(|t| t.name.as_str()));
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -63,6 +70,8 @@ impl Workspace {
                     self.elements_inspector(ui, snap);
                 } else if let Some(source) = source {
                     self.source_inspector(ui, project, &snap.live, source);
+                } else if let Some(timer) = timer {
+                    self.timer_inspector(ui, timer);
                 } else {
                     ui.add_space(8.0);
                     ui.label(RichText::new(t("inspector-empty")).color(palette::TEXT_DIM));
@@ -77,6 +86,7 @@ impl Workspace {
         project: &Project,
         item: Option<&SceneItem>,
         source: Option<&Source>,
+        timer: Option<&str>,
     ) {
         ui.horizontal(|ui| {
             ui.set_min_height(CONTROL_HEIGHT);
@@ -96,6 +106,12 @@ impl Workspace {
                         let shown =
                             item.map_or_else(|| source.name.clone(), |i| item_name(project, i));
                         self.element_title(ui, source, &shown);
+                    } else if let Some(name) = timer {
+                        ui.label(RichText::new("·").color(palette::TEXT_DIM));
+                        ui.add(
+                            egui::Label::new(RichText::new(name).font(fonts::semibold(13.0)))
+                                .truncate(),
+                        );
                     }
                 });
             });
@@ -184,6 +200,9 @@ impl Workspace {
             self.transform_rows(ui, project, source, item);
         });
         if text_style::is_text(&source.kind) {
+            // FB-56: "Shows" (the timer or video) heads the TIMER section.
+            let mut kind = None;
+            let mut shows = |ui: &mut egui::Ui| kind = shows_row(ui, project, source);
             let commands = text_style::editor(
                 ui,
                 &source.kind,
@@ -193,15 +212,21 @@ impl Workspace {
                     item: item.id,
                     source: source.id,
                 },
+                Some(("style-timer", &mut shows)),
             );
             for command in commands {
                 self.run(command);
+            }
+            if let Some(kind) = kind {
+                self.set_kind(source, kind);
             }
         }
         self.properties(ui, source, Some(item));
         kit::section(ui, "layer-element", t("element-section"), false, |ui| {
             self.element_settings(ui, project, live, source);
         });
+        // FB-56: PER THEME, its own foldable section, last.
+        self.theme_files(ui, project, source);
     }
 
     /// An element picked in the library: its settings, text style and
@@ -216,18 +241,26 @@ impl Workspace {
         ui.add_space(2.0);
         self.element_settings(ui, project, live, source);
         if text_style::is_text(&source.kind) {
+            let mut kind = None;
+            let mut shows = |ui: &mut egui::Ui| kind = shows_row(ui, project, source);
             let commands = text_style::editor(
                 ui,
                 &source.kind,
                 &source.props,
                 None,
                 text_style::Target::Source(source.id),
+                Some(("style-timer", &mut shows)),
             );
             for command in commands {
                 self.run(command);
             }
+            if let Some(kind) = kind {
+                self.set_kind(source, kind);
+            }
         }
         self.properties(ui, source, None);
+        // FB-56: PER THEME, its own foldable section, last.
+        self.theme_files(ui, project, source);
     }
 
     /// What belongs to the element, so to every layer of it: its file,
@@ -241,13 +274,10 @@ impl Workspace {
     ) {
         self.media_file(ui, source);
         self.element_scale(ui, source);
-        self.theme_files(ui, project, source);
         self.live_input(ui, source);
         self.live_sound(ui, source);
         self.video_controls(ui, project, live, source);
         self.slideshow(ui, live, source);
-        self.component_info(ui, project, source);
-        self.countdown_video(ui, project, source);
         if matches!(source.kind, SourceKind::Text) {
             self.text_url(ui, source);
         }
@@ -823,6 +853,71 @@ pub(super) fn aligned(
             (new != *old).then_some((*id, new))
         })
         .collect()
+}
+
+/// "Shows": the timer a timer element shows, or the video a video
+/// countdown counts (FB-56: a row of the TIMER section). Returns the
+/// element's kind with the new pick.
+fn shows_row(ui: &mut egui::Ui, project: &Project, source: &Source) -> Option<SourceKind> {
+    let mut picked = None;
+    match &source.kind {
+        SourceKind::Timer { timer } => {
+            kit::row(ui, None, t("timer-shows"), |ui| {
+                let current = project
+                    .timers
+                    .get(timer)
+                    .map_or(t("timer-missing"), |t| t.name.as_str());
+                egui::ComboBox::from_id_salt(("timer-of", source.id))
+                    .selected_text(current)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for other in super::timers_by_name(project) {
+                            if ui
+                                .selectable_label(other.id == *timer, &other.name)
+                                .clicked()
+                            {
+                                picked = Some(SourceKind::Timer { timer: other.id });
+                            }
+                        }
+                    });
+            });
+        }
+        SourceKind::VideoCountdown { video } => {
+            kit::row(ui, None, t("timer-shows"), |ui| {
+                let current = match video {
+                    None => t("countdown-any"),
+                    Some(video) => project
+                        .sources
+                        .get(video)
+                        .map_or(t("countdown-video-missing"), |s| s.name.as_str()),
+                };
+                egui::ComboBox::from_id_salt(("countdown-of", source.id))
+                    .selected_text(current)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(video.is_none(), t("countdown-any"))
+                            .on_hover_text(t("countdown-any-hint"))
+                            .clicked()
+                        {
+                            picked = Some(SourceKind::VideoCountdown { video: None });
+                        }
+                        for other in super::video::videos(project) {
+                            if ui
+                                .selectable_label(*video == Some(other.id), &other.name)
+                                .clicked()
+                            {
+                                picked = Some(SourceKind::VideoCountdown {
+                                    video: Some(other.id),
+                                });
+                            }
+                        }
+                    });
+            });
+        }
+        _ => {}
+    }
+    picked
 }
 
 #[cfg(test)]

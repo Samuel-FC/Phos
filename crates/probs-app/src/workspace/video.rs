@@ -46,94 +46,106 @@ impl Workspace {
             SourceKind::Audio { looping, .. } => (*looping, None),
             _ => return,
         };
-        let id = Ref::from(source.id);
-        // On a slide, from when its slide came up (FB-10).
-        let state =
-            probs_core::live::media_state(project, live, source.id, probs_core::clock::now_ms());
-        let status = self.video_status.get(&source.id);
-        if let Some(PlayStatus::Failed(why)) = status {
-            ui.label(
-                RichText::new(tf("video-failed", &[("reason", why)]))
-                    .small()
-                    .color(palette::WARN),
+        // FB-56: everything about playing it in one PLAYBACK section.
+        crate::kit::section(ui, "video-playback", t("video-playback"), true, |ui| {
+            let id = Ref::from(source.id);
+            // On a slide, from when its slide came up (FB-10).
+            let state = probs_core::live::media_state(
+                project,
+                live,
+                source.id,
+                probs_core::clock::now_ms(),
             );
-        }
-        let now = probs_core::clock::now_ms();
-        if let Some(PlayStatus::Ready { duration_ms }) = status {
-            let duration = *duration_ms;
-            let trim = playback.cloned().unwrap_or_default();
-            let head = probs_media::Playhead {
-                media_ms: state.media_ms(now),
-                looping,
-                playing: state.playing,
-                in_ms: trim.in_ms,
-                out_ms: trim.out_ms,
-                fade_out_ms: None,
-            };
-            let at = probs_media::video::file_time(head, duration);
-            self.timeline(ui, source, duration, at, playback);
-            let (start, _) = trim.span(duration);
-            ui.label(
-                RichText::new(format!(
-                    "{} / {}",
-                    clock_time(at - start),
-                    clock_time(trim.length(duration))
-                ))
-                .monospace()
-                .color(palette::TEXT_DIM),
-            );
-            if state.playing {
-                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            let status = self.video_status.get(&source.id);
+            if let Some(PlayStatus::Failed(why)) = status {
+                ui.label(
+                    RichText::new(tf("video-failed", &[("reason", why)]))
+                        .small()
+                        .color(palette::WARN),
+                );
             }
-            if let Some(playback) = playback {
-                self.trim_buttons(ui, source, playback, duration, at);
-            }
-        }
-        // FB-53: icons, the words as tooltips.
-        crate::kit::row(ui, None, t("video-playback"), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let look = crate::kit::IconLook {
-                filled: true,
-                size: vec2(28.0, crate::theme::CONTROL_HEIGHT),
-                ..crate::kit::IconLook::default()
-            };
-            let (sym, label, command) = if state.playing {
-                (
-                    Sym::Pause,
-                    t("video-pause"),
-                    Command::MediaPause { source: id.clone() },
-                )
-            } else {
-                (
-                    Sym::Play,
-                    t("video-play"),
-                    Command::MediaPlay { source: id.clone() },
-                )
-            };
-            if crate::kit::icon_button_with(ui, sym, label, look).clicked() {
-                self.run(command);
-            }
-            if crate::kit::icon_button_with(ui, Sym::Restart, t("video-restart"), look).clicked() {
-                self.run(Command::MediaRestart { source: id.clone() });
-            }
-            let loop_look = crate::kit::IconLook {
-                colour: looping.then(palette::accent),
-                ..look
-            };
-            if crate::kit::icon_button_with(ui, Sym::Repeat, t("video-loop"), loop_look).clicked() {
-                let mut kind = source.kind.clone();
-                if let SourceKind::Video { looping, .. } | SourceKind::Audio { looping, .. } =
-                    &mut kind
-                {
-                    *looping = !*looping;
+            let now = probs_core::clock::now_ms();
+            if let Some(PlayStatus::Ready { duration_ms }) = status {
+                let duration = *duration_ms;
+                let trim = playback.cloned().unwrap_or_default();
+                let head = probs_media::Playhead {
+                    media_ms: state.media_ms(now),
+                    looping,
+                    playing: state.playing,
+                    in_ms: trim.in_ms,
+                    out_ms: trim.out_ms,
+                    fade_out_ms: None,
+                };
+                let at = probs_media::video::file_time(head, duration);
+                self.timeline(ui, source, duration, at, playback);
+                let (start, _) = trim.span(duration);
+                crate::kit::row(ui, None, t("video-time"), |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} / {}",
+                            clock_time(at - start),
+                            clock_time(trim.length(duration))
+                        ))
+                        .monospace()
+                        .color(palette::TEXT_DIM),
+                    );
+                });
+                if state.playing {
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
                 }
-                self.set_kind(source, kind);
+                if let Some(playback) = playback {
+                    self.trim_buttons(ui, source, playback, duration, at);
+                }
+            }
+            // FB-53: icons, the words as tooltips.
+            crate::kit::row(ui, None, t("video-controls"), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let look = crate::kit::IconLook {
+                    filled: true,
+                    size: vec2(28.0, crate::theme::CONTROL_HEIGHT),
+                    ..crate::kit::IconLook::default()
+                };
+                let (sym, label, command) = if state.playing {
+                    (
+                        Sym::Pause,
+                        t("video-pause"),
+                        Command::MediaPause { source: id.clone() },
+                    )
+                } else {
+                    (
+                        Sym::Play,
+                        t("video-play"),
+                        Command::MediaPlay { source: id.clone() },
+                    )
+                };
+                if crate::kit::icon_button_with(ui, sym, label, look).clicked() {
+                    self.run(command);
+                }
+                if crate::kit::icon_button_with(ui, Sym::Restart, t("video-restart"), look)
+                    .clicked()
+                {
+                    self.run(Command::MediaRestart { source: id.clone() });
+                }
+                let loop_look = crate::kit::IconLook {
+                    colour: looping.then(palette::accent),
+                    ..look
+                };
+                if crate::kit::icon_button_with(ui, Sym::Repeat, t("video-loop"), loop_look)
+                    .clicked()
+                {
+                    let mut kind = source.kind.clone();
+                    if let SourceKind::Video { looping, .. } | SourceKind::Audio { looping, .. } =
+                        &mut kind
+                    {
+                        *looping = !*looping;
+                    }
+                    self.set_kind(source, kind);
+                }
+            });
+            if let Some(playback) = playback.filter(|_| !looping) {
+                self.video_end(ui, source, playback);
             }
         });
-        if let Some(playback) = playback.filter(|_| !looping) {
-            self.video_end(ui, source, playback);
-        }
-        ui.add_space(6.0);
     }
 
     /// The whole file as a bar: the part that plays, the cut-in and cut-off
@@ -258,34 +270,35 @@ impl Workspace {
         at: u64,
     ) {
         let (start, end) = playback.span(duration);
-        ui.horizontal(|ui| {
+        // FB-56: the cut-in and cut-off as icon buttons in a labelled row.
+        crate::kit::row(ui, None, t("video-trim"), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(
                 RichText::new(format!("{} – {}", clock_time(start), clock_time(end)))
-                    .small()
+                    .monospace()
                     .color(palette::TEXT_DIM),
             );
+            let look = crate::kit::IconLook {
+                filled: true,
+                size: vec2(26.0, 22.0),
+                ..crate::kit::IconLook::default()
+            };
             let mut new = playback.clone();
-            if ui
-                .small_button(t("video-set-in"))
-                .on_hover_text(t("video-set-in-hint"))
-                .clicked()
+            let hint = format!("{}\n{}", t("video-set-in"), t("video-set-in-hint"));
+            if crate::kit::icon_button_with(ui, Sym::MarkIn, &hint, look).clicked()
                 && at + 100 < end
             {
                 new.in_ms = at;
             }
-            if ui
-                .small_button(t("video-set-out"))
-                .on_hover_text(t("video-set-out-hint"))
-                .clicked()
+            let hint = format!("{}\n{}", t("video-set-out"), t("video-set-out-hint"));
+            if crate::kit::icon_button_with(ui, Sym::MarkOut, &hint, look).clicked()
                 && at > start + 100
             {
                 new.out_ms = (at < duration).then_some(at);
             }
             let trimmed = playback.in_ms > 0 || playback.out_ms.is_some();
             if trimmed
-                && ui
-                    .small_button("×")
-                    .on_hover_text(t("video-trim-clear-hint"))
+                && crate::kit::icon_button_with(ui, Sym::Close, t("video-trim-clear-hint"), look)
                     .clicked()
             {
                 new.in_ms = 0;
@@ -339,57 +352,12 @@ impl Workspace {
         self.set_kind(source, kind);
     }
 
-    fn set_kind(&mut self, source: &Source, kind: SourceKind) {
+    pub(super) fn set_kind(&mut self, source: &Source, kind: SourceKind) {
         self.run(Command::SourceUpdate {
             source: Ref::from(source.id),
             name: None,
             kind: Some(kind),
         });
-    }
-
-    /// For a video countdown, which video it counts down (FB-29).
-    pub(super) fn countdown_video(
-        &mut self,
-        ui: &mut egui::Ui,
-        project: &Project,
-        source: &Source,
-    ) {
-        let SourceKind::VideoCountdown { video } = &source.kind else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t("timer-shows")).color(palette::TEXT_DIM));
-            let current = match video {
-                None => t("countdown-any"),
-                Some(video) => project
-                    .sources
-                    .get(video)
-                    .map_or(t("countdown-video-missing"), |s| s.name.as_str()),
-            };
-            egui::ComboBox::from_id_salt(("countdown-of", source.id))
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(video.is_none(), t("countdown-any"))
-                        .on_hover_text(t("countdown-any-hint"))
-                        .clicked()
-                    {
-                        self.set_kind(source, SourceKind::VideoCountdown { video: None });
-                    }
-                    for other in videos(project) {
-                        if ui
-                            .selectable_label(*video == Some(other.id), &other.name)
-                            .clicked()
-                        {
-                            let kind = SourceKind::VideoCountdown {
-                                video: Some(other.id),
-                            };
-                            self.set_kind(source, kind);
-                        }
-                    }
-                });
-        });
-        ui.add_space(6.0);
     }
 }
 

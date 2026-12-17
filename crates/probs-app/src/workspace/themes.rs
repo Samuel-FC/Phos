@@ -10,6 +10,8 @@ use probs_core::model::{Project, SceneAction, Source, SourceKind, TimerOp};
 
 use super::{FileKind, Workspace, pick_media, status_warning};
 use crate::i18n::{t, tf};
+use crate::kit::{self, IconLook};
+use crate::symbols::Sym;
 use crate::theme::palette;
 
 /// The Themes window's state.
@@ -210,76 +212,104 @@ impl Workspace {
         });
     }
 
-    /// Inspector → PER THEME: the themes the element shows on (FB-25), and
-    /// an image's, video's or slideshow's file per theme (FB-20).
+    /// Inspector → PER THEME, a foldable section (FB-56): the themes the
+    /// element shows on (FB-25), and behind "Own file per theme" an
+    /// image's, video's or slideshow's file per theme (FB-20).
     pub(super) fn theme_files(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
         if project.themes.is_empty() {
             return;
         }
-        let heading = ui.label(
-            RichText::new(t("theme-files"))
-                .small()
-                .color(palette::TEXT_DIM),
-        );
-        if source.kind.themeable() {
-            heading.on_hover_text(t("theme-files-hint"));
+        kit::section(ui, "per-theme", t("theme-files"), false, |ui| {
+            self.shown_on_themes(ui, project, source);
+            if source.kind.themeable() {
+                self.own_theme_files(ui, project, source);
+            }
+        });
+    }
+
+    /// The "Own file per theme" tick and, while ticked, a file per theme.
+    /// Unticking takes the files away again, in one undo step.
+    fn own_theme_files(&mut self, ui: &mut egui::Ui, project: &Project, source: &Source) {
+        let ticked_id = egui::Id::unique(("own-theme-files", source.id));
+        let ticked = ui.data(|d| d.get_temp::<bool>(ticked_id).unwrap_or(false));
+        let mut on = ticked || !source.theme_files.is_empty();
+        if ui
+            .checkbox(&mut on, t("theme-own-files"))
+            .on_hover_text(t("theme-files-hint"))
+            .changed()
+        {
+            ui.data_mut(|d| d.insert_temp(ticked_id, on));
+            if !on {
+                let clear = source
+                    .theme_files
+                    .keys()
+                    .map(|theme| Command::SourceSetThemeFile {
+                        source: Ref::from(source.id),
+                        theme: Ref::from(*theme),
+                        path: None,
+                    })
+                    .collect();
+                self.run_batch(clear);
+            }
         }
-        self.shown_on_themes(ui, project, source);
-        if !source.kind.themeable() {
-            ui.add_space(6.0);
+        if !on {
             return;
         }
         for theme in &project.themes {
             let file = source.theme_files.get(&theme.id);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&theme.name).color(palette::TEXT_DIM));
-                match file {
+            kit::row(ui, None, &theme.name, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let picked = match file {
                     Some(path) => {
                         let name = path.file_name().map_or_else(
                             || path.display().to_string(),
                             |n| n.to_string_lossy().into_owned(),
                         );
-                        ui.label(name).on_hover_text(path.display().to_string());
+                        ui.add(egui::Label::new(name).truncate())
+                            .on_hover_text(path.display().to_string());
+                        if let Some(warning) = self.media_status.get(path).and_then(status_warning)
+                        {
+                            kit::icon(ui, Sym::Warning, 12.0, palette::WARN).on_hover_text(warning);
+                        }
+                        true
                     }
                     None => {
                         ui.label(RichText::new(t("theme-own-file")).color(palette::TEXT_DIM));
+                        false
                     }
-                }
-                let choose = if file.is_some() {
-                    t("change-file")
-                } else {
-                    t("theme-choose")
                 };
-                if ui.small_button(choose).clicked()
-                    && let Some(path) = pick_theme_file(&source.kind)
-                {
-                    self.run(Command::SourceSetThemeFile {
-                        source: Ref::from(source.id),
-                        theme: Ref::from(theme.id),
-                        path: Some(path),
-                    });
-                }
-                if file.is_some()
-                    && ui
-                        .small_button("×")
-                        .on_hover_text(t("theme-remove-file-hint"))
-                        .clicked()
-                {
-                    self.run(Command::SourceSetThemeFile {
-                        source: Ref::from(source.id),
-                        theme: Ref::from(theme.id),
-                        path: None,
-                    });
-                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let look = IconLook {
+                        size: egui::vec2(22.0, 20.0),
+                        ..IconLook::default()
+                    };
+                    if picked
+                        && kit::icon_button_with(ui, Sym::Close, t("theme-remove-file-hint"), look)
+                            .clicked()
+                    {
+                        self.run(Command::SourceSetThemeFile {
+                            source: Ref::from(source.id),
+                            theme: Ref::from(theme.id),
+                            path: None,
+                        });
+                    }
+                    let choose = if picked {
+                        t("change-file")
+                    } else {
+                        t("theme-choose")
+                    };
+                    if kit::icon_button_with(ui, Sym::Folder, choose, look).clicked()
+                        && let Some(path) = pick_theme_file(&source.kind)
+                    {
+                        self.run(Command::SourceSetThemeFile {
+                            source: Ref::from(source.id),
+                            theme: Ref::from(theme.id),
+                            path: Some(path),
+                        });
+                    }
+                });
             });
-            if let Some(warning) = file
-                .and_then(|path| self.media_status.get(path))
-                .and_then(status_warning)
-            {
-                ui.label(RichText::new(warning).small().color(palette::WARN));
-            }
         }
-        ui.add_space(6.0);
     }
 
     /// "All themes" (on by default); off, a tick per theme (FB-25).

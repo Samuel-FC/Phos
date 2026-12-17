@@ -805,9 +805,7 @@ fn output_row(
                         .clicked()
                     {
                         if stream {
-                            probs_platform_macos::keychain::forget_stream_key(
-                                &binding.id.to_string(),
-                            );
+                            crate::secrets::forget_stream_key(&binding.id.to_string());
                         }
                         commands.push(Command::OutputRemove { output: binding.id });
                     }
@@ -1090,7 +1088,7 @@ fn stream_key_field(ui: &mut egui::Ui, output: OutputId) {
     let saved = ui
         .data(|d| d.get_temp::<bool>(saved_id))
         .unwrap_or_else(|| {
-            let saved = probs_platform_macos::keychain::stream_key(&account).is_some();
+            let saved = crate::secrets::stream_key(&account).is_some();
             ui.data_mut(|d| d.insert_temp(saved_id, saved));
             saved
         });
@@ -1109,7 +1107,7 @@ fn stream_key_field(ui: &mut egui::Ui, output: OutputId) {
     );
     let enter = response.lost_focus();
     if enter && !text.trim().is_empty() {
-        match probs_platform_macos::keychain::set_stream_key(&account, &text) {
+        match crate::secrets::set_stream_key(&account, &text) {
             Ok(()) => {
                 ui.data_mut(|d| d.insert_temp(saved_id, true));
             }

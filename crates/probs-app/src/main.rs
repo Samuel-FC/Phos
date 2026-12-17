@@ -27,6 +27,7 @@ mod ndi_out;
 mod outputs;
 #[cfg(target_os = "macos")]
 mod permissions_ui;
+mod secrets;
 mod settings;
 mod shell;
 mod sound;

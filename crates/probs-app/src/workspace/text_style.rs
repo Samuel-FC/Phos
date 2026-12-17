@@ -494,6 +494,10 @@ fn jump(list: &[String], typed: &str) -> Option<usize> {
         .position(|entry| entry.to_lowercase().starts_with(&typed))
 }
 
+/// Something drawn first in one of the sections, by its title key: the
+/// TIMER section's "Shows" row (FB-56).
+pub(super) type Lead<'a> = Option<(&'static str, &'a mut dyn FnMut(&mut egui::Ui))>;
+
 /// Draws the section; returns the commands its edits make.
 pub(super) fn editor(
     ui: &mut egui::Ui,
@@ -501,6 +505,7 @@ pub(super) fn editor(
     defaults: &PropertyBag,
     overrides: Option<&PropertyBag>,
     target: Target,
+    mut lead: Lead<'_>,
 ) -> Vec<Command> {
     let mut out = Vec::new();
     let salt = match target {
@@ -509,6 +514,11 @@ pub(super) fn editor(
     };
     for (title, open, rows) in groups(kind) {
         kit::section(ui, title, t(title), open, |ui| {
+            if let Some((key, draw)) = &mut lead
+                && *key == title
+            {
+                draw(ui);
+            }
             let sides = each_side(ui, salt, defaults, overrides);
             for row in rows {
                 if SIDES.contains(&row.key) && !sides {

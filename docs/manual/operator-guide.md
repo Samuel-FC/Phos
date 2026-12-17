@@ -8,7 +8,7 @@ This guide is for the volunteer who runs the screens during the service. It assu
 2. Check that every screen column shows what you expect.
 3. Press **⌘1** to put every screen on air (or click each screen's dot). A green dot means on air. **⌘1** doesn't start the livestream, but the livestream screen's dot does: leave that one for step 6 if the stream should start later.
 4. In the **Lyrics** and **Bible** tabs, check that the playlists hold today's songs and passages. To fetch them, click the **round arrow** next to each playlist ([from Voordienst and Vertaling](#import-the-playlists-from-voordienst-and-vertaling)).
-5. Start the walk-in countdown in **Timers & Messages**, if you use one.
+5. Start the walk-in countdown in the **Timers** tab, if you use one.
 6. For the livestream, click the grey **stream icon** (**((•))**) in the livestream screen's header when it is time. It turns green.
 7. After the service: click the green stream icon and **Stop stream**, press **⌘.** to take every screen off air, and save with **⌘S** if you changed anything.
 
@@ -93,8 +93,8 @@ An action runs when its scene really goes live: on the click in Direct mode, on 
 | **Elements** | See every element of the project, make new ones and drag them into scenes. |
 | **Lyrics** | Show song lyrics. |
 | **Bible** | Show Bible passages. |
-| **Media** | Not available yet: add media with **+** in a scene or by dragging files from Finder. |
-| **Timers & Messages** | Run timers and show stage messages. |
+| **Timers** | Run timers. |
+| **Messages** | Show stage messages. |
 | **Themes** | Switch the theme on air. |
 | **Audio** | Set the sound level of each screen and each sound source. |
 
@@ -102,7 +102,7 @@ Each tab has an icon before its name. You can drag the tabs to rearrange them; P
 
 ### Inspector
 
-The Inspector opens on the right when you select a layer or an element, and shows its settings. Its title is **Inspector · name**: click the name to rename the element. Click **×** to close it, or press **⌥⌘I** or the sidebar icon in the status bar to show or hide it. A click on an empty spot of the columns also closes it.
+The Inspector opens on the right when you select a layer or an element, and shows its settings. Its title is **Inspector · name**: click the name to rename the element. Click **×** to close it, or press **⌥⌘I** (or **View ▸ Inspector**) to show or hide it. A click on an empty spot of the columns also closes it.
 
 The settings are in sections (**Transform**, **Font**, **Layout**, **Outline**, …). Click a section's title to fold it; ProBS remembers which are open. On a layer, the element's own settings are in the **Element** section, folded at first.
 
@@ -110,9 +110,9 @@ Many settings have a dot in front of them: a **filled dot** means "changed for t
 
 Number fields: type a value and press **Return** (or click elsewhere); **Esc** cancels. **↑** and **↓** change it by a step, with **⇧** ten steps. The letters **X**, **Y**, **W** and **H** can be dragged sideways to change the value.
 
-### Status bar
+### Messages and updates
 
-At the bottom: **Ready**, or a yellow message for a few seconds when something was refused. On the right: **Update available** (when there is one), the API port ("API on port 7070") and the Inspector button. The ProBS version and the graphics chip are in **ProBS ▸ About ProBS**.
+When something is refused, a short message pops up at the bottom centre for a few seconds. When a new version is out, **Update available: X.Y.Z** shows in the toolbar, left of Undo and Redo. The API port is in **Settings → Remote**; the ProBS version and the graphics chip are in **ProBS ▸ About ProBS**.
 
 ## Put a scene on the screens
 
@@ -154,7 +154,7 @@ Lyrics only change the **lyrics elements**, never the scene. So first put a scen
 The **Lyrics** tab has three parts:
 
 - **Playlist** (left): today's songs. Click one to select it: its slides appear, and nothing changes on screen yet.
-- **Slides** (middle): the song's title, the **arrangement** picker and **Edit…**, then a tile per slide in the order of the arrangement, with the section's colour, its name (such as "Verse 1") and its number. The slide on air has a red border; after **Clear** it keeps a grey one.
+- **Slides** (middle): a tile per slide in the order of the arrangement, with the section's colour, its name (such as "Verse 1") and its number. The slide on air has a red border; after **Clear** it keeps a grey one.
 - **On air** (right): **CURRENT** and **NEXT**, with **◀ Previous**, **Next ▶** and **Clear**.
 
 To show a song:
@@ -170,9 +170,9 @@ The arrow keys work anywhere in the window, except while you type in a field or 
 
 **Import the setlist from Voordienst:** click the **round arrow** next to **Playlist**. See [Import the playlists](#import-the-playlists-from-voordienst-and-vertaling).
 
-**The arrangement** picks the order of the sections, with repeats, such as "Verse 1, Chorus, Verse 2, Chorus". **Each section once** shows each section once in order. A change of arrangement is kept for that playlist entry.
+**The arrangement** picks the order of the sections, with repeats, such as "Verse 1, Chorus, Verse 2, Chorus". Right-click the song in the playlist → **Arrangement** ▸ and pick one; **Each section once** shows each section once in order. A change of arrangement is kept for that playlist entry.
 
-**Make or edit a song:** in the Song Library click **+ New Song**, or double-click a song (or click **Edit…** above the slides). Fill in:
+**Make or edit a song:** in the Song Library click **+ New Song**, or double-click a song (or right-click it in the playlist → **Edit…**). Fill in:
 
 - **Title**, **Authors**, **Copyright** and **CCLI number**.
 - **Lyrics**: start a section with a tag such as `[Verse 1]` or `[Chorus]`. A blank line starts a new slide.
@@ -242,57 +242,50 @@ A slideshow **follows** a folder you add: new images in it join as slides, in na
 
 **Run it:** select the slideshow's layer (or the element in the Elements tab). The Inspector shows:
 
-- "Slide 2 of 5: Welcome", then **Previous**, **Pause** (or **Play**) and **Next**. While playing, the slideshow moves on by itself.
-- **Edit Slideshow…**, which opens the slideshow editor (below).
-- **Slide size** (1920 × 1080 by default; each layer fits the slides into its box), **Each slide** (seconds) and **Transition** (Cut, Fade or Dip to colour).
-- **Slides**, with **+** to add an **Empty Slide**, a **Folder…** (a slide per image, and the slideshow follows the folder) or **Images…** (a slide per image). A new slide is selected and scrolled into view.
+- **Slideshow**: **previous**, **pause** (or **play**) and **next** as small icons, with "Slide 2 of 5". While playing, the slideshow moves on by itself. Then **Slide size** (1920 × 1080 by default; each layer fits the slides into its box), **Each slide** (seconds) and **Transition** (**Cut**, **Fade** or **Dip**, with its duration and, for Dip, its colour).
+- **Slides**, with the **pencil** (Edit Slideshow, below) and **+** to add an **Empty Slide**, a **Folder…** (a slide per image, and the slideshow follows the folder) or **Images…** (a slide per image). A new slide is selected and scrolled into view.
 
-Each slide is a tile with its picture, its number, its name and its time (or **File not found**). An image slide is named after its file. The slide on air has a red edge and a red number; the selected one a blue edge.
+Each slide is a tile with its picture and its number. An amber warning sign means a file is missing; hover a tile for its content and time. The slide on air has a red edge and a red number; the selected one a blue edge.
 
 - **Click** a tile to show that slide on every screen (and select it).
 - **Double-click** a tile to edit it in the slideshow editor.
 - **Drag** a tile to reorder; a blue line shows where it goes.
 - **Right-click** for **Edit…**, **Rename…**, **Duplicate** and **Delete Slide**.
 
-Below the tiles, each followed folder has a row "Follows Photos" with **Stop Following**: its slides stay, and new images no longer join. Then the selected slide's settings:
+Below the tiles, each followed folder has a row "Follows Photos" with **Stop Following**: its slides stay, and new images no longer join. Then the selected slide's section, **Slide 2**:
 
-- **Shows for**: the slideshow's time, **Its own time**, or **Until its video ends** (for a slide with a video).
-- **Comes in with**: the slideshow's transition, or **Its own**.
-- **Shows**: what it is made from ("Image · welcome.png", "From folder Photos · 03.jpg" or "2 layers"), with **Edit…**.
+- **Duration**: **Default** (the slideshow's time), **Video** (until its video ends, for a slide with a video) or **Custom**, with its own time.
+- **Transition**: **Default** (the slideshow's), **Cut**, **Fade** or **Dip**.
 
-**Edit a slideshow:** click **Edit Slideshow…** in the Inspector, or right-click the slideshow's layer or its element in the Elements tab → **Edit Slideshow…**. The slideshow editor is the canvas editor at the slide size, titled with the slideshow, the slide and its size, such as "Edit Slideshow · Announcements · Slide 1 of 5: Welcome · 1920×1080". On the left are the edited slide's **LAYERS**, and below them its **SLIDES** as a column of tiles:
+**Edit a slideshow:** click the **pencil** next to SLIDES in the Inspector, or right-click the slideshow's layer or its element in the Elements tab → **Edit Slideshow…**. The slideshow editor is the canvas editor at the slide size, titled with the slideshow and the slide, such as "Edit Slideshow · Announcements · Slide 1 of 5". On the left are the edited slide's **LAYERS**, and below them its **SLIDES** as a column of tiles:
 
 - **Click** a slide to edit it. Its layers show above, and the canvas shows it. This doesn't change what is on air.
 - **+** adds an Empty Slide (after the edited one, and opens it), a Folder… or Images….
 - **Drag** to reorder. **Right-click** for **Show Now** (put that slide on air), **Rename…**, **Duplicate** and **Delete Slide**.
 
-Add layers with the **+** next to LAYERS or drop elements and files on the canvas, move and resize them, then click **Done** (or press **Esc**). A slideshow can't go on a slide: it is greyed out in the + menu. **ON AIR** warns that the slide is live and every change shows at once. The Inspector shows the selected layer, or the slideshow and the edited slide.
+Add layers with the **+** next to LAYERS or drop elements and files on the canvas, move and resize them, then click **Done** (or press **Esc**). Opened from the canvas editor, Done takes you back to that canvas. A slideshow can't go on a slide: it is greyed out in the + menu. **ON AIR** warns that the slide is live and every change shows at once. The Inspector shows the selected layer, or the slideshow and the edited slide.
 
 The same slideshow shows the same slide on every screen. Themes don't change slideshows. The web remote (its **Slideshows** tab, with a picture of every slide) and Companion can step slideshows too.
 
 ## Timers and stage messages
 
-Open the **Timers & Messages** tab.
-
 ### Timers
 
-Each timer shows its time in large digits (red once a countdown reaches zero), its name and kind.
+The **Timers** tab shows each timer as a card: its time in large digits (red once a countdown reaches zero), its name, and under the name the **Length** of a countdown or the time a countdown-to-a-time counts to (**Until 10:30**). Click that value to type another one, such as `5:00`, `90` (minutes) or `10:30`, and press **Return**.
 
-1. Click **+ New Timer** and fill in **Name** and **Kind**:
-   - **Countdown**, with a **Length** such as `5:00` (or minutes, such as `90`).
-   - **Countdown to a time**, with a **Time** such as `10:30`. It follows the clock, so it has no Start or Stop.
-   - **Stopwatch**.
-2. Tick **Count into overtime past 0:00** if it should keep counting after zero. Otherwise it stops at 0:00.
+On the card, icon buttons: **start**/**pause**, **reset**, **one minute less** and **one minute more** (hover for their names). A countdown to a time follows the clock, so it has none.
 
-Under each timer, icon buttons: **start**/**pause**, **reset**, **one minute less** and **one minute more** (hover for their names), then **Presets** (1 to 60 minutes). The **⋯** button has **Edit…** and **Delete**.
+- **+ New Timer** makes a **Countdown**, **Countdown to a time** or **Stopwatch** and selects it.
+- **Click** a card to edit it in the Inspector: **Name**, **Kind**, **Length** or **Time**, and **Count into overtime past 0:00** (otherwise it stops at 0:00).
+- **Right-click** a card → **Delete**.
 
 To show a timer on a screen, place it in a scene: **+** → **Timer** ▸ the timer. The **Clock** (**+** → **Clock**) shows the time of day. Change their look in the Inspector's **Text style**, including the **Format**: for example **4:59 (auto)**, **04:59** or **5 min (rounded)** for timers, **14:05** or **2:05 PM** for the clock, or **Custom…**.
 
-**Video countdown** (**+** → **Timer** ▸ **Video countdown**) shows the time left of a video while it is on air, or of **Any video on air**. It shows nothing while no such video plays.
+**Video countdown** (**+** → **Timer** ▸ **Video countdown**) shows the time left of a video while it is on air, or of **Any video on air**. It shows nothing while no such video plays. The Inspector's **Timer** section starts with **Shows**: the timer (or the video) it shows.
 
 ### Stage messages
 
-A stage message shows only where a **Stage message** element is placed (usually the stage screen). One message is on air at a time.
+Open the **Messages** tab. A stage message shows only where a **Stage message** element is placed (usually the stage screen). One message is on air at a time.
 
 - Type in the quick field and click **Show**. **Save** keeps it in the list.
 - Write a timer's name in braces, such as `{Walk-in}`, to show that timer's time in the message.
@@ -305,7 +298,7 @@ A **theme** changes the files that images, videos and slideshows show, for examp
 
 - Switch with **Theme: …** in the toolbar, or with the big buttons in the **Themes** tab. The one on air is lit. Each screen crossfades with its own transition.
 - **Manage Themes…**: type a name and press **Enter** to add one; double-click to rename; **↑**/**↓** to order; **×** to delete.
-- To give an element a file per theme, select it: the Inspector's **PER THEME** lists each theme with **Choose…** (or **Change…**) and **×** (back to the element's own file).
+- To give an element a file per theme, select it and open the Inspector's **Per theme** section (folded at first, at the bottom). Tick **Own file per theme**: each theme gets a row with the folder button (**Choose…** or **Change…**) and **×** (back to the element's own file). Unticking it takes all those files away again (**⌘Z** brings them back).
 - To show an element only in some themes, turn off **Visible on all themes** and tick the themes it should show in.
 - A scene can switch the theme when it goes on air: **ACTIONS** → **+** → **Set theme**.
 
@@ -355,9 +348,11 @@ A new image or video layer keeps the picture's own shape: as large as fits the s
 
 ### The Elements tab
 
-Every element of the project, as tiles: the built-in elements first, then the others from A to Z (numbers by value, so "Element 2" comes before "Element 10"). Each tile has an icon for its kind. Filter with the row of icons (**All**, text, image, video, audio, slideshow, colour, timer and live video; hover one for its name), or **Search**. **+ New Element** makes an element without placing it.
+Every element of the project, as small one-line tiles: the built-in elements first, then the others from A to Z (numbers by value, so "Element 2" comes before "Element 10"). Each tile has an icon for its kind and its name. On one line above them: the filter icons (**All**, text, image, video, audio, slideshow, colour, timer and live video; hover one for its name), **Search** and **+ New Element** (makes an element without placing it).
 
-Click a tile to see it in the Inspector. Right-click for **Rename…**, **Duplicate**, **Used in** (the scenes using it), **Copy Format**, **Paste Format** and **Delete Element** (which also removes it from every scene). A tile shows a problem in yellow, such as **File not found**.
+A greyed tile is not used in any scene or slide ("Not used in any scene" on hover). An amber warning sign after the name means a problem, such as a missing file; hover it for what is wrong.
+
+Click a tile to see it in the Inspector. Right-click for **Rename…**, **Duplicate**, **Used in** (the scenes using it), **Copy Format**, **Paste Format** and **Delete Element** (which also removes it from every scene).
 
 Renaming an element (here, on a layer, or by clicking the Inspector's title) renames it everywhere it is used.
 
@@ -372,12 +367,15 @@ Select a layer and use the Inspector:
 - **Hide after**: on air, the layer fades out this many seconds after its scene went on air (with a **fade** time). It shows again the next time the scene goes on air. Preview and the canvas editor always show it.
 - **Text style** for every text kind (text, lyrics, Bible, timers, clock, stage message): **Font** (family; typeface, such as Light, SemiBold or Bold Italic, as this Mac has them; **B**, **I**, **U** and **S** for bold, italic, underline and strikethrough, with the size; colour), **Layout** (align, vertical, line height, shrink to fit, **Padding**), **Outline**, **Shadow** and **Box**.
 - **Images:** the **File** with the folder button to pick another one.
-- **Videos:** a timeline where you drag to move through the video and drag the blue handles to set where it starts and stops (or **Set In** and **Set Out**; **×** plays the whole file again). Then **Playback**: play/pause, restart and loop (lit while it loops). Without Loop, **At the end**: **Hold last frame**, **Fade to clear** or **Fade to black**. A video starts from its start point each time its scene goes on air.
+- **Videos:** the **Playback** section: a timeline where you drag to move through the video and drag the blue handles to set where it starts and stops; **Time**; **Plays** with the part that plays and the **set in** and **set out** icons (at the playhead; **×** plays the whole file again); **Controls**: play/pause, restart and loop (lit while it loops). Without Loop, **At the end**: **Hold last frame**, **Fade to clear** or **Fade to black**. A video starts from its start point each time its scene goes on air.
+- **Live video** (cameras, screen capture, NDI, DeckLink): the **Input** section with **Source**, **Format** (cameras), **Status**, and **Sound** (**Play its sound**, and for a camera the sound input it comes from).
 - **Text:** the text itself. **From URL** shows what a web address returns (with **Value** for one value of a JSON answer, and **Every** for how often it looks). "Now: …" shows the value it read.
 
 ### The canvas editor
 
 Double-click a LIVE or PREVIEW monitor, or right-click a scene → **Edit Canvas…**. The scene fills the window, with its layers on the left and the Inspector on the right.
+
+Above the layers are the **screen** and the **scene** you edit. **◀ ▶** go to the screen before or after it (in column order, same scene), **▲ ▼** to the scene before or after it (same screen). The arrows are grey at the ends. On a screen that leaves the scene out, the editor says "Not on this screen" with **Include on This Screen**.
 
 - **Click** a layer to select it; **drag** to move it.
 - Drag one of the eight **handles** to resize (hold **⇧** to keep its proportions). Drag the knob above it to rotate (hold **⇧** for 15° steps).
@@ -385,7 +383,7 @@ Double-click a LIVE or PREVIEW monitor, or right-click a scene → **Edit Canvas
 - **Snap** makes layers snap to the canvas edges and centre and to other layers (pink lines). Hold **⌘** while dragging to place freely. **Safe areas** shows the action-safe and title-safe borders and the centre.
 - A **locked** layer can only be selected in the layer list, and doesn't move.
 - A red **ON AIR** badge means the scene is live on this screen: every change shows on the outputs at once.
-- The footer shows X, Y, size and rotation. **Done** or **Esc** closes the editor.
+- The Inspector shows the selected layer's position, size and rotation. **Done** or **Esc** closes the editor.
 
 ### Select several items
 

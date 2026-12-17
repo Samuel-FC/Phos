@@ -44,8 +44,9 @@ pub(crate) struct UiState {
     pub(crate) icon: Option<egui::TextureHandle>,
     /// The operator workspace. `None` shows a placeholder (some tests).
     pub(crate) workspace: Option<crate::workspace::Workspace>,
-    /// What the status bar says about the API, e.g. "API on port 7070".
-    pub(crate) api_status: Option<String>,
+    /// A notice from the app itself (the API could not start), shown as a
+    /// toast like the workspace's (FB-55).
+    pub(crate) app_notice: Option<(String, std::time::Instant)>,
     /// Settings → Remote control.
     pub(crate) api: crate::api_ui::ApiView,
     /// This Mac's media folder, shared with the engine (FB-42).
@@ -163,24 +164,37 @@ pub(crate) fn show(
     let notice = state
         .workspace
         .as_mut()
-        .and_then(|w| w.current_notice().map(str::to_owned));
-    let inspector = state
-        .workspace
+        .and_then(|w| w.current_notice().map(str::to_owned))
+        .or_else(|| {
+            state
+                .app_notice
+                .as_ref()
+                .filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(10))
+                .map(|(text, _)| text.clone())
+        });
+    // FB-55: no status bar. The update badge is in the toolbar, notices
+    // are a toast, the Inspector is toggled with ⌥⌘I or the View menu.
+    let badge = updates
+        .offer
         .as_ref()
-        .map(crate::workspace::Workspace::inspector_shown);
-    let toggle_inspector = status_bar(
-        ui,
-        updates,
-        notice.as_deref(),
-        state.api_status.as_deref(),
-        inspector,
-    );
-    if toggle_inspector && let Some(workspace) = &mut state.workspace {
-        workspace.toggle_inspector_now();
-    }
+        .filter(|_| updates.has_update())
+        .map(|offer| offer.version.to_string());
     match &mut state.workspace {
-        Some(workspace) => workspace.show(ui),
-        None => placeholder(ui, info),
+        Some(workspace) => {
+            workspace.update_badge = badge;
+            workspace.show(ui);
+            if std::mem::take(&mut workspace.update_badge_clicked) {
+                updates.dialog_open = true;
+            }
+        }
+        None => {
+            if placeholder(ui, info, badge.as_deref()) {
+                updates.dialog_open = true;
+            }
+        }
+    }
+    if let Some(notice) = notice {
+        toast(ui.ctx(), &notice);
     }
 
     if state.about_open {
@@ -319,75 +333,33 @@ fn media_section(
     }
 }
 
-fn status_bar(
-    ui: &mut egui::Ui,
-    updates: &mut UpdateController,
-    notice: Option<&str>,
-    api: Option<&str>,
-    inspector: Option<bool>,
-) -> bool {
-    let mut toggle_inspector = false;
-    egui::Panel::bottom("status-bar")
-        .resizable(false)
-        .frame(
+/// A short message floating at the bottom centre (FB-55): errors and
+/// confirmations that used to be in the status bar.
+fn toast(ctx: &egui::Context, notice: &str) {
+    egui::Area::new(egui::Id::unique("probs.toast"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
+        .interactable(false)
+        .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(palette::BG_APP)
-                .inner_margin(Margin::symmetric(10, 4)),
-        )
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                match notice {
-                    Some(notice) => {
+                .fill(palette::BG_RAISED)
+                .stroke(egui::Stroke::new(1.0, palette::BORDER))
+                .corner_radius(egui::CornerRadius::same(8))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 4],
+                    blur: 16,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(120),
+                })
+                .inner_margin(Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
                         status_dot(ui, palette::WARN);
-                        ui.label(RichText::new(notice).color(palette::WARN).small());
-                    }
-                    None => {
-                        status_dot(ui, palette::PREVIEW);
-                        ui.label(RichText::new(t("ready")).color(palette::TEXT_DIM).small());
-                    }
-                }
-                // FB-53: quiet; the version and the GPU are in About.
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Show or hide the inspector (FB-05); also ⌥⌘I.
-                    if let Some(shown) = inspector {
-                        let look = crate::kit::IconLook {
-                            colour: Some(if shown {
-                                palette::accent()
-                            } else {
-                                palette::TEXT_DIM
-                            }),
-                            size: egui::vec2(22.0, 18.0),
-                            ..crate::kit::IconLook::default()
-                        };
-                        toggle_inspector = crate::kit::icon_button_with(
-                            ui,
-                            crate::symbols::Sym::Sidebar,
-                            t("inspector-toggle-hint"),
-                            look,
-                        )
-                        .clicked();
-                    }
-                    if let Some(api) = api {
-                        ui.label(RichText::new(api).color(palette::TEXT_DIM).small());
-                    }
-                    if updates.has_update()
-                        && let Some(offer) = &updates.offer
-                    {
-                        let badge = egui::Button::new(
-                            RichText::new(tf("update-badge", &[("version", &offer.version)]))
-                                .color(palette::accent())
-                                .small(),
-                        )
-                        .fill(palette::accent_bg())
-                        .small();
-                        if ui.add(badge).clicked() {
-                            updates.dialog_open = true;
-                        }
-                    }
+                        ui.label(RichText::new(notice).color(palette::TEXT));
+                    });
                 });
-            });
         });
-    toggle_inspector
+    ctx.request_repaint_after(std::time::Duration::from_millis(500));
 }
 
 /// A small filled circle. Drawn rather than typed: the UI font has no "●".
@@ -396,7 +368,9 @@ fn status_dot(ui: &mut egui::Ui, color: egui::Color32) {
     ui.painter().circle_filled(rect.center(), 3.5, color);
 }
 
-fn placeholder(ui: &mut egui::Ui, info: &AppInfo) {
+/// The start screen; true when its update badge was clicked.
+fn placeholder(ui: &mut egui::Ui, info: &AppInfo, badge: Option<&str>) -> bool {
+    let mut clicked = false;
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(palette::BG_PANEL))
         .show(ui, |ui| {
@@ -409,8 +383,13 @@ fn placeholder(ui: &mut egui::Ui, info: &AppInfo) {
                 );
                 ui.add_space(12.0);
                 ui.label(RichText::new(t("early-build")).color(palette::TEXT_DIM));
+                if let Some(version) = badge {
+                    ui.add_space(12.0);
+                    clicked = crate::workspace::update_badge(ui, version).clicked();
+                }
             });
         });
+    clicked
 }
 
 /// The app icon as a texture, decoded and uploaded on first use.
