@@ -200,7 +200,10 @@ impl Workspace {
                 } else if used.is_empty() {
                     (palette::BG_PANEL, Stroke::new(1.0, palette::BORDER))
                 } else {
-                    (palette::accent_bg(), Stroke::new(1.0, palette::accent_border()))
+                    (
+                        palette::accent_bg(),
+                        Stroke::new(1.0, palette::accent_border()),
+                    )
                 };
                 painter.rect(rect, 4.0, fill, stroke, egui::StrokeKind::Inside);
                 if d.hosts_control {
@@ -214,7 +217,11 @@ impl Workspace {
                     label.push_str(" · ");
                     label.push_str(name);
                 }
-                let colour = if lit { palette::accent() } else { palette::TEXT };
+                let colour = if lit {
+                    palette::accent()
+                } else {
+                    palette::TEXT
+                };
                 let galley = one_line(
                     ui,
                     &label,

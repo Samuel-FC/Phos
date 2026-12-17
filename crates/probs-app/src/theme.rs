@@ -55,7 +55,9 @@ pub(crate) mod palette {
     /// The Mac's accent colour (System Settings ▸ Appearance): selection,
     /// links, focus, the picked segment.
     pub(crate) fn accent() -> Color32 {
-        let [r, g, b, _] = super::ACCENT.load(std::sync::atomic::Ordering::Relaxed).to_be_bytes();
+        let [r, g, b, _] = super::ACCENT
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .to_be_bytes();
         Color32::from_rgb(r, g, b)
     }
 

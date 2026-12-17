@@ -11,7 +11,6 @@ use egui::{Color32, ColorImage, Context, Painter, Rect, TextureHandle, TextureOp
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Sym {
     Plus,
-    Minus,
     Close,
     Gear,
     Link,
@@ -26,13 +25,11 @@ pub(crate) enum Sym {
     ChevronDown,
     Play,
     Pause,
-    Stop,
     Reset,
+    Restart,
+    Repeat,
     Refresh,
     More,
-    Trash,
-    Duplicate,
-    Search,
     AlignLeft,
     AlignCentre,
     AlignRight,
@@ -52,7 +49,6 @@ pub(crate) enum Sym {
     Puzzle,
     Download,
     Hand,
-    Info,
     // Kinds of element (dock tiles, layer rows, the elements filter).
     Elements,
     Text,
@@ -74,8 +70,6 @@ pub(crate) enum Sym {
     Hourglass,
     NoVideo,
     Media,
-    Scene,
-    Section,
     Stream,
 }
 
@@ -84,8 +78,9 @@ impl Sym {
     #[cfg(test)]
     pub(crate) const ALL: &[Self] = &[
         Self::Plus,
-        Self::Minus,
         Self::Close,
+        Self::Restart,
+        Self::Repeat,
         Self::Gear,
         Self::Link,
         Self::Undo,
@@ -99,13 +94,9 @@ impl Sym {
         Self::ChevronDown,
         Self::Play,
         Self::Pause,
-        Self::Stop,
         Self::Reset,
         Self::Refresh,
         Self::More,
-        Self::Trash,
-        Self::Duplicate,
-        Self::Search,
         Self::AlignLeft,
         Self::AlignCentre,
         Self::AlignRight,
@@ -125,7 +116,6 @@ impl Sym {
         Self::Puzzle,
         Self::Download,
         Self::Hand,
-        Self::Info,
         Self::Elements,
         Self::Text,
         Self::Image,
@@ -146,8 +136,6 @@ impl Sym {
         Self::Hourglass,
         Self::NoVideo,
         Self::Media,
-        Self::Scene,
-        Self::Section,
         Self::Stream,
     ];
 
@@ -155,7 +143,6 @@ impl Sym {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Plus => "plus",
-            Self::Minus => "minus",
             Self::Close => "xmark",
             Self::Gear => "gearshape",
             Self::Link => "link",
@@ -170,13 +157,11 @@ impl Sym {
             Self::ChevronDown => "chevron.down",
             Self::Play => "play.fill",
             Self::Pause => "pause.fill",
-            Self::Stop => "stop.fill",
             Self::Reset => "arrow.counterclockwise",
+            Self::Restart => "backward.end",
+            Self::Repeat => "repeat",
             Self::Refresh => "arrow.clockwise",
             Self::More => "ellipsis",
-            Self::Trash => "trash",
-            Self::Duplicate => "plus.square.on.square",
-            Self::Search => "magnifyingglass",
             Self::AlignLeft => "align.horizontal.left",
             Self::AlignCentre => "align.horizontal.center",
             Self::AlignRight => "align.horizontal.right",
@@ -196,7 +181,6 @@ impl Sym {
             Self::Puzzle => "puzzlepiece.extension",
             Self::Download => "arrow.down.circle",
             Self::Hand => "hand.raised",
-            Self::Info => "info.circle",
             Self::Elements => "square.grid.2x2",
             Self::Text => "textformat",
             Self::Image => "photo",
@@ -217,8 +201,6 @@ impl Sym {
             Self::Hourglass => "hourglass",
             Self::NoVideo => "video.slash",
             Self::Media => "photo.on.rectangle",
-            Self::Scene => "rectangle.on.rectangle",
-            Self::Section => "folder",
             Self::Stream => "dot.radiowaves.up.forward",
         }
     }
@@ -227,15 +209,15 @@ impl Sym {
     fn fallback(self) -> &'static str {
         match self {
             Self::Plus => "+",
-            Self::Minus | Self::AlignMiddle => "−",
+            Self::AlignMiddle => "−",
             Self::Close => "×",
-            Self::Undo | Self::Reset | Self::Back60 => "↺",
+            Self::Undo | Self::Reset | Self::Repeat | Self::Back60 => "↺",
+            Self::Restart => "⏮",
             Self::Redo | Self::Forward60 => "↻",
             Self::ChevronRight => "▸",
             Self::ChevronDown => "▾",
             Self::Play => "▶",
             Self::Pause => "⏸",
-            Self::Stop => "■",
             Self::More => "…",
             Self::Warning => "⚠",
             Self::AlignLeft => "⇤",
@@ -248,12 +230,37 @@ impl Sym {
     }
 }
 
+/// The icon of an element of `kind`: on its tile, its layer rows and the
+/// Elements filter (FB-53).
+pub(crate) fn of_kind(kind: &probs_core::model::SourceKind) -> Sym {
+    use probs_core::model::SourceKind as K;
+    match kind {
+        K::Color => Sym::Colour,
+        K::Image { .. } => Sym::Image,
+        K::Video { .. } => Sym::Video,
+        K::Audio { .. } => Sym::Audio,
+        K::Slideshow(_) => Sym::Slideshow,
+        K::Text => Sym::Text,
+        K::Timer { .. } => Sym::Timer,
+        K::VideoCountdown { .. } => Sym::Hourglass,
+        K::Clock => Sym::Clock,
+        K::StageMessage => Sym::Message,
+        K::LyricsCurrent | K::LyricsNext => Sym::Lyrics,
+        K::BibleVerse | K::BibleReference => Sym::Bible,
+        K::Camera { .. } => Sym::Camera,
+        K::DeckLinkIn { .. } => Sym::Cable,
+        K::NdiIn { .. } => Sym::Network,
+        K::ScreenCapture { .. } => Sym::Display,
+        K::NoInput { .. } => Sym::NoVideo,
+        K::LiveSound { .. } => Sym::Microphone,
+    }
+}
+
 /// How heavy a symbol is drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub(crate) enum Weight {
     #[default]
     Regular,
-    Medium,
     Semibold,
 }
 
@@ -263,7 +270,6 @@ impl Weight {
     fn appkit(self) -> f64 {
         match self {
             Self::Regular => 0.0,
-            Self::Medium => 0.23,
             Self::Semibold => 0.3,
         }
     }
@@ -289,7 +295,12 @@ fn texture(ctx: &Context, sym: Sym, size: f32, weight: Weight) -> Drawn {
         (ppp * 100.0).round() as u32,
         weight,
     );
-    if let Some(hit) = ctx.data_mut(|d| d.get_temp_mut_or_default::<Cache>(cache_id()).0.get(&key).cloned()) {
+    if let Some(hit) = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Cache>(cache_id())
+            .0
+            .get(&key)
+            .cloned()
+    }) {
         return hit;
     }
     let drawn = draw(ctx, sym, size, weight, ppp);
@@ -390,7 +401,10 @@ mod tests {
     #[test]
     fn a_symbol_is_drawn_once_per_size() {
         let ctx = Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        // The frame's textures (the font atlas) must be taken, as an app would.
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
         let first = texture(&ctx, Sym::Plus, 13.0, Weight::Regular);
         let again = texture(&ctx, Sym::Plus, 13.0, Weight::Regular);
         assert_eq!(

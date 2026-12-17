@@ -87,6 +87,58 @@ impl SettingsTab {
             Self::Permissions => t("permissions"),
         }
     }
+
+    /// Its icon in the sidebar, on a coloured tile like System Settings.
+    fn symbol(self) -> (crate::symbols::Sym, egui::Color32) {
+        use crate::symbols::Sym;
+        match self {
+            Self::RemoteControl => (Sym::Antenna, egui::Color32::from_rgb(0x0a, 0x84, 0xff)),
+            Self::Media => (Sym::Folder, egui::Color32::from_rgb(0x30, 0xb0, 0xc7)),
+            Self::Integrations => (Sym::Puzzle, egui::Color32::from_rgb(0xbf, 0x5a, 0xf2)),
+            Self::Updates => (Sym::Download, egui::Color32::from_rgb(0x8e, 0x8e, 0x93)),
+            #[cfg(target_os = "macos")]
+            Self::Permissions => (Sym::Hand, egui::Color32::from_rgb(0x34, 0xc7, 0x59)),
+        }
+    }
+}
+
+/// One entry of the Settings sidebar (FB-53): a coloured tile with a
+/// white symbol, then the name; the open page lit in the accent colour.
+fn settings_entry(ui: &mut egui::Ui, tab: SettingsTab, open: bool) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+    let painter = ui.painter();
+    if open {
+        painter.rect_filled(rect, 6.0, palette::accent());
+    } else if response.hovered() {
+        painter.rect_filled(rect, 6.0, palette::BG_HOVER);
+    }
+    let (sym, tile) = tab.symbol();
+    let tile_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        egui::vec2(20.0, 20.0),
+    );
+    painter.rect_filled(tile_rect, 5.0, tile);
+    crate::symbols::paint(
+        ui.ctx(),
+        painter,
+        tile_rect,
+        sym,
+        11.0,
+        egui::Color32::WHITE,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 36.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        tab.label(),
+        egui::FontId::proportional(13.0),
+        if open {
+            egui::Color32::WHITE
+        } else {
+            palette::TEXT
+        },
+    );
+    response.clicked()
 }
 
 impl UiState {
@@ -118,7 +170,6 @@ pub(crate) fn show(
         .map(crate::workspace::Workspace::inspector_shown);
     let toggle_inspector = status_bar(
         ui,
-        info,
         updates,
         notice.as_deref(),
         state.api_status.as_deref(),
@@ -169,40 +220,50 @@ fn settings_dialog(
 ) -> bool {
     let mut keep_open = true;
     let response = egui::Modal::new(egui::Id::unique("probs.settings")).show(ctx, |ui| {
-        ui.set_width(520.0);
-        ui.heading(t("settings"));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            for &each in SettingsTab::ALL {
-                if ui
-                    .selectable_label(*tab == each, RichText::new(each.label()).strong())
-                    .clicked()
-                {
-                    *tab = each;
+        ui.set_width(700.0);
+        // FB-53: a sidebar with an icon per page, like System Settings.
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(170.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(t("settings")).font(crate::fonts::semibold(15.0)));
+                ui.add_space(8.0);
+                for &each in SettingsTab::ALL {
+                    if settings_entry(ui, each, *tab == each) {
+                        *tab = each;
+                    }
                 }
-            }
-        });
-        ui.separator();
-        ui.add_space(6.0);
-        // One height for every tab, so the tab row stays under the mouse
-        // (the dialog is centred).
-        ui.vertical(|ui| {
-            ui.set_min_height(180.0);
-            match *tab {
-                SettingsTab::RemoteControl => crate::api_ui::section(ui, updates, api),
-                SettingsTab::Media => media_section(ui, updates, media_folder),
-                SettingsTab::Integrations => {
-                    crate::integrations_ui::section(ui, updates, addresses);
+            });
+            ui.add_space(8.0);
+            let top = ui.cursor().top();
+            ui.painter().vline(
+                ui.cursor().left(),
+                top..=top + 340.0,
+                egui::Stroke::new(1.0, palette::BORDER_SUBTLE),
+            );
+            ui.add_space(12.0);
+            // One height for every page, so the dialog stays put (it is
+            // centred).
+            ui.vertical(|ui| {
+                ui.set_min_height(340.0);
+                ui.label(RichText::new(tab.label()).font(crate::fonts::semibold(15.0)));
+                ui.add_space(8.0);
+                match *tab {
+                    SettingsTab::RemoteControl => crate::api_ui::section(ui, updates, api),
+                    SettingsTab::Media => media_section(ui, updates, media_folder),
+                    SettingsTab::Integrations => {
+                        crate::integrations_ui::section(ui, updates, addresses);
+                    }
+                    SettingsTab::Updates => update_dialog::settings_section(ui, updates),
+                    #[cfg(target_os = "macos")]
+                    SettingsTab::Permissions => {
+                        crate::permissions_ui::section(ui);
+                        // The answer arrives without an event: look again now and then.
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs(1));
+                    }
                 }
-                SettingsTab::Updates => update_dialog::settings_section(ui, updates),
-                #[cfg(target_os = "macos")]
-                SettingsTab::Permissions => {
-                    crate::permissions_ui::section(ui);
-                    // The answer arrives without an event: look again now and then.
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_secs(1));
-                }
-            }
+            });
         });
         ui.add_space(12.0);
         ui.allocate_ui_with_layout(
@@ -260,7 +321,6 @@ fn media_section(
 
 fn status_bar(
     ui: &mut egui::Ui,
-    info: &AppInfo,
     updates: &mut UpdateController,
     notice: Option<&str>,
     api: Option<&str>,
@@ -286,23 +346,26 @@ fn status_bar(
                         ui.label(RichText::new(t("ready")).color(palette::TEXT_DIM).small());
                     }
                 }
+                // FB-53: quiet; the version and the GPU are in About.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("ProBS {}", info.version))
-                            .color(palette::TEXT_DIM)
-                            .font(fonts::mono(11.0)),
-                    );
-                    ui.label(RichText::new(&info.gpu).color(palette::TEXT_DIM).small());
                     // Show or hide the inspector (FB-05); also ⌥⌘I.
                     if let Some(shown) = inspector {
-                        let toggle = egui::Button::selectable(
-                            shown,
-                            RichText::new(t("inspector-toggle")).small(),
-                        );
-                        toggle_inspector = ui
-                            .add(toggle)
-                            .on_hover_text(t("inspector-toggle-hint"))
-                            .clicked();
+                        let look = crate::kit::IconLook {
+                            colour: Some(if shown {
+                                palette::accent()
+                            } else {
+                                palette::TEXT_DIM
+                            }),
+                            size: egui::vec2(22.0, 18.0),
+                            ..crate::kit::IconLook::default()
+                        };
+                        toggle_inspector = crate::kit::icon_button_with(
+                            ui,
+                            crate::symbols::Sym::Sidebar,
+                            t("inspector-toggle-hint"),
+                            look,
+                        )
+                        .clicked();
                     }
                     if let Some(api) = api {
                         ui.label(RichText::new(api).color(palette::TEXT_DIM).small());

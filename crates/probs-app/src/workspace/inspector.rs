@@ -8,11 +8,11 @@
 use std::collections::BTreeSet;
 
 use egui::{Align, Layout, RichText, Sense, vec2};
+use probs_core::Snapshot;
 use probs_core::command::{Command, Ref};
 use probs_core::ids::ItemId;
 use probs_core::live::LiveState;
 use probs_core::model::{Project, SceneItem, Source, SourceKind, Transform};
-use probs_core::Snapshot;
 use probs_core::props::{Origin, PropValue, effective, keys};
 
 use super::{
@@ -50,9 +50,7 @@ impl Workspace {
         let source = match item {
             Some(item) => project.sources.get(&item.source),
             None if many => None,
-            None => self
-                .selected_source
-                .and_then(|id| project.sources.get(&id)),
+            None => self.selected_source.and_then(|id| project.sources.get(&id)),
         };
         self.inspector_header(ui, project, item, source);
         ui.add_space(4.0);
@@ -95,7 +93,8 @@ impl Workspace {
                     );
                     if let Some(source) = source {
                         ui.label(RichText::new("·").color(palette::TEXT_DIM));
-                        let shown = item.map_or_else(|| source.name.clone(), |i| item_name(project, i));
+                        let shown =
+                            item.map_or_else(|| source.name.clone(), |i| item_name(project, i));
                         self.element_title(ui, source, &shown);
                     }
                 });
@@ -273,19 +272,25 @@ impl Workspace {
         let mut changed = false;
 
         kit::row(ui, None, t("position"), |ui| {
-            if let Some(v) = kit::axis_field(ui, id("x"), "X", f64::from(transform.x), &place, field) {
+            if let Some(v) =
+                kit::axis_field(ui, id("x"), "X", f64::from(transform.x), &place, field)
+            {
                 transform.x = v as f32;
                 changed = true;
             }
             ui.allocate_exact_size(vec2(18.0, CONTROL_HEIGHT), Sense::hover());
-            if let Some(v) = kit::axis_field(ui, id("y"), "Y", f64::from(transform.y), &place, field) {
+            if let Some(v) =
+                kit::axis_field(ui, id("y"), "Y", f64::from(transform.y), &place, field)
+            {
                 transform.y = v as f32;
                 changed = true;
             }
         });
         let keep = self.keeps_shape(item, source);
         kit::row(ui, None, t("size"), |ui| {
-            if let Some(v) = kit::axis_field(ui, id("w"), "W", f64::from(transform.width), &size, field) {
+            if let Some(v) =
+                kit::axis_field(ui, id("w"), "W", f64::from(transform.width), &size, field)
+            {
                 let v = v as f32;
                 if keep && transform.width > 0.0 {
                     transform.height = (transform.height * v / transform.width).max(1.0).round();
@@ -310,7 +315,9 @@ impl Workspace {
             if chain.clicked() {
                 self.keep_shape.insert(item.id, !keep);
             }
-            if let Some(v) = kit::axis_field(ui, id("h"), "H", f64::from(transform.height), &size, field) {
+            if let Some(v) =
+                kit::axis_field(ui, id("h"), "H", f64::from(transform.height), &size, field)
+            {
                 let v = v as f32;
                 if keep && transform.height > 0.0 {
                     transform.width = (transform.width * v / transform.height).max(1.0).round();
@@ -321,7 +328,14 @@ impl Workspace {
         });
         let turn = Num::whole(-360.0, 360.0).decimals(1).suffix("°");
         kit::row(ui, None, t("rotation"), |ui| {
-            if let Some(v) = kit::axis_field(ui, id("r"), "↻", f64::from(transform.rotation), &turn, field) {
+            if let Some(v) = kit::axis_field(
+                ui,
+                id("r"),
+                "↻",
+                f64::from(transform.rotation),
+                &turn,
+                field,
+            ) {
                 transform.rotation = v as f32;
                 changed = true;
             }
@@ -424,7 +438,8 @@ impl Workspace {
             let canvas = screen_def.canvas;
             (boxes, (canvas.width as f32, canvas.height as f32))
         } else if let Some((show, _, _)) = project.slide_item(item.id) {
-            let Some(SourceKind::Slideshow(show)) = project.sources.get(&show).map(|s| &s.kind) else {
+            let Some(SourceKind::Slideshow(show)) = project.sources.get(&show).map(|s| &s.kind)
+            else {
                 return;
             };
             (
@@ -472,9 +487,8 @@ impl Workspace {
         let (action, (picked, reset)) = kit::row(ui, Some((set_here, true)), t("scale"), |ui| {
             let width = if picture { w - 30.0 } else { w };
             let picked = scale_choice(ui, &current, width);
-            let reset = picture
-                && kit::icon_button(ui, Sym::Reset, t("reset-original-hint"))
-                    .clicked();
+            let reset =
+                picture && kit::icon_button(ui, Sym::Reset, t("reset-original-hint")).clicked();
             (picked, reset)
         });
         if let Some(value) = picked {
@@ -538,7 +552,13 @@ impl Workspace {
                 }
                 ui.label(RichText::new(t("hide-after-fade")).color(palette::TEXT_DIM));
                 let fade = Num::whole(0.0, 10.0).decimals(1).suffix(" s").step(0.1);
-                if let Some(v) = kit::number(ui, id.with("fade"), hide.fade_ms as f64 / 1000.0, &fade, 58.0) {
+                if let Some(v) = kit::number(
+                    ui,
+                    id.with("fade"),
+                    hide.fade_ms as f64 / 1000.0,
+                    &fade,
+                    58.0,
+                ) {
                     hide.fade_ms = (v * 1000.0).round() as u64;
                 }
             }
@@ -824,7 +844,11 @@ mod tests {
         let id = ItemId::new();
         let boxes = [(id, layer(100.0, 50.0, 400.0, 200.0))];
         let canvas = (1920.0, 1080.0);
-        let at = |how| aligned(&boxes, canvas, how).first().map(|(_, t)| (t.x, t.y));
+        let at = |how| {
+            aligned(&boxes, canvas, how)
+                .first()
+                .map(|(_, t)| (t.x, t.y))
+        };
         assert_eq!(at(AlignTo::Left), Some((0.0, 50.0)));
         assert_eq!(at(AlignTo::Centre), Some((760.0, 50.0)));
         assert_eq!(at(AlignTo::Right), Some((1520.0, 50.0)));

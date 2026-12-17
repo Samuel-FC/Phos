@@ -102,13 +102,15 @@ fn definitions_with(system: Option<SystemFonts>) -> FontDefinitions {
         fonts
             .font_data
             .insert(SF_PRO.to_owned(), variable(&sf.text, &at(REGULAR)));
-        fonts
-            .font_data
-            .insert(SF_PRO_SEMIBOLD.to_owned(), variable(&sf.text, &at(SEMIBOLD)));
+        fonts.font_data.insert(
+            SF_PRO_SEMIBOLD.to_owned(),
+            variable(&sf.text, &at(SEMIBOLD)),
+        );
         // SF Mono's own default is Light.
-        fonts
-            .font_data
-            .insert(SF_MONO.to_owned(), variable(&sf.mono, &[(b"wght", REGULAR)]));
+        fonts.font_data.insert(
+            SF_MONO.to_owned(),
+            variable(&sf.mono, &[(b"wght", REGULAR)]),
+        );
         text.insert(0, SF_PRO);
         strong.insert(0, SF_PRO_SEMIBOLD);
         // SF Pro after SF Mono: a symbol missing from the mono font then

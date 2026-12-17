@@ -105,6 +105,30 @@ impl MenuAction {
     }
 }
 
+/// The SF Symbol before each of our menu items (FB-53), by title. macOS
+/// draws its own items (Hide, Minimize, …) with symbols already.
+#[cfg(target_os = "macos")]
+const MENU_SYMBOLS: &[(&str, &str)] = &[
+    ("About ProBS", "info.circle"),
+    ("Check for Updates…", "arrow.down.circle"),
+    ("Settings…", "gearshape"),
+    ("Quit ProBS", "power"),
+    ("New Project", "doc.badge.plus"),
+    ("Open…", "folder"),
+    ("Save", "square.and.arrow.down"),
+    ("Save As…", "square.and.arrow.down.on.square"),
+    ("Replace File Paths…", "arrow.triangle.2.circlepath"),
+    ("Studio", "rectangle.split.2x1"),
+    ("Direct", "rectangle"),
+    ("Scene Bar", "sidebar.left"),
+    ("Previews", "rectangle.on.rectangle"),
+    ("Engage All Outputs", "play.display"),
+    ("Disengage All Outputs", "display"),
+    ("ProBS Manual", "book"),
+    ("ProBS on GitHub", "globe"),
+    ("Reveal Logs in Finder", "doc.text.magnifyingglass"),
+];
+
 /// Owns the menu bar. It must stay alive as long as the app runs.
 pub(crate) struct AppMenu {
     // Kept only so the NSMenu is not released.
@@ -246,6 +270,7 @@ impl AppMenu {
             menu.init_for_nsapp();
             window_menu.set_as_windows_menu_for_nsapp();
             help_menu.set_as_help_menu_for_nsapp();
+            probs_platform_macos::appearance::menu_bar_symbols(MENU_SYMBOLS);
         }
 
         Ok(Self {

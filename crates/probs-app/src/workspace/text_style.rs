@@ -600,9 +600,12 @@ fn style_row(
         Target::Item { item, .. } => item.to_string(),
         Target::Source(source) => source.to_string(),
     });
-    let (action, edits) = kit::row(ui, Some((!set_here.is_empty(), on_layer)), t(row.label), |ui| {
-        value_editor(ui, id, &row.editor, row.key, &value, &value_of)
-    });
+    let (action, edits) = kit::row(
+        ui,
+        Some((!set_here.is_empty(), on_layer)),
+        t(row.label),
+        |ui| value_editor(ui, id, &row.editor, row.key, &value, &value_of),
+    );
     let set = |key: &str, value: PropValue| match target {
         Target::Item { item, .. } => Command::ItemSetOverride {
             item,
@@ -750,7 +753,11 @@ fn value_editor(
             },
             PropValue::Number(n),
         ) => {
-            let decimals = if *speed < 0.1 { 2 } else { usize::from(n.fract() != 0.0) };
+            let decimals = if *speed < 0.1 {
+                2
+            } else {
+                usize::from(n.fract() != 0.0)
+            };
             let num = Num {
                 decimals,
                 suffix,
@@ -878,7 +885,11 @@ fn quick_editor(
     let bold = flag(value_of, keys::BOLD);
     let on = bold || weight >= 700.0;
     let flags = [
-        (on, RichText::new("B").font(fonts::semibold(13.0)), t("style-bold")),
+        (
+            on,
+            RichText::new("B").font(fonts::semibold(13.0)),
+            t("style-bold"),
+        ),
         (
             flag(value_of, keys::ITALIC),
             RichText::new("I").italics(),
@@ -913,7 +924,13 @@ fn quick_editor(
     }
     let size = number(value_of, keys::FONT_SIZE, 64.0);
     let num = Num::whole(1.0, 2000.0).suffix(" px");
-    if let Some(size) = kit::number(ui, id.with("size"), size, &num, ui.available_width().min(78.0)) {
+    if let Some(size) = kit::number(
+        ui,
+        id.with("size"),
+        size,
+        &num,
+        ui.available_width().min(78.0),
+    ) {
         edits.push((keys::FONT_SIZE, PropValue::Number(size)));
     }
     edits

@@ -141,8 +141,8 @@ objc2-screen-capture-kit = { version = "0.3.2", default-features = false, featur
 # through wgpu).
 libloading = "0.8.9"
 # Output windows (M2-07): window level and Spaces behaviour. The UI's SF
-# Symbols and the Mac's accent colour (ADR-030).
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSView", "NSResponder", "NSGraphics", "NSAnimation", "NSScreen", "NSImage", "NSImageRep", "NSGraphicsContext", "NSColor", "NSColorSpace", "NSFontDescriptor", "objc2-core-foundation", "objc2-core-graphics"] }
+# Symbols (also in the menu bar) and the Mac's accent colour (ADR-030).
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSView", "NSResponder", "NSGraphics", "NSAnimation", "NSScreen", "NSImage", "NSImageRep", "NSGraphicsContext", "NSColor", "NSColorSpace", "NSFontDescriptor", "NSMenu", "NSMenuItem", "NSApplication", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSString", "NSURL", "NSValue"] }
 raw-window-handle = "0.6.2"
 # ImageIO decoding (M2-05).

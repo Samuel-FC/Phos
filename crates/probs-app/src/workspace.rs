@@ -68,6 +68,9 @@ const MIN_COLUMN: f32 = 240.0;
 /// How short and tall the monitors can be dragged (FB-53).
 const MIN_MONITOR: f32 = 60.0;
 const MAX_MONITOR: f32 = 480.0;
+/// How narrow and wide the scene bar can be dragged (FB-53).
+const MIN_BAR: f32 = 160.0;
+const MAX_BAR: f32 = 420.0;
 /// The width of an element tile in the Elements tab, inside its margin.
 const ELEMENT_TILE_WIDTH: f32 = 150.0;
 const MAX_COLUMN: f32 = 640.0;
@@ -95,6 +98,20 @@ impl Tab {
             Self::Timers => t("tab-timers"),
             Self::Audio => t("tab-audio"),
             Self::Themes => t("tab-themes"),
+        }
+    }
+
+    /// Its icon, before the title (FB-53).
+    fn symbol(self) -> crate::symbols::Sym {
+        use crate::symbols::Sym;
+        match self {
+            Self::Elements => Sym::Elements,
+            Self::Lyrics => Sym::Lyrics,
+            Self::Bible => Sym::Bible,
+            Self::Media => Sym::Media,
+            Self::Timers => Sym::Timer,
+            Self::Audio => Sym::Audio,
+            Self::Themes => Sym::Theme,
         }
     }
 }
@@ -263,6 +280,8 @@ pub(crate) struct Workspace {
     inspector_rect: Option<egui::Rect>,
     /// The scene whose layers each column shows.
     editing: HashMap<ScreenId, SceneId>,
+    /// The scene picked last on a linked screen: the scene bar's (FB-53).
+    bar_pick: Option<SceneId>,
     /// The column worked in last: ⌘V pastes into its scene (FB-09).
     active_screen: Option<ScreenId>,
     /// The layers ⌘C copied (the bottom of the stack first), and the text
@@ -401,6 +420,7 @@ impl Workspace {
             columns_scroll: None,
             inspector_rect: None,
             editing: HashMap::new(),
+            bar_pick: None,
             active_screen: None,
             copied: None,
             element_filter: ElementFilter::All,
@@ -1002,7 +1022,8 @@ impl Workspace {
                     ui.label(RichText::new(Self::title(snap)).font(fonts::semibold(14.0)));
                     // FB-53: unsaved changes are a small dot after the name.
                     if snap.edited {
-                        let (dot, response) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+                        let (dot, response) =
+                            ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
                         ui.painter()
                             .circle_filled(dot.center(), 3.0, palette::TEXT_DIM);
                         response.on_hover_text(t("unsaved-changes"));
@@ -1014,8 +1035,13 @@ impl Workspace {
                             .strong(),
                     )
                     .fill(palette::LIVE);
-                    // FB-34: in Direct mode a click already goes live.
+                    // FB-34: in Direct mode a click already goes live. With
+                    // the scene bar it is on top of the bar (FB-53).
+                    let in_bar = self
+                        .bar_screen(&snap.project)
+                        .is_some_and(|s| snap.project.mode_of(s) == Mode::Studio);
                     if any_studio(&snap.project)
+                        && !in_bar
                         && ui
                             .add(all)
                             .on_hover_text(t("transition-all-hint"))
@@ -1114,6 +1140,26 @@ impl Workspace {
                 .then(|| i.pointer.interact_pos())
                 .flatten()
         });
+        // FB-53: the scene bar, left of the columns, full height.
+        if let Some(screen) = self.bar_screen(&snap.project).cloned() {
+            ui.horizontal_top(|ui| {
+                self.scene_bar(ui, snap, &screen);
+                ui.vertical(|ui| self.column_area(ui, snap, inspector, reveal, clicked));
+            });
+            return;
+        }
+        self.column_area(ui, snap, inspector, reveal, clicked);
+    }
+
+    /// The columns side by side, scrolling sideways.
+    fn column_area(
+        &mut self,
+        ui: &mut egui::Ui,
+        snap: &Snapshot,
+        inspector: bool,
+        reveal: Option<ScreenId>,
+        clicked: Option<egui::Pos2>,
+    ) {
         let mut area = egui::ScrollArea::horizontal().auto_shrink([false, false]);
         // Scroll just far enough that the column's right edge meets the
         // view's (now narrower) right edge, from where it was drawn last.
@@ -1169,10 +1215,31 @@ impl Workspace {
         self.columns_scroll = Some((output.state.clamped_offset().x, output.inner_rect));
     }
 
+    /// In a column whose screen leaves the scene bar's scene out (FB-53):
+    /// says so, with a button that adds it here.
+    fn not_on_screen(&mut self, ui: &mut egui::Ui, screen: ScreenId, scene: SceneId) {
+        ui.label(crate::kit::caption(t("layers")));
+        ui.add_space(8.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(t("not-on-screen")).color(palette::TEXT_DIM));
+            ui.add_space(4.0);
+            if ui.button(t("include-here")).clicked() {
+                self.run(Command::SceneSetExcluded {
+                    screen: Ref::from(screen),
+                    scene: Ref::from(scene),
+                    excluded: false,
+                });
+            }
+        });
+    }
+
     /// Selects a scene in a column; on a linked screen in every linked
     /// column that has it, so all Layers panes show it (FB-33).
     fn select_scene(&mut self, project: &Project, screen: &Screen, scene: SceneId) {
         self.editing.insert(screen.id, scene);
+        if screen.linked {
+            self.bar_pick = Some(scene);
+        }
         if screen.linked && !screen.excludes(scene) {
             for other in &project.screens {
                 if other.linked && !other.excludes(scene) {
@@ -1227,13 +1294,23 @@ impl Workspace {
 
     /// The bottom edge of a monitor: dragging it makes every column's
     /// monitors taller or shorter (FB-53).
-    fn height_handle(&mut self, ui: &mut egui::Ui, screen: ScreenId, which: &str, monitor: egui::Rect) {
+    fn height_handle(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: ScreenId,
+        which: &str,
+        monitor: egui::Rect,
+    ) {
         let edge = egui::Rect::from_min_max(
             egui::pos2(monitor.left(), monitor.bottom() - 3.0),
             egui::pos2(monitor.right(), monitor.bottom() + 3.0),
         );
         let response = ui
-            .interact(edge, egui::Id::unique(("monitor-height", screen, which)), Sense::drag())
+            .interact(
+                edge,
+                egui::Id::unique(("monitor-height", screen, which)),
+                Sense::drag(),
+            )
             .on_hover_cursor(egui::CursorIcon::ResizeVertical);
         if response.hovered() || response.dragged() {
             ui.painter().hline(
@@ -1344,13 +1421,25 @@ impl Workspace {
                         }
                         ui.add_space(8.0);
 
-                        let editing = self.shown_scene(snap, screen.id);
-                        ui.columns(2, |cols| {
-                            self.scene_list(&mut cols[0], snap, screen, editing);
-                            if let Some(scene) = editing {
-                                self.layer_stack(&mut cols[1], snap, screen, scene);
+                        // FB-53: with the scene bar, a linked screen shows
+                        // the bar's scene, its layers across the column.
+                        if screen.linked && self.bar_screen(project).is_some() {
+                            match self.bar_scene(snap, screen.id) {
+                                Some(scene) if screen.excludes(scene) => {
+                                    self.not_on_screen(ui, screen.id, scene);
+                                }
+                                Some(scene) => self.layer_stack(ui, snap, screen, scene),
+                                None => {}
                             }
-                        });
+                        } else {
+                            let editing = self.shown_scene(snap, screen.id);
+                            ui.columns(2, |cols| {
+                                self.scene_list(&mut cols[0], snap, screen, editing);
+                                if let Some(scene) = editing {
+                                    self.layer_stack(&mut cols[1], snap, screen, scene);
+                                }
+                            });
+                        }
                     });
             });
     }
@@ -1362,7 +1451,12 @@ impl Workspace {
         screen: &Screen,
         editing: Option<SceneId>,
     ) {
-        ui.label(RichText::new(t("scenes")).small().color(palette::TEXT_DIM));
+        ui.horizontal(|ui| {
+            ui.label(crate::kit::caption(t("scenes")));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.scene_add_menu(ui, snap, screen.id, editing);
+            });
+        });
         egui::ScrollArea::vertical()
             .id_salt("scenes")
             .show(ui, |ui| {
@@ -1375,18 +1469,104 @@ impl Workspace {
                     }
                 }
             });
-        ui.horizontal_wrapped(|ui| {
-            if ui.small_button(t("add-scene")).clicked() {
-                self.add_scene(snap, screen.id, editing, None);
-            }
-            if ui
-                .small_button(t("add-section"))
-                .on_hover_text(t("add-section-hint"))
-                .clicked()
-            {
-                self.add_section(snap, None);
-            }
+    }
+
+    /// The + of a scene list (FB-53): a new scene or a new section.
+    fn scene_add_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        snap: &Snapshot,
+        screen: ScreenId,
+        editing: Option<SceneId>,
+    ) {
+        use crate::kit::{IconLook, icon_menu};
+        let small = IconLook {
+            size: vec2(20.0, 20.0),
+            ..IconLook::default()
+        };
+        icon_menu(
+            ui,
+            crate::symbols::Sym::Plus,
+            t("add-scene-hint"),
+            small,
+            |ui| {
+                if ui.button(t("new-scene")).clicked() {
+                    self.add_scene(snap, screen, editing, None);
+                }
+                if ui
+                    .button(t("new-section"))
+                    .on_hover_text(t("add-section-hint"))
+                    .clicked()
+                {
+                    self.add_section(snap, None);
+                }
+            },
+        );
+    }
+
+    /// The scene bar (FB-53, View ▸ Scene Bar): every scene and section of
+    /// the linked screens left of the columns, with Transition All on top
+    /// in Studio mode. A click cues on every linked screen, as in a column.
+    fn scene_bar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, screen: &Screen) {
+        let width = self.prefs.scene_bar_width.clamp(MIN_BAR, MAX_BAR);
+        let height = ui.available_height();
+        ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            egui::Frame::NONE
+                .fill(palette::BG_PANEL)
+                .stroke(Stroke::new(1.0, palette::BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_min_height(ui.available_height());
+                    if snap.project.mode_of(screen) == Mode::Studio {
+                        let all = egui::Button::new(
+                            RichText::new(t("transition-all"))
+                                .color(Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(palette::LIVE)
+                        .min_size(vec2(ui.available_width(), 30.0));
+                        if ui
+                            .add(all)
+                            .on_hover_text(t("transition-all-hint"))
+                            .clicked()
+                        {
+                            self.run(Command::TransitionAll);
+                        }
+                        ui.add_space(6.0);
+                    }
+                    let editing = self.bar_scene(snap, screen.id);
+                    self.scene_list(ui, snap, screen, editing);
+                });
         });
+        let (rect, response) = ui.allocate_exact_size(vec2(8.0, height), Sense::drag());
+        let colour = if response.hovered() || response.dragged() {
+            palette::accent()
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter()
+            .vline(rect.center().x, rect.y_range(), Stroke::new(1.0, colour));
+        if response.dragged() {
+            self.prefs.scene_bar_width = (width + response.drag_delta().x).clamp(MIN_BAR, MAX_BAR);
+        }
+        response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    }
+
+    /// The linked screen the scene bar shows and cues: the first one.
+    fn bar_screen<'a>(&self, project: &'a Project) -> Option<&'a Screen> {
+        if !self.prefs.scene_bar {
+            return None;
+        }
+        project.screens.iter().find(|s| s.linked)
+    }
+
+    /// The scene picked in the scene bar: what the linked columns show.
+    fn bar_scene(&self, snap: &Snapshot, screen: ScreenId) -> Option<SceneId> {
+        self.bar_pick
+            .filter(|s| snap.project.scene(*s).is_some())
+            .or_else(|| self.shown_scene(snap, screen))
     }
 
     /// One scene in a column's list: click cues, double-click takes, drag
@@ -1877,14 +2057,21 @@ impl Workspace {
             .map(|i| i.items.as_slice())
             .unwrap_or_default();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("layers")).small().color(palette::TEXT_DIM));
+            ui.label(crate::kit::caption(t("layers")));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let menu = ui
-                    .menu_button(RichText::new("+").strong(), |ui| {
+                let small = crate::kit::IconLook {
+                    size: vec2(20.0, 20.0),
+                    ..crate::kit::IconLook::default()
+                };
+                let (menu, _) = crate::kit::icon_menu(
+                    ui,
+                    crate::symbols::Sym::Plus,
+                    t("add-layer-hint"),
+                    small,
+                    |ui| {
                         self.add_layer_menu(ui, snap, EditTarget::Scene(screen.id, scene));
-                    })
-                    .response
-                    .on_hover_text(t("add-layer-hint"));
+                    },
+                );
                 #[cfg(test)]
                 if std::mem::take(&mut self.add_menu_for_test) {
                     egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&menu));
@@ -2318,6 +2505,16 @@ impl Workspace {
                     vec2(name_width, ui.spacing().interact_size.y),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        // FB-53: the kind of element before its name.
+                        if let Some(source) = project.sources.get(&item.source) {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            crate::kit::icon(
+                                ui,
+                                crate::symbols::of_kind(&source.kind),
+                                11.0,
+                                palette::TEXT_DIM,
+                            );
+                        }
                         ui.add(
                             egui::Button::selectable(
                                 self.selected_item == Some(item.id) || picked,
@@ -2719,54 +2916,45 @@ impl Workspace {
                 key: key.to_owned(),
             },
         };
-        let dim = |s: &str| RichText::new(s.to_owned()).color(palette::TEXT_DIM);
-        egui::Grid::new(("text-url", source.id))
-            .num_columns(2)
-            .spacing([6.0, 4.0])
-            .show(ui, |ui| {
-                ui.label(dim(t("text-url")))
-                    .on_hover_text(t("text-url-hint"));
-                let id = egui::Id::unique(("text-url", source.id));
-                if let Some(new) = text_field(ui, id, &url, true) {
-                    let new = new.trim().to_owned();
-                    commands.push(set(
-                        keys::TEXT_URL,
-                        (!new.is_empty()).then_some(PropValue::Text(new)),
-                    ));
-                }
-                ui.end_row();
-                if url.is_empty() {
-                    return;
-                }
-                ui.label(dim(t("text-url-path")))
-                    .on_hover_text(t("text-url-path-hint"));
+        // FB-53: rows of the Inspector's form.
+        let width = crate::kit::controls_width(ui.available_width()) - 4.0;
+        crate::kit::row(ui, None, t("text-url"), |ui| {
+            let id = egui::Id::unique(("text-url", source.id));
+            if let Some(new) = text_field_wide(ui, id, &url, true, width) {
+                let new = new.trim().to_owned();
+                commands.push(set(
+                    keys::TEXT_URL,
+                    (!new.is_empty()).then_some(PropValue::Text(new)),
+                ));
+            }
+        });
+        if !url.is_empty() {
+            crate::kit::row(ui, None, t("text-url-path"), |ui| {
                 let id = egui::Id::unique(("text-url-path", source.id));
-                if let Some(new) = text_field(ui, id, &text(keys::TEXT_URL_PATH), true) {
+                if let Some(new) = text_field_wide(ui, id, &text(keys::TEXT_URL_PATH), true, width)
+                {
                     let new = new.trim().to_owned();
                     commands.push(set(
                         keys::TEXT_URL_PATH,
                         (!new.is_empty()).then_some(PropValue::Text(new)),
                     ));
                 }
-                ui.end_row();
-                ui.label(dim(t("text-url-every")));
-                let mut every = match source.props.get(keys::TEXT_URL_EVERY) {
+            });
+            crate::kit::row(ui, None, t("text-url-every"), |ui| {
+                let every = match source.props.get(keys::TEXT_URL_EVERY) {
                     Some(PropValue::Number(n)) => *n,
                     _ => 5.0,
                 };
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut every)
-                            .range(1.0..=3600.0)
-                            .speed(0.5)
-                            .suffix(" s"),
-                    )
-                    .changed()
-                {
+                let num = crate::kit::Num::whole(1.0, 3600.0)
+                    .decimals(1)
+                    .step(0.5)
+                    .suffix(" s");
+                let id = egui::Id::unique(("text-url-every", source.id));
+                if let Some(every) = crate::kit::number(ui, id, every, &num, 78.0) {
                     commands.push(set(keys::TEXT_URL_EVERY, Some(PropValue::Number(every))));
                 }
-                ui.end_row();
             });
+        }
         if !url.is_empty() {
             // The fetcher works in the background: look again shortly.
             ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -2888,14 +3076,22 @@ impl Workspace {
             });
         });
         // Kind chips and a search field (FB-09).
+        // FB-53: the kinds as an icon pill.
         ui.horizontal(|ui| {
-            for filter in ElementFilter::ALL {
-                if ui
-                    .selectable_label(self.element_filter == filter, filter.label())
-                    .clicked()
-                {
-                    self.element_filter = filter;
-                }
+            let options: Vec<(ElementFilter, crate::kit::Seg<'_>)> = ElementFilter::ALL
+                .iter()
+                .map(|filter| {
+                    let seg = match filter.symbol() {
+                        Some(sym) => crate::kit::Seg::Icon(sym, filter.label()),
+                        None => crate::kit::Seg::Text(filter.label()),
+                    };
+                    (*filter, seg)
+                })
+                .collect();
+            if let Some(filter) =
+                crate::kit::segmented(ui, Some(self.element_filter), &options, None)
+            {
+                self.element_filter = filter;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add(
@@ -2921,100 +3117,119 @@ impl Workspace {
         // The built-in elements are always there (FB-35).
         let none_yet = snap.project.sources.values().all(|s| s.slide_only);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for source in shown.iter().copied() {
-                    // A tile that doesn't fit starts the next row; egui would
-                    // otherwise squeeze it into what is left of this one.
-                    let tile = ELEMENT_TILE_WIDTH + 22.0;
-                    if ui.available_size_before_wrap().x < tile && ui.min_rect().width() > 0.0 {
-                        ui.end_row();
-                    }
-                    let id = egui::Id::unique(("element", source.id));
-                    let selected = self.selected_source == Some(source.id)
-                        || (self.picks.elements.many() && self.picks.elements.contains(source.id));
-                    let body = ui.scope(|ui| {
-                        egui::Frame::NONE
-                            .fill(if selected {
-                                palette::accent_bg()
-                            } else {
-                                palette::BG_RAISED
-                            })
-                            .stroke(Stroke::new(1.0, palette::BORDER))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(egui::Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                // A fixed size: in a wrapping row a tile
-                                // would get only what is left of the row
-                                // and wrap its name one letter per line.
-                                ui.set_width(ELEMENT_TILE_WIDTH);
-                                ui.vertical(|ui| {
-                                    ui.add(
-                                        egui::Label::new(&source.name).truncate().selectable(false),
-                                    );
-                                    let warning = match &source.kind {
-                                        SourceKind::Image { path } => self
-                                            .media_status
-                                            .get(path)
-                                            .filter(|s| **s != MediaStatus::Loading)
-                                            .and_then(status_warning),
-                                        SourceKind::Video { .. } | SourceKind::Audio { .. } => {
-                                            match self.video_status.get(&source.id) {
-                                                Some(PlayStatus::Failed(why)) => {
-                                                    Some(tf("video-failed", &[("reason", why)]))
+            // Rows of whole tiles, lined up by their tops (FB-53).
+            let tile = ELEMENT_TILE_WIDTH + 22.0 + ui.spacing().item_spacing.x;
+            let per_row = ((ui.available_width() / tile).floor() as usize).max(1);
+            for row in shown.chunks(per_row) {
+                ui.horizontal_top(|ui| {
+                    for source in row.iter().copied() {
+                        let id = egui::Id::unique(("element", source.id));
+                        let selected = self.selected_source == Some(source.id)
+                            || (self.picks.elements.many()
+                                && self.picks.elements.contains(source.id));
+                        let body = ui.scope(|ui| {
+                            egui::Frame::NONE
+                                .fill(if selected {
+                                    palette::accent_bg()
+                                } else {
+                                    palette::BG_RAISED
+                                })
+                                .stroke(Stroke::new(1.0, palette::BORDER))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    // A fixed size: in a wrapping row a tile
+                                    // would get only what is left of the row
+                                    // and wrap its name one letter per line.
+                                    ui.set_width(ELEMENT_TILE_WIDTH);
+                                    ui.set_height(34.0);
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        crate::kit::icon(
+                                            ui,
+                                            crate::symbols::of_kind(&source.kind),
+                                            14.0,
+                                            palette::TEXT_DIM,
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.add(
+                                                egui::Label::new(&source.name)
+                                                    .truncate()
+                                                    .selectable(false),
+                                            );
+                                            let warning = match &source.kind {
+                                                SourceKind::Image { path } => self
+                                                    .media_status
+                                                    .get(path)
+                                                    .filter(|s| **s != MediaStatus::Loading)
+                                                    .and_then(status_warning),
+                                                SourceKind::Video { .. }
+                                                | SourceKind::Audio { .. } => {
+                                                    match self.video_status.get(&source.id) {
+                                                        Some(PlayStatus::Failed(why)) => Some(tf(
+                                                            "video-failed",
+                                                            &[("reason", why)],
+                                                        )),
+                                                        _ => None,
+                                                    }
+                                                }
+                                                SourceKind::Slideshow(show) => {
+                                                    slideshow_warning(show)
                                                 }
                                                 _ => None,
+                                            };
+                                            if crate::inputs::is_input(&source.kind) {
+                                                self.live_tile_detail(ui, source);
+                                            } else {
+                                                let detail = match warning {
+                                                    Some(warning) => RichText::new(warning)
+                                                        .small()
+                                                        .color(palette::WARN),
+                                                    None => RichText::new(source.kind.label())
+                                                        .small()
+                                                        .color(palette::TEXT_DIM),
+                                                };
+                                                ui.add(
+                                                    egui::Label::new(detail)
+                                                        .truncate()
+                                                        .selectable(false),
+                                                );
                                             }
-                                        }
-                                        SourceKind::Slideshow(show) => slideshow_warning(show),
-                                        _ => None,
-                                    };
-                                    if crate::inputs::is_input(&source.kind) {
-                                        self.live_tile_detail(ui, source);
-                                    } else {
-                                        let detail = match warning {
-                                            Some(warning) => {
-                                                RichText::new(warning).small().color(palette::WARN)
-                                            }
-                                            None => RichText::new(source.kind.label())
-                                                .small()
-                                                .color(palette::TEXT_DIM),
-                                        };
-                                        ui.add(
-                                            egui::Label::new(detail).truncate().selectable(false),
-                                        );
-                                    }
+                                        });
+                                    });
                                 });
-                            });
-                    });
-                    // Click selects (the Inspector), drag adds it to a scene,
-                    // right-click opens its menu (FB-15).
-                    let response = ui
-                        .interact(body.response.rect, id, Sense::click_and_drag())
-                        .on_hover_text(&source.name);
-                    response.dnd_set_drag_payload(source.id);
-                    if response.dragged() {
-                        drag_ghost(ui.ctx(), &source.name);
-                    }
-                    if response.clicked() {
-                        // Shift and ⌘ pick elements (FB-18).
-                        let order: Vec<SourceId> = shown.iter().map(|s| s.id).collect();
-                        let modifiers = ui.input(|i| i.modifiers);
-                        self.picks.only(multi::List::Elements);
-                        self.picks.elements.click(source.id, &order, modifiers);
-                        self.selected_source = if self.picks.elements.contains(source.id) {
-                            Some(source.id)
+                        });
+                        // Click selects (the Inspector), drag adds it to a scene,
+                        // right-click opens its menu (FB-15).
+                        let response = ui
+                            .interact(body.response.rect, id, Sense::click_and_drag())
+                            .on_hover_text(&source.name);
+                        response.dnd_set_drag_payload(source.id);
+                        if response.dragged() {
+                            drag_ghost(ui.ctx(), &source.name);
+                        }
+                        if response.clicked() {
+                            // Shift and ⌘ pick elements (FB-18).
+                            let order: Vec<SourceId> = shown.iter().map(|s| s.id).collect();
+                            let modifiers = ui.input(|i| i.modifiers);
+                            self.picks.only(multi::List::Elements);
+                            self.picks.elements.click(source.id, &order, modifiers);
+                            self.selected_source = if self.picks.elements.contains(source.id) {
+                                Some(source.id)
+                            } else {
+                                self.picks.elements.ids.last().copied()
+                            };
+                            self.selected_item = None;
+                        }
+                        if self.picks.elements.many() && self.picks.elements.contains(source.id) {
+                            response.context_menu(|ui| self.elements_menu(ui, snap));
                         } else {
-                            self.picks.elements.ids.last().copied()
-                        };
-                        self.selected_item = None;
+                            response
+                                .context_menu(|ui| self.element_menu(ui, &snap.project, source));
+                        }
                     }
-                    if self.picks.elements.many() && self.picks.elements.contains(source.id) {
-                        response.context_menu(|ui| self.elements_menu(ui, snap));
-                    } else {
-                        response.context_menu(|ui| self.element_menu(ui, &snap.project, source));
-                    }
-                }
-            });
+                });
+            }
             if none_yet {
                 ui.label(RichText::new(t("no-elements")).color(palette::TEXT_DIM));
             } else if shown.is_empty() {
@@ -3355,7 +3570,26 @@ impl TabViewer for DockViewer<'_> {
     }
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
-        tab.title().into()
+        // Room for the icon, drawn over the tab in `on_tab_button`.
+        format!("\u{2003}\u{2002}{}", tab.title()).into()
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        let rect = response.rect;
+        let at = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 17.0, rect.center().y),
+            vec2(16.0, 16.0),
+        );
+        let painter = response
+            .ctx
+            .layer_painter(response.layer_id)
+            .with_clip_rect(rect);
+        let colour = if response.hovered() {
+            palette::TEXT
+        } else {
+            palette::TEXT_DIM
+        };
+        crate::symbols::paint(&response.ctx, &painter, at, tab.symbol(), 12.0, colour);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
@@ -3470,6 +3704,22 @@ impl ElementFilter {
         Self::Timer,
         Self::Inputs,
     ];
+
+    /// Its icon in the filter pill; All is a word.
+    fn symbol(self) -> Option<crate::symbols::Sym> {
+        use crate::symbols::Sym;
+        Some(match self {
+            Self::All => return None,
+            Self::Text => Sym::Text,
+            Self::Image => Sym::Image,
+            Self::Video => Sym::Video,
+            Self::Audio => Sym::Audio,
+            Self::Slideshow => Sym::Slideshow,
+            Self::Colour => Sym::Colour,
+            Self::Timer => Sym::Timer,
+            Self::Inputs => Sym::Camera,
+        })
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -3954,16 +4204,8 @@ const FEED_KEYS: [&str; 3] = [
     probs_core::props::keys::TEXT_URL_EVERY,
 ];
 
-/// An editor for one property value; returns the new value when changed.
-pub(super) fn prop_editor(
-    ui: &mut egui::Ui,
-    id: impl std::hash::Hash + std::fmt::Debug,
-    value: &PropValue,
-) -> Option<PropValue> {
-    prop_editor_wide(ui, egui::Id::unique(id), value, 150.0)
-}
-
-/// [`prop_editor`] with a text or number field `width` points wide.
+/// An editor for one property value, its text or number field `width`
+/// points wide; returns the new value when changed.
 pub(super) fn prop_editor_wide(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -4148,7 +4390,13 @@ fn monitor(
             .and_then(|s| project.scene(s))
             .map_or_else(|| t("nothing").to_owned(), |s| s.name.clone()),
     };
-    crate::kit::pill(&painter, rect.min + vec2(6.0, 6.0), &name, "", border.gamma_multiply(0.9));
+    crate::kit::pill(
+        &painter,
+        rect.min + vec2(6.0, 6.0),
+        &name,
+        "",
+        border.gamma_multiply(0.9),
+    );
     if scene.is_some() {
         response.on_hover_text(t("edit-canvas-hint"))
     } else {

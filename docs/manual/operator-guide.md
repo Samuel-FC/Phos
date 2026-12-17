@@ -20,35 +20,48 @@ This guide is for the volunteer who runs the screens during the service. It assu
 
 From left to right:
 
-- The **project name** ("Edited" means there are unsaved changes).
-- **TRANSITION ALL** (red): takes every scene waiting in PREVIEW live at once. It only shows when a screen is in Studio mode.
+- The **project name**. A small grey dot after it means there are unsaved changes (the window's close button has a dot too).
+- **TRANSITION ALL** (red): takes every scene waiting in PREVIEW live at once. It only shows when a screen is in Studio mode. With the [scene bar](#the-scene-bar) on, it sits at the top of the bar instead.
 - **Clear All**: empties LIVE and PREVIEW on every screen.
-- **Transition: Fade · 0.5 s**: the transition every screen uses unless it has its own. Click to choose **Cut**, **Fade** or **Dip to colour** and the **Duration**.
-- **Theme: Default**: the theme on air (see [Switch themes](#switch-themes)).
+- The **transition** button (a square with an arrow): the transition every screen uses unless it has its own. Click to choose **Cut**, **Fade** or **Dip to colour** and the **Duration**; hover it to see the current one.
+- The **theme** button (a palette): the theme on air (see [Switch themes](#switch-themes)).
 - **Restore** (yellow): only while a screen was cut to black or to its logo.
-- On the right: **Open…**, **Save**, **Undo** and **Redo**.
+- On the right: **Undo** and **Redo** (arrows). **Open…** and **Save** are in the **File** menu (**⌘O**, **⌘S**).
+
+Most buttons are icons: hover one to see what it does.
 
 ### Screen columns
 
 Each screen has a column. From top to bottom:
 
 - **The header:** a dot, the screen's name, a stream icon (only on a screen with a livestream), a chain icon and a gear.
-  - The **dot** is green while the screen is on air and a red ring while it is off. Amber with **Not connected** means it is on air but a display is unplugged. Click the dot to put the screen on air or take it off.
+  - The **dot** is green while the screen is on air and a red ring while it is off. Amber means it is on air but a display is unplugged (hover it for details). Click the dot to put the screen on air or take it off.
   - On a screen with a livestream, the dot starts the stream too, and it stays green while the stream runs. Turning it off while streaming asks **Take … off air and stop the livestream?** first; **Off air and stop stream** does both, a click elsewhere cancels.
   - The **stream icon** **((•))** is grey while the stream is off: click it to start only the stream. While it runs it is **green** (streaming well), **orange** (bad connection: the network can't keep up) or **red** (no connection: trying again). Hover it for the time on air and the bitrate; click it for the same with **Stop stream** at the bottom. See [Go live on YouTube](#go-live-on-youtube).
   - A lit **chain** means the screen is linked: it switches scenes together with the other linked screens. Click to link or unlink it.
   - The **gear** opens the screen's settings in Screens & Outputs.
-- **LIVE** (red frame): what the screen shows now. A thin sound meter runs along its right edge when the screen has sound.
-- **Transition** and **PREVIEW** (green frame): only on Studio screens. PREVIEW shows the scene waiting to go live.
+- **LIVE** (red frame): what the screen shows now, with the scene's name in a small red tag. A thin sound meter runs along its right edge when the screen has sound.
+- **PREVIEW** (green frame): only on Studio screens. It shows the scene waiting to go live. On a screen that is **not linked**, a slim **TRANSITION** bar between PREVIEW and LIVE takes this screen's preview live; linked screens go live together with **TRANSITION ALL**.
 - **SCENES** on the left and **LAYERS** on the right, with **ACTIONS** under the layers.
 
+Every monitor in every column has the same height, and LIVE and PREVIEW are equally tall. Drag the bottom edge of any monitor to make them all taller or shorter. **View ▸ Previews ▸ Fit** (the default) shows the whole picture; **Fill** fills the monitor and crops the sides.
+
 Scroll sideways to see more columns. Drag the line to the right of a column to change its width. Double-click a LIVE or PREVIEW monitor to edit that scene's layout.
+
+### The scene bar
+
+**View ▸ Scene Bar** puts one scene list on the left, the full height of the window, for all linked screens. In Studio mode **TRANSITION ALL** is at its top. Drag its right edge to make it wider or narrower.
+
+- A click on a scene cues it on every linked screen; a double-click takes it live, as in a column.
+- Linked columns then drop their own scene list: LIVE, PREVIEW, LAYERS and ACTIONS use the whole column, for the scene picked in the bar.
+- Screens that are not linked keep their own scene list.
+- If a linked screen skips the picked scene, its column says **This scene is not on this screen**, with **Include on This Screen** to add it.
 
 ### Scenes and sections
 
 - The scene live on this screen is **red**, the one in preview **green**. A scene skipped on this screen is struck through.
-- **+ Scene** adds a scene right below the one the column shows. Every screen gets the new scene.
-- **+ Section** adds a section header at the end of the list, such as "Worship" or "Sermon". Every scene below a header belongs to it, up to the next header. Click a header to fold its scenes away in every column. While it is folded, a red or green dot says one of its scenes is live or in preview.
+- The **+** next to SCENES has **New Scene** (right below the one the column shows; every screen gets the new scene) and **New Section**.
+- **New Section** adds a section header at the end of the list, such as "Worship" or "Sermon". Every scene below a header belongs to it, up to the next header. Click a header to fold its scenes away in every column. While it is folded, a red or green dot says one of its scenes is live or in preview.
 - Drag a scene or a section header to move it. Every column follows.
 - Right-click a scene for **Edit Canvas…**, **Rename…**, **Duplicate…**, **Colour**, **Move Up**, **Move Down**, **Move to Section**, **New Section Here**, **Exclude on This Screen** (or **Include on This Screen**) and **Delete Scene**.
 - Right-click a section header for **Rename…**, **Colour**, **New Scene Here** and **Delete Section** (its scenes stay and join the section above).
@@ -58,6 +71,7 @@ Scroll sideways to see more columns. Drag the line to the right of a column to c
 The layers of the selected scene on this screen. The top of the list is the front.
 
 - Click a layer to see it in the Inspector. Drag it up or down to restack it.
+- An icon before its name shows the kind of element (text, image, video, …).
 - The **eye** shows or hides it; the **lock** stops it from moving in the canvas editor (amber when locked).
 - A layer in grey italics is hidden right now: either its element doesn't show in the theme on air, or it has faded out on air (see **Hide after** under [Change an element](#change-an-element)). Hover it to see why.
 - **Backspace** removes the selected layer.
@@ -84,17 +98,21 @@ An action runs when its scene really goes live: on the click in Direct mode, on 
 | **Themes** | Switch the theme on air. |
 | **Audio** | Set the sound level of each screen and each sound source. |
 
-You can drag the tabs to rearrange them; ProBS remembers the layout.
+Each tab has an icon before its name. You can drag the tabs to rearrange them; ProBS remembers the layout.
 
 ### Inspector
 
-The Inspector opens on the right when you select a layer or an element, and shows its settings. Click **×** to close it, or press **⌥⌘I** or **Inspector** in the status bar to show or hide it. A click on an empty spot of the columns also closes it.
+The Inspector opens on the right when you select a layer or an element, and shows its settings. Its title is **Inspector · name**: click the name to rename the element. Click **×** to close it, or press **⌥⌘I** or the sidebar icon in the status bar to show or hide it. A click on an empty spot of the columns also closes it.
 
-Many settings have a dot next to them: a **filled dot** means "changed for this layer only", a **hollow dot** means "the same as the element everywhere". **Reset** goes back to the element's value; **Use Everywhere** makes this layer's value the element's value. **Global defaults** at the bottom change every layer that has not changed that setting.
+The settings are in sections (**Transform**, **Font**, **Layout**, **Outline**, …). Click a section's title to fold it; ProBS remembers which are open. On a layer, the element's own settings are in the **Element** section, folded at first.
+
+Many settings have a dot in front of them: a **filled dot** means "changed for this layer only", a **hollow dot** means "the same as the element everywhere". Click a filled dot for **Reset to Element** (back to the element's value) or **Use for Every Layer** (this layer's value becomes the element's value). On an element, a filled dot offers **Reset to Default**.
+
+Number fields: type a value and press **Return** (or click elsewhere); **Esc** cancels. **↑** and **↓** change it by a step, with **⇧** ten steps. The letters **X**, **Y**, **W** and **H** can be dragged sideways to change the value.
 
 ### Status bar
 
-At the bottom: **Ready**, or a yellow message for a few seconds when something was refused. On the right: **Update available** (when there is one), the API port ("API on port 7070"), the **Inspector** button, the graphics chip and the ProBS version.
+At the bottom: **Ready**, or a yellow message for a few seconds when something was refused. On the right: **Update available** (when there is one), the API port ("API on port 7070") and the Inspector button. The ProBS version and the graphics chip are in **ProBS ▸ About ProBS**.
 
 ## Put a scene on the screens
 
@@ -266,7 +284,7 @@ Each timer shows its time in large digits (red once a countdown reaches zero), i
    - **Stopwatch**.
 2. Tick **Count into overtime past 0:00** if it should keep counting after zero. Otherwise it stops at 0:00.
 
-Use **Start**/**Stop**, **Reset**, **−1 min**, **+1 min** and **Presets** (1 to 60 minutes). **…** has **Edit…** and **Delete**.
+Under each timer, icon buttons: **start**/**pause**, **reset**, **one minute less** and **one minute more** (hover for their names), then **Presets** (1 to 60 minutes). The **⋯** button has **Edit…** and **Delete**.
 
 To show a timer on a screen, place it in a scene: **+** → **Timer** ▸ the timer. The **Clock** (**+** → **Clock**) shows the time of day. Change their look in the Inspector's **Text style**, including the **Format**: for example **4:59 (auto)**, **04:59** or **5 min (rounded)** for timers, **14:05** or **2:05 PM** for the clock, or **Custom…**.
 
@@ -337,7 +355,7 @@ A new image or video layer keeps the picture's own shape: as large as fits the s
 
 ### The Elements tab
 
-Every element of the project, as tiles: the built-in elements first, then the others from A to Z (numbers by value, so "Element 2" comes before "Element 10"). Filter with **All**, **Text**, **Image**, **Video**, **Audio**, **Slideshow**, **Colour**, **Timer** and **Live video**, or **Search**. **+ New Element** makes an element without placing it.
+Every element of the project, as tiles: the built-in elements first, then the others from A to Z (numbers by value, so "Element 2" comes before "Element 10"). Each tile has an icon for its kind. Filter with the row of icons (**All**, text, image, video, audio, slideshow, colour, timer and live video; hover one for its name), or **Search**. **+ New Element** makes an element without placing it.
 
 Click a tile to see it in the Inspector. Right-click for **Rename…**, **Duplicate**, **Used in** (the scenes using it), **Copy Format**, **Paste Format** and **Delete Element** (which also removes it from every scene). A tile shows a problem in yellow, such as **File not found**.
 
@@ -347,13 +365,14 @@ Renaming an element (here, on a layer, or by clicking the Inspector's title) ren
 
 Select a layer and use the Inspector:
 
-- **Transform**: X, Y, W, H and **Rotation**, and **Opacity**.
+- **Transform**: **Position** (X, Y), **Size** (W, H; the chain between them keeps the proportions while it is lit, as it is for images and videos), **Rotation**, **Align** and **Opacity** (drag the bar or type a percentage).
+- **Align**: six buttons line the layer up with the screen's left, centre, right, top, middle or bottom. With several layers selected (⌘-click), they line up with each other instead.
 - **Scale** (images, videos and live video): **Fit** shows the whole picture in its own shape inside the layer's box, **Fill** covers the box and crops what sticks out, and **Stretch** fills the box exactly. New images and videos use Fit; layers from older projects keep Stretch. The element's own Scale (under Global defaults) applies to its layers that don't have their own.
 - **Reset to Original** (images and videos; also on the layer's right-click menu): the picture's own proportions again, upright and without crop. The layer keeps its centre and width.
 - **Hide after**: on air, the layer fades out this many seconds after its scene went on air (with a **fade** time). It shows again the next time the scene goes on air. Preview and the canvas editor always show it.
 - **Text style** for every text kind (text, lyrics, Bible, timers, clock, stage message): **Font** (family; typeface, such as Light, SemiBold or Bold Italic, as this Mac has them; **B**, **I**, **U** and **S** for bold, italic, underline and strikethrough, with the size; colour), **Layout** (align, vertical, line height, shrink to fit, **Padding**), **Outline**, **Shadow** and **Box**.
-- **Images:** the **File** with **Change…**.
-- **Videos:** a timeline where you drag to move through the video and drag the blue handles to set where it starts and stops (or **Set In** and **Set Out**; **×** plays the whole file again). Then **Play**/**Pause**, **Restart** and **Loop**. Without Loop, **At the end**: **Hold last frame**, **Fade to clear** or **Fade to black**. A video starts from its start point each time its scene goes on air.
+- **Images:** the **File** with the folder button to pick another one.
+- **Videos:** a timeline where you drag to move through the video and drag the blue handles to set where it starts and stops (or **Set In** and **Set Out**; **×** plays the whole file again). Then **Playback**: play/pause, restart and loop (lit while it loops). Without Loop, **At the end**: **Hold last frame**, **Fade to clear** or **Fade to black**. A video starts from its start point each time its scene goes on air.
 - **Text:** the text itself. **From URL** shows what a web address returns (with **Value** for one value of a JSON answer, and **Every** for how often it looks). "Now: …" shows the value it read.
 
 ### The canvas editor
@@ -388,7 +407,7 @@ Right-click a scene → **Duplicate…**. Type a name (left empty, the name ends
 
 ### Undo and save
 
-**⌘Z** undoes and **⇧⌘Z** redoes (also the **Undo** and **Redo** buttons). **⌘S** saves the project. If ProBS ever stops unexpectedly, it restores your unsaved changes at the next launch.
+**⌘Z** undoes and **⇧⌘Z** redoes (also the arrow buttons at the right of the toolbar). **⌘S** saves the project. If ProBS ever stops unexpectedly, it restores your unsaved changes at the next launch.
 
 ## Keyboard shortcuts
 

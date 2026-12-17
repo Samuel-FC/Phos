@@ -39,19 +39,6 @@ pub(crate) fn icon_button(ui: &mut Ui, sym: Sym, hint: &str) -> Response {
     icon_button_with(ui, sym, hint, IconLook::default())
 }
 
-/// An icon button lit in the accent colour while `on`.
-pub(crate) fn icon_toggle(ui: &mut Ui, sym: Sym, on: bool, hint: &str) -> Response {
-    icon_button_with(
-        ui,
-        sym,
-        hint,
-        IconLook {
-            colour: on.then(palette::accent),
-            ..IconLook::default()
-        },
-    )
-}
-
 /// How an icon button looks.
 #[derive(Clone, Copy)]
 pub(crate) struct IconLook {
@@ -111,37 +98,7 @@ pub(crate) fn icon_button_with(ui: &mut Ui, sym: Sym, hint: &str, look: IconLook
     response.on_hover_text(hint)
 }
 
-/// A filled button with a symbol and a label, e.g. "+ Scene".
-pub(crate) fn icon_text_button(ui: &mut Ui, sym: Sym, text: &str) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        FontId::proportional(13.0),
-        palette::TEXT,
-    );
-    let size = vec2(galley.size().x + ICON + 22.0, CONTROL_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let fill = if response.is_pointer_button_down_on() {
-            palette::mix(palette::BG_HOVER, Color32::WHITE, 0.1)
-        } else if response.hovered() {
-            palette::BG_HOVER
-        } else {
-            palette::BG_RAISED
-        };
-        let painter = ui.painter();
-        painter.rect_filled(rect, CONTROL_RADIUS, fill);
-        let icon = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(ICON + 2.0, rect.height()));
-        symbols::paint(ui.ctx(), painter, icon, sym, ICON - 1.0, palette::TEXT);
-        painter.galley(
-            pos2(icon.max.x + 4.0, rect.center().y - galley.size().y / 2.0),
-            galley,
-            palette::TEXT,
-        );
-    }
-    response
-}
-
-/// A borderless icon button that opens a menu of `add_contents`.
+/// An icon button that opens a menu under it.
 pub(crate) fn icon_menu<R>(
     ui: &mut Ui,
     sym: Sym,
@@ -202,7 +159,10 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
         .iter()
         .position(|(value, _)| Some(*value) == current);
     for (i, (value, seg)) in options.iter().enumerate() {
-        let seg_rect = Rect::from_min_size(rect.min + vec2(each * i as f32, 0.0), vec2(each, rect.height()));
+        let seg_rect = Rect::from_min_size(
+            rect.min + vec2(each * i as f32, 0.0),
+            vec2(each, rect.height()),
+        );
         let response = ui.interact(seg_rect, id.with(i), Sense::click());
         let selected = picked_index == Some(i);
         let inner = seg_rect.shrink(2.0);
@@ -221,16 +181,20 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
                 Stroke::new(1.0, palette::BORDER),
             );
         }
-        let colour = if selected {
-            Color32::WHITE
-        } else if response.hovered() {
+        let colour = if selected || response.hovered() {
             Color32::WHITE
         } else {
             palette::TEXT
         };
         let response = match seg {
             Seg::Text(text) => {
-                painter.text(seg_rect.center(), Align2::CENTER_CENTER, *text, font.clone(), colour);
+                painter.text(
+                    seg_rect.center(),
+                    Align2::CENTER_CENTER,
+                    *text,
+                    font.clone(),
+                    colour,
+                );
                 response
             }
             Seg::Icon(sym, hint) => {
@@ -258,8 +222,13 @@ pub(crate) fn toggles(ui: &mut Ui, toggles: &[(bool, RichText, &str)]) -> Option
     painter.rect_filled(rect, CONTROL_RADIUS, palette::BG_RAISED);
     let mut clicked = None;
     for (i, (on, text, hint)) in toggles.iter().enumerate() {
-        let cell = Rect::from_min_size(rect.min + vec2(each * i as f32, 0.0), vec2(each, rect.height()));
-        let response = ui.interact(cell, id.with(i), Sense::click()).on_hover_text(*hint);
+        let cell = Rect::from_min_size(
+            rect.min + vec2(each * i as f32, 0.0),
+            vec2(each, rect.height()),
+        );
+        let response = ui
+            .interact(cell, id.with(i), Sense::click())
+            .on_hover_text(*hint);
         let inner = cell.shrink(2.0);
         let radius = CONTROL_RADIUS.saturating_sub(2);
         if *on {
@@ -322,7 +291,12 @@ pub(crate) fn section_with<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     let open = ui
-        .data_mut(|d| d.get_temp_mut_or_default::<Folds>(folds_id()).open.get(key).copied())
+        .data_mut(|d| {
+            d.get_temp_mut_or_default::<Folds>(folds_id())
+                .open
+                .get(key)
+                .copied()
+        })
         .unwrap_or(open_by_default);
     ui.add_space(4.0);
     hairline(ui);
@@ -343,7 +317,15 @@ pub(crate) fn section_with<R>(
             } else {
                 Sym::ChevronRight
             };
-            symbols::paint_weighted(ui.ctx(), ui.painter(), chevron, sym, 9.0, Weight::Semibold, colour);
+            symbols::paint_weighted(
+                ui.ctx(),
+                ui.painter(),
+                chevron,
+                sym,
+                9.0,
+                Weight::Semibold,
+                colour,
+            );
             ui.painter().text(
                 pos2(chevron.max.x + 3.0, rect.center().y),
                 Align2::LEFT_CENTER,
@@ -374,8 +356,11 @@ pub(crate) fn section_with<R>(
 /// A thin line across the available width.
 pub(crate) fn hairline(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, palette::BORDER_SUBTLE));
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1.0, palette::BORDER_SUBTLE),
+    );
 }
 
 /// A label in a form's left column, `width` wide, dim; cut off with "…"
@@ -399,30 +384,6 @@ pub(crate) fn form_label(ui: &mut Ui, text: &str, width: f32) -> Response {
     } else {
         response
     }
-}
-
-/// A label that changes a number when dragged sideways (as in Photoshop):
-/// the points dragged this frame.
-pub(crate) fn scrub_label(ui: &mut Ui, text: &str, width: f32) -> (Response, f32) {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, CONTROL_HEIGHT), Sense::drag());
-    let colour = if response.hovered() || response.dragged() {
-        palette::TEXT
-    } else {
-        palette::TEXT_DIM
-    };
-    ui.painter().text(
-        pos2(rect.min.x, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(12.5),
-        colour,
-    );
-    let dx = if response.dragged() {
-        response.drag_delta().x
-    } else {
-        0.0
-    };
-    (response.on_hover_cursor(CursorIcon::ResizeHorizontal), dx)
 }
 
 // ── Fields ──────────────────────────────────────────────────────────────
@@ -503,10 +464,7 @@ impl Num {
 pub(crate) fn number(ui: &mut Ui, id: Id, value: f64, num: &Num, width: f32) -> Option<f64> {
     let focused = ui.memory(|m| m.has_focus(id));
     number_core(ui, id, value, num, |ui, edit| {
-        ui.add(
-            edit.desired_width(width - 12.0)
-                .frame(field_frame(focused)),
-        )
+        ui.add(edit.desired_width(width - 12.0).frame(field_frame(focused)))
     })
 }
 
@@ -555,7 +513,11 @@ pub(crate) fn axis_field(
         )
     });
     if scrub.dragged() && scrub.drag_delta().x != 0.0 {
-        let big = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
+        let big = if ui.input(|i| i.modifiers.shift) {
+            10.0
+        } else {
+            1.0
+        };
         let moved = value + f64::from(scrub.drag_delta().x) * num.step * big;
         return Some(moved.clamp(num.min, num.max));
     }
@@ -658,7 +620,11 @@ pub(crate) fn opacity_slider(ui: &mut Ui, value: f32, width: f32) -> Option<f32>
             StrokeKind::Outside,
         );
         let knob = pos2(x, rect.center().y);
-        painter.circle_filled(knob + vec2(0.0, 0.5), knob_r + 0.5, Color32::from_black_alpha(90));
+        painter.circle_filled(
+            knob + vec2(0.0, 0.5),
+            knob_r + 0.5,
+            Color32::from_black_alpha(90),
+        );
         painter.circle_filled(knob, knob_r, Color32::WHITE);
     }
     response.on_hover_cursor(CursorIcon::PointingHand);
@@ -675,7 +641,10 @@ fn checkerboard(painter: &Painter, rect: Rect) {
             if (column + row) % 2 == 0 {
                 continue;
             }
-            let min = pos2(rect.left() + column as f32 * cell, rect.top() + row as f32 * cell);
+            let min = pos2(
+                rect.left() + column as f32 * cell,
+                rect.top() + row as f32 * cell,
+            );
             painter.rect_filled(
                 Rect::from_min_size(min, vec2(cell, cell)),
                 0.0,

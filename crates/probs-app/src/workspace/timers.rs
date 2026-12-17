@@ -15,6 +15,8 @@ use probs_core::{Command, Snapshot, clock};
 use super::{Workspace, text_field};
 use crate::fonts;
 use crate::i18n::{t, tf};
+use crate::kit::{self, IconLook};
+use crate::symbols::Sym;
 use crate::theme::palette;
 
 /// Countdown lengths offered by a timer's Presets menu, in minutes.
@@ -232,24 +234,40 @@ impl Workspace {
 
     fn timer_buttons(&mut self, ui: &mut egui::Ui, timer: &TimerDef, reading: &timers::Reading) {
         let id = Ref::from(timer.id);
+        // FB-53: icons, with their words as tooltips.
+        let look = IconLook {
+            filled: true,
+            size: egui::vec2(28.0, crate::theme::CONTROL_HEIGHT),
+            ..IconLook::default()
+        };
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             if !matches!(timer.kind, TimerKind::CountdownTo { .. }) {
                 let running = reading.running;
-                let (label, command) = if running {
-                    (t("timer-stop"), Command::TimerStop { timer: id.clone() })
+                let (sym, label, command) = if running {
+                    (
+                        Sym::Pause,
+                        t("timer-stop"),
+                        Command::TimerStop { timer: id.clone() },
+                    )
                 } else {
-                    (t("timer-start"), Command::TimerStart { timer: id.clone() })
+                    (
+                        Sym::Play,
+                        t("timer-start"),
+                        Command::TimerStart { timer: id.clone() },
+                    )
                 };
-                if ui.button(label).clicked() {
+                if kit::icon_button_with(ui, sym, label, look).clicked() {
                     self.run(command);
                 }
-                if ui.button(t("timer-reset")).clicked() {
+                if kit::icon_button_with(ui, Sym::Reset, t("timer-reset"), look).clicked() {
                     self.run(Command::TimerReset { timer: id.clone() });
                 }
-                for (label, seconds) in
-                    [(t("timer-minus-minute"), -60), (t("timer-plus-minute"), 60)]
-                {
-                    if ui.button(label).clicked() {
+                for (sym, label, seconds) in [
+                    (Sym::Back60, t("timer-minus-minute"), -60),
+                    (Sym::Forward60, t("timer-plus-minute"), 60),
+                ] {
+                    if kit::icon_button_with(ui, sym, label, look).clicked() {
                         self.run(Command::TimerAdjust {
                             timer: id.clone(),
                             seconds,
@@ -277,7 +295,7 @@ impl Workspace {
                     }
                 });
             }
-            ui.menu_button("…", |ui| {
+            kit::icon_menu(ui, Sym::More, t("more"), look, |ui| {
                 if ui.button(t("timer-edit")).clicked() {
                     ui.close();
                     self.timer_edit = Some(TimerEdit::of(timer));
@@ -519,7 +537,12 @@ impl Workspace {
                 if ui.button(label).clicked() {
                     self.run(command);
                 }
-                ui.menu_button("…", |ui| {
+                let more = IconLook {
+                    filled: true,
+                    size: egui::vec2(28.0, crate::theme::CONTROL_HEIGHT),
+                    ..IconLook::default()
+                };
+                kit::icon_menu(ui, Sym::More, t("more"), more, |ui| {
                     if ui.button(t("rename")).clicked() {
                         ui.close();
                         self.rename_message(id, &message.name);
