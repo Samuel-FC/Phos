@@ -341,6 +341,25 @@ impl Project {
         })
     }
 
+    /// Every element placed somewhere: a layer in a scene on any screen, or
+    /// on a slide of a slideshow. The others are greyed in Elements (FB-55).
+    pub fn used_sources(&self) -> BTreeSet<SourceId> {
+        let scenes = self
+            .screens
+            .iter()
+            .flat_map(|screen| screen.instances.values())
+            .flat_map(|instance| instance.items.iter());
+        let slides = self.sources.values().flat_map(|source| match &source.kind {
+            SourceKind::Slideshow(show) => show
+                .slides
+                .iter()
+                .flat_map(|slide| slide.items().iter())
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        });
+        scenes.chain(slides).map(|item| item.source).collect()
+    }
+
     /// The layers `id` is one of: a scene's on a screen, or a designed
     /// slide's (FB-10).
     pub fn item_list_mut(&mut self, id: ItemId) -> Option<&mut Vec<SceneItem>> {
@@ -1461,6 +1480,27 @@ mod tests {
         assert_eq!(back, project);
         assert!(json.contains("\"fps\": \"50\""));
         assert!(json.contains("\"type\": \"text\""));
+    }
+
+    /// FB-55: an element counts as used once it is a layer in a scene.
+    #[test]
+    fn used_sources_are_the_placed_ones() {
+        let mut project = Project::starter();
+        let placed = Source::new("Welcome", SourceKind::Text);
+        let spare = Source::new("Spare", SourceKind::Text);
+        let scene = project.scenes[0].id;
+        let screen = &mut project.screens[0];
+        let item = SceneItem::new(placed.id, Transform::fill(screen.canvas));
+        screen
+            .instances
+            .get_mut(&scene)
+            .expect("starter scene")
+            .items
+            .push(item);
+        let (placed, spare) = (placed.id, spare.id);
+        let used = project.used_sources();
+        assert!(used.contains(&placed));
+        assert!(!used.contains(&spare));
     }
 
     #[test]

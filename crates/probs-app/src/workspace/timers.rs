@@ -12,28 +12,12 @@ use probs_core::model::{Project, TimerDef, TimerKind};
 use probs_core::timers::{self, MessageContent, TimeFormat};
 use probs_core::{Command, Snapshot, clock};
 
-use super::{Workspace, text_field};
+use super::Workspace;
 use crate::fonts;
 use crate::i18n::{t, tf};
 use crate::kit::{self, IconLook};
 use crate::symbols::Sym;
 use crate::theme::palette;
-
-/// Countdown lengths offered by a timer's Presets menu, in minutes.
-const PRESET_MINUTES: [u32; 10] = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60];
-
-/// A timer being edited in the dock.
-#[derive(Clone, Debug)]
-pub(super) struct TimerEdit {
-    id: TimerId,
-    name: String,
-    kind: KindChoice,
-    /// "5:00" for a countdown.
-    duration: String,
-    /// "10:30" for a countdown to a time.
-    time: String,
-    overrun: bool,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KindChoice {
@@ -60,47 +44,28 @@ impl KindChoice {
             Self::Stopwatch => t("timer-kind-stopwatch"),
         }
     }
-}
 
-impl TimerEdit {
-    fn of(timer: &TimerDef) -> Self {
-        let (duration, time) = match &timer.kind {
-            TimerKind::Countdown { seconds } => (
-                TimeFormat::Auto.duration(i64::from(*seconds)),
-                String::new(),
-            ),
-            TimerKind::CountdownTo { time } => ("5:00".to_owned(), time.clone()),
-            TimerKind::Stopwatch => ("5:00".to_owned(), String::new()),
-        };
-        Self {
-            id: timer.id,
-            name: timer.name.clone(),
-            kind: KindChoice::of(&timer.kind),
-            duration,
-            time: if time.is_empty() {
-                next_half_hour()
-            } else {
-                time
+    /// A timer of this kind, keeping what `old` had where it can.
+    fn kind(self, old: &TimerKind) -> TimerKind {
+        match (self, old) {
+            (Self::Countdown, TimerKind::Countdown { seconds }) => {
+                TimerKind::Countdown { seconds: *seconds }
+            }
+            (Self::Countdown, _) => TimerKind::Countdown { seconds: 300 },
+            (Self::CountdownTo, TimerKind::CountdownTo { time }) => {
+                TimerKind::CountdownTo { time: time.clone() }
+            }
+            (Self::CountdownTo, _) => TimerKind::CountdownTo {
+                time: next_half_hour(),
             },
-            overrun: timer.overrun,
-        }
-    }
-
-    /// The timer kind the form describes, or why it cannot be saved.
-    fn kind(&self) -> Result<TimerKind, &'static str> {
-        match self.kind {
-            KindChoice::Countdown => parse_duration(&self.duration)
-                .map(|seconds| TimerKind::Countdown { seconds })
-                .ok_or(t("timer-bad-duration")),
-            KindChoice::CountdownTo => timers::parse_time_of_day(&self.time)
-                .map(|_| TimerKind::CountdownTo {
-                    time: self.time.trim().to_owned(),
-                })
-                .ok_or(t("timer-bad-time")),
-            KindChoice::Stopwatch => Ok(TimerKind::Stopwatch),
+            (Self::Stopwatch, _) => TimerKind::Stopwatch,
         }
     }
 }
+
+/// A timer card's width and height in the Timers tab (FB-55).
+const CARD_WIDTH: f32 = 270.0;
+const CARD_HEIGHT: f32 = 78.0;
 
 /// "5", "5:00" or "1:05:00" as seconds (minutes when there is no colon).
 pub(super) fn parse_duration(text: &str) -> Option<u32> {
@@ -138,33 +103,11 @@ fn free_name(project: &Project, base: &str) -> String {
         .unwrap_or_else(|| base.to_owned())
 }
 
-/// A short description: "Countdown · 5:00", "Until 10:30", "Stopwatch".
-fn summary(timer: &TimerDef) -> String {
-    match &timer.kind {
-        TimerKind::Countdown { seconds } => tf(
-            "timer-summary-countdown",
-            &[("length", &TimeFormat::Auto.duration(i64::from(*seconds)))],
-        ),
-        TimerKind::CountdownTo { time } => tf("timer-summary-until", &[("time", time)]),
-        TimerKind::Stopwatch => t("timer-kind-stopwatch").to_owned(),
-    }
-}
-
 impl Workspace {
+    /// The Timers tab (FB-55): a grid of cards, one per timer, each with
+    /// its controls; a click elsewhere on a card opens it in the Inspector.
     pub(super) fn timers_tab(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        ui.columns(2, |columns| {
-            egui::ScrollArea::vertical()
-                .id_salt("timers-list")
-                .show(&mut columns[0], |ui| self.timer_list(ui, snap));
-            egui::ScrollArea::vertical()
-                .id_salt("messages-list")
-                .show(&mut columns[1], |ui| self.message_list(ui, snap));
-        });
-    }
-
-    fn timer_list(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("timers")).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button(t("timer-new"), |ui| {
                     for choice in KindChoice::ALL {
@@ -176,6 +119,7 @@ impl Workspace {
                 });
             });
         });
+        ui.add_space(2.0);
         if snap.project.timers.is_empty() {
             ui.label(
                 RichText::new(t("timers-empty"))
@@ -186,13 +130,65 @@ impl Workspace {
         let now = clock::now_ms();
         let wall = clock::wall_ms();
         let mut next_repaint: Option<u64> = None;
-        for timer in super::timers_by_name(&snap.project) {
-            let reading = timers::read(timer, &snap.live.timer(timer.id), now, wall);
-            if let Some(wait) = reading.next_change_in_ms() {
-                next_repaint = Some(next_repaint.map_or(wait, |n| n.min(wait)));
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
+        let list = super::timers_by_name(&snap.project);
+        egui::ScrollArea::vertical()
+            .id_salt("timers-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let gap = ui.spacing().item_spacing.x;
+                let per_row = ((ui.available_width() + gap) / (CARD_WIDTH + gap))
+                    .floor()
+                    .max(1.0) as usize;
+                for row in list.chunks(per_row) {
+                    ui.horizontal_top(|ui| {
+                        for timer in row {
+                            let reading =
+                                timers::read(timer, &snap.live.timer(timer.id), now, wall);
+                            if let Some(wait) = reading.next_change_in_ms() {
+                                next_repaint = Some(next_repaint.map_or(wait, |n| n.min(wait)));
+                            }
+                            self.timer_card(ui, timer, &reading);
+                        }
+                    });
+                }
+            });
+        if let Some(wait) = next_repaint {
+            ui.ctx()
+                .request_repaint_after(Duration::from_millis(wait.clamp(20, 1000)));
+        }
+    }
+
+    /// One timer's card: its time, name, length or target time (editable),
+    /// and its buttons.
+    fn timer_card(&mut self, ui: &mut egui::Ui, timer: &TimerDef, reading: &timers::Reading) {
+        // The card's own click is registered first, so the buttons and the
+        // field on it are on top and take their clicks themselves.
+        let (rect, card) =
+            ui.allocate_exact_size(egui::vec2(CARD_WIDTH, CARD_HEIGHT), egui::Sense::click());
+        let selected = self.selected_timer == Some(timer.id);
+        let fill = if selected {
+            palette::accent_bg()
+        } else if card.hovered() {
+            palette::BG_HOVER
+        } else {
+            palette::BG_RAISED
+        };
+        ui.painter().rect(
+            rect,
+            6.0,
+            fill,
+            egui::Stroke::new(1.0, palette::BORDER),
+            egui::StrokeKind::Inside,
+        );
+        let inner = rect.shrink2(egui::vec2(10.0, 8.0));
+        // A child, not a scope: the card's room is already taken.
+        let ui = &mut ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        {
+            ui.horizontal_top(|ui| {
                 let colour = if reading.ended {
                     palette::LIVE_TEXT
                 } else if reading.running {
@@ -201,189 +197,245 @@ impl Workspace {
                     palette::TEXT_DIM
                 };
                 ui.add_sized(
-                    [96.0, 28.0],
+                    [112.0, 28.0],
                     egui::Label::new(
                         RichText::new(TimeFormat::Auto.duration(reading.seconds()))
-                            .font(fonts::mono(22.0))
+                            .font(fonts::mono(21.0))
                             .color(colour),
-                    ),
+                    )
+                    .selectable(false),
                 );
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&timer.name).strong());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(
+                        egui::Label::new(RichText::new(&timer.name).strong())
+                            .truncate()
+                            .selectable(false),
+                    );
+                    self.timer_target(ui, timer, "card");
+                });
+            });
+            ui.add_space(2.0);
+            self.timer_buttons(ui, timer, reading);
+        }
+        if card.clicked() {
+            self.selected_timer = Some(timer.id);
+            self.selected_item = None;
+            self.selected_source = None;
+            self.picks.elements.clear();
+            self.picks.layers.clear();
+        }
+        card.on_hover_text(t("timer-card-hint")).context_menu(|ui| {
+            if ui.button(t("delete")).clicked() {
+                ui.close();
+                self.run(Command::TimerDelete {
+                    timer: Ref::from(timer.id),
+                });
+            }
+        });
+    }
+
+    /// Under a timer's name: its length or the time it counts to, editable
+    /// on the card (FB-55), or that it is a stopwatch.
+    /// `place` keeps the card's field and the Inspector's apart.
+    fn timer_target(&mut self, ui: &mut egui::Ui, timer: &TimerDef, place: &'static str) {
+        let id = Ref::from(timer.id);
+        match &timer.kind {
+            TimerKind::Countdown { seconds } => {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    // The Inspector's row says "Length" already.
+                    if place == "card" {
+                        ui.label(
+                            RichText::new(t("timer-duration"))
+                                .small()
+                                .color(palette::TEXT_DIM),
+                        );
+                    }
+                    let current = TimeFormat::Auto.duration(i64::from(*seconds));
+                    if let Some(text) = commit_field(
+                        ui,
+                        egui::Id::unique(("timer-length", place, timer.id)),
+                        &current,
+                        t("timer-length-hint"),
+                    ) && let Some(seconds) = parse_duration(&text)
+                    {
+                        self.run(Command::TimerUpdate {
+                            timer: id,
+                            name: None,
+                            kind: Some(TimerKind::Countdown { seconds }),
+                            overrun: None,
+                        });
+                    }
+                });
+            }
+            TimerKind::CountdownTo { time } => {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     ui.label(
-                        RichText::new(summary(timer))
+                        RichText::new(t("timer-until"))
                             .small()
                             .color(palette::TEXT_DIM),
                     );
+                    if let Some(text) = commit_field(
+                        ui,
+                        egui::Id::unique(("timer-time", place, timer.id)),
+                        time,
+                        t("timer-time-hint"),
+                    ) && timers::parse_time_of_day(&text).is_some()
+                    {
+                        self.run(Command::TimerUpdate {
+                            timer: id,
+                            name: None,
+                            kind: Some(TimerKind::CountdownTo {
+                                time: text.trim().to_owned(),
+                            }),
+                            overrun: None,
+                        });
+                    }
                 });
-            });
-            self.timer_buttons(ui, timer, &reading);
-            if self
-                .timer_edit
-                .as_ref()
-                .is_some_and(|edit| edit.id == timer.id)
-            {
-                self.timer_form(ui);
             }
-        }
-        if let Some(wait) = next_repaint {
-            ui.ctx()
-                .request_repaint_after(Duration::from_millis(wait.clamp(20, 1000)));
+            TimerKind::Stopwatch => {
+                ui.label(
+                    RichText::new(t("timer-kind-stopwatch"))
+                        .small()
+                        .color(palette::TEXT_DIM),
+                );
+            }
         }
     }
 
     fn timer_buttons(&mut self, ui: &mut egui::Ui, timer: &TimerDef, reading: &timers::Reading) {
+        // A countdown to a time runs by itself: no buttons.
+        if matches!(timer.kind, TimerKind::CountdownTo { .. }) {
+            return;
+        }
         let id = Ref::from(timer.id);
         // FB-53: icons, with their words as tooltips.
         let look = IconLook {
             filled: true,
-            size: egui::vec2(28.0, crate::theme::CONTROL_HEIGHT),
+            size: egui::vec2(28.0, 22.0),
             ..IconLook::default()
         };
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if !matches!(timer.kind, TimerKind::CountdownTo { .. }) {
-                let running = reading.running;
-                let (sym, label, command) = if running {
-                    (
-                        Sym::Pause,
-                        t("timer-stop"),
-                        Command::TimerStop { timer: id.clone() },
-                    )
-                } else {
-                    (
-                        Sym::Play,
-                        t("timer-start"),
-                        Command::TimerStart { timer: id.clone() },
-                    )
-                };
+            let (sym, label, command) = if reading.running {
+                (
+                    Sym::Pause,
+                    t("timer-stop"),
+                    Command::TimerStop { timer: id.clone() },
+                )
+            } else {
+                (
+                    Sym::Play,
+                    t("timer-start"),
+                    Command::TimerStart { timer: id.clone() },
+                )
+            };
+            if kit::icon_button_with(ui, sym, label, look).clicked() {
+                self.run(command);
+            }
+            if kit::icon_button_with(ui, Sym::Reset, t("timer-reset"), look).clicked() {
+                self.run(Command::TimerReset { timer: id.clone() });
+            }
+            for (sym, label, seconds) in [
+                (Sym::Back60, t("timer-minus-minute"), -60),
+                (Sym::Forward60, t("timer-plus-minute"), 60),
+            ] {
                 if kit::icon_button_with(ui, sym, label, look).clicked() {
-                    self.run(command);
-                }
-                if kit::icon_button_with(ui, Sym::Reset, t("timer-reset"), look).clicked() {
-                    self.run(Command::TimerReset { timer: id.clone() });
-                }
-                for (sym, label, seconds) in [
-                    (Sym::Back60, t("timer-minus-minute"), -60),
-                    (Sym::Forward60, t("timer-plus-minute"), 60),
-                ] {
-                    if kit::icon_button_with(ui, sym, label, look).clicked() {
-                        self.run(Command::TimerAdjust {
-                            timer: id.clone(),
-                            seconds,
-                        });
-                    }
+                    self.run(Command::TimerAdjust {
+                        timer: id.clone(),
+                        seconds,
+                    });
                 }
             }
-            if matches!(timer.kind, TimerKind::Countdown { .. }) {
-                ui.menu_button(t("timer-presets"), |ui| {
-                    for minutes in PRESET_MINUTES {
-                        if ui
-                            .button(tf("timer-preset", &[("minutes", &minutes)]))
-                            .clicked()
+        });
+    }
+
+    /// The Inspector of a timer (FB-55): its name, kind, length or time,
+    /// and whether it keeps counting past zero.
+    pub(super) fn timer_inspector(&mut self, ui: &mut egui::Ui, timer: &TimerDef) {
+        let id = Ref::from(timer.id);
+        let width = ui.available_width();
+        kit::section(ui, "timer-def", t("timer-section"), true, |ui| {
+            kit::row(ui, None, t("timer-name"), |ui| {
+                if let Some(name) = super::text_field_wide(
+                    ui,
+                    egui::Id::unique(("timer-name", timer.id)),
+                    &timer.name,
+                    false,
+                    kit::controls_width(width),
+                ) {
+                    self.run(Command::TimerUpdate {
+                        timer: id.clone(),
+                        name: Some(name.trim().to_owned()),
+                        kind: None,
+                        overrun: None,
+                    });
+                }
+            });
+            kit::row(ui, None, t("timer-kind"), |ui| {
+                let current = KindChoice::of(&timer.kind);
+                let mut chosen = current;
+                egui::ComboBox::from_id_salt(("timer-kind", timer.id))
+                    .selected_text(current.label())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for choice in KindChoice::ALL {
+                            ui.selectable_value(&mut chosen, choice, choice.label());
+                        }
+                    });
+                if chosen != current {
+                    self.run(Command::TimerUpdate {
+                        timer: id.clone(),
+                        name: None,
+                        kind: Some(chosen.kind(&timer.kind)),
+                        overrun: None,
+                    });
+                }
+            });
+            match &timer.kind {
+                TimerKind::Countdown { .. } => {
+                    kit::row(ui, None, t("timer-duration"), |ui| {
+                        self.timer_target(ui, timer, "inspector")
+                    });
+                }
+                TimerKind::CountdownTo { time } => {
+                    kit::row(ui, None, t("timer-time"), |ui| {
+                        if let Some(text) = commit_field(
+                            ui,
+                            egui::Id::unique(("timer-time-inspector", timer.id)),
+                            time,
+                            t("timer-time-hint"),
+                        ) && timers::parse_time_of_day(&text).is_some()
                         {
-                            ui.close();
                             self.run(Command::TimerUpdate {
                                 timer: id.clone(),
                                 name: None,
-                                kind: Some(TimerKind::Countdown {
-                                    seconds: minutes * 60,
+                                kind: Some(TimerKind::CountdownTo {
+                                    time: text.trim().to_owned(),
                                 }),
                                 overrun: None,
                             });
                         }
+                    });
+                }
+                TimerKind::Stopwatch => {}
+            }
+            if !matches!(timer.kind, TimerKind::Stopwatch) {
+                kit::row(ui, None, "", |ui| {
+                    let mut overrun = timer.overrun;
+                    if ui.checkbox(&mut overrun, t("timer-overrun")).changed() {
+                        self.run(Command::TimerUpdate {
+                            timer: id.clone(),
+                            name: None,
+                            kind: None,
+                            overrun: Some(overrun),
+                        });
                     }
                 });
             }
-            kit::icon_menu(ui, Sym::More, t("more"), look, |ui| {
-                if ui.button(t("timer-edit")).clicked() {
-                    ui.close();
-                    self.timer_edit = Some(TimerEdit::of(timer));
-                }
-                if ui.button(t("delete")).clicked() {
-                    ui.close();
-                    self.run(Command::TimerDelete { timer: id.clone() });
-                }
-            });
         });
-    }
-
-    fn timer_form(&mut self, ui: &mut egui::Ui) {
-        let Some(mut edit) = self.timer_edit.take() else {
-            return;
-        };
-        let mut keep = true;
-        egui::Frame::NONE
-            .fill(palette::BG_RAISED)
-            .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                egui::Grid::new(("timer-form", edit.id))
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(t("timer-name")).color(palette::TEXT_DIM));
-                        ui.text_edit_singleline(&mut edit.name);
-                        ui.end_row();
-                        ui.label(RichText::new(t("timer-kind")).color(palette::TEXT_DIM));
-                        egui::ComboBox::from_id_salt(("timer-kind", edit.id))
-                            .selected_text(edit.kind.label())
-                            .show_ui(ui, |ui| {
-                                for choice in KindChoice::ALL {
-                                    ui.selectable_value(&mut edit.kind, choice, choice.label());
-                                }
-                            });
-                        ui.end_row();
-                        match edit.kind {
-                            KindChoice::Countdown => {
-                                ui.label(
-                                    RichText::new(t("timer-duration")).color(palette::TEXT_DIM),
-                                );
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut edit.duration)
-                                        .desired_width(80.0),
-                                );
-                                ui.end_row();
-                            }
-                            KindChoice::CountdownTo => {
-                                ui.label(RichText::new(t("timer-time")).color(palette::TEXT_DIM));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut edit.time).desired_width(80.0),
-                                );
-                                ui.end_row();
-                            }
-                            KindChoice::Stopwatch => {}
-                        }
-                        if edit.kind != KindChoice::Stopwatch {
-                            ui.label("");
-                            ui.checkbox(&mut edit.overrun, t("timer-overrun"));
-                            ui.end_row();
-                        }
-                    });
-                let kind = edit.kind();
-                if let Err(why) = kind {
-                    ui.label(RichText::new(why).small().color(palette::WARN));
-                }
-                ui.horizontal(|ui| {
-                    let save = ui.add_enabled(kind.is_ok(), egui::Button::new(t("save")));
-                    if save.clicked()
-                        && let Ok(kind) = kind
-                    {
-                        let done = self.run(Command::TimerUpdate {
-                            timer: Ref::from(edit.id),
-                            name: Some(edit.name.clone()),
-                            kind: Some(kind),
-                            overrun: Some(edit.overrun),
-                        });
-                        keep = done.is_none();
-                    }
-                    if ui.button(t("cancel")).clicked() {
-                        keep = false;
-                    }
-                });
-            });
-        if keep {
-            self.timer_edit = Some(edit);
-        }
     }
 
     fn create_timer(&mut self, snap: &Snapshot, choice: KindChoice) {
@@ -405,12 +457,22 @@ impl Workspace {
             kind,
             overrun: false,
         });
+        // The new timer opens in the Inspector, to name it.
         let created: Option<TimerId> = reply.and_then(|r| r.created).and_then(|id| id.parse().ok());
-        if let Some(id) = created
-            && let Some(timer) = self.engine.snapshot().project.timers.get(&id)
-        {
-            self.timer_edit = Some(TimerEdit::of(timer));
+        if let Some(id) = created {
+            self.selected_timer = Some(id);
+            self.selected_item = None;
+            self.selected_source = None;
         }
+    }
+
+    /// The Messages tab (FB-55): what was the right half of Timers &
+    /// Messages, now the whole width.
+    pub(super) fn messages_tab(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        egui::ScrollArea::vertical()
+            .id_salt("messages-list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.message_list(ui, snap));
     }
 
     fn message_list(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -512,11 +574,14 @@ impl Workspace {
                 } else {
                     palette::TEXT
                 }));
-                if let Some(text) = text_field(
+                // FB-55: the tab is all messages now, so the text is wide.
+                let width = (ui.available_width() - 130.0).max(150.0);
+                if let Some(text) = super::text_field_wide(
                     ui,
                     egui::Id::unique(("message-text", id)),
                     &message.text,
                     false,
+                    width,
                 ) {
                     self.run(Command::MessageUpdate {
                         message: Ref::from(id),
@@ -556,6 +621,32 @@ impl Workspace {
                 });
             });
         }
+    }
+}
+
+/// A small field that sends its text only when it is done (Enter or a
+/// click elsewhere) and changed: a half-typed length or time never goes
+/// out. Shows `current` while it isn't being edited.
+fn commit_field(ui: &mut egui::Ui, id: egui::Id, current: &str, hint: &str) -> Option<String> {
+    let mut text = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| current.to_owned());
+    let focused = ui.memory(|m| m.has_focus(id));
+    let response = ui
+        .add(
+            egui::TextEdit::singleline(&mut text)
+                .id(id)
+                .font(fonts::mono(12.0))
+                .frame(kit::field_frame(focused))
+                .desired_width(64.0),
+        )
+        .on_hover_text(hint);
+    if response.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+        None
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+        (response.lost_focus() && text.trim() != current.trim()).then_some(text)
     }
 }
 

@@ -10,7 +10,7 @@ ProBS writes a log file per day (the last 14 days are kept) and, if it ever cras
 
 When you report a problem (**Help → ProBS on GitHub**), attach the newest log, and say what you did and what you saw.
 
-If something you clicked was refused, the status bar shows the reason in yellow for a few seconds.
+If something you clicked was refused, a message at the bottom centre of the window shows the reason for a few seconds.
 
 If ProBS stopped unexpectedly, it says at the next launch: "ProBS restored the unsaved changes from your last session. Save them to keep them." Press **⌘S**.
 

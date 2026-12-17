@@ -850,7 +850,6 @@ mod tests {
         ];
         let mut workspace = ui::UiState {
             workspace: Some(workspace),
-            api_status: Some("API on port 7070".into()),
             ..ui::UiState::default()
         };
         show(&mut workspace, &mut new_updates(), "workspace");
@@ -1237,6 +1236,16 @@ mod tests {
         .unwrap();
         h.execute(custom, probs_core::Origin::Ui).unwrap();
         show(&mut workspace, &mut new_updates(), "timer-format-custom");
+        // FB-55: a timer card opens the timer in the Inspector; Messages
+        // has a tab of its own.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_timer_for_test(walk_in);
+        }
+        show(&mut workspace, &mut new_updates(), "timer-inspector");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.show_tab_for_test(crate::workspace::Tab::Messages);
+        }
+        show(&mut workspace, &mut new_updates(), "messages");
 
         // FB-29: a trimmed video that fades to black, 3:45 long, 18 s in.
         let clip: probs_core::Command = serde_json::from_value(serde_json::json!({
@@ -2014,10 +2023,21 @@ mod tests {
             );
         }
 
-        // The badge in the status bar after an automatic check found something.
+        // The update badge after an automatic check found something (FB-55:
+        // on the start screen here; in the toolbar with a project open).
         let mut updates = new_updates();
         updates.phase = Phase::Available;
         updates.offer = Some(sample_release(false));
         show(&mut ui::UiState::default(), &mut updates, "update-badge");
+
+        // FB-55: a notice is a toast at the bottom, not a status bar line.
+        let mut state = ui::UiState {
+            app_notice: Some((
+                "The remote API could not start: port 7070 is in use".into(),
+                std::time::Instant::now(),
+            )),
+            ..Default::default()
+        };
+        show(&mut state, &mut new_updates(), "toast");
     }
 }

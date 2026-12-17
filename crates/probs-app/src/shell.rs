@@ -884,16 +884,17 @@ fn start_api(
     };
     match ApiServer::start(engine.clone(), config) {
         Ok(api) => {
-            ui.api_status = Some(tf("api-listening", &[("port", &api.addr().port())]));
             ui.api.addr = Some(api.addr());
             ui.api.error = None;
             Some(api)
         }
         Err(e) => {
             tracing::warn!(%bind, error = %e, "the API could not start");
-            ui.api_status = Some(t("api-off").to_owned());
             ui.api.addr = None;
-            ui.api.error = Some(tf("api-failed", &[("port", &bind.port()), ("error", &e)]));
+            let args: [(&str, &dyn std::fmt::Display); 2] = [("port", &bind.port()), ("error", &e)];
+            // FB-55: no status bar to say "API off": a toast says why.
+            ui.app_notice = Some((tf("api-failed-toast", &args), std::time::Instant::now()));
+            ui.api.error = Some(tf("api-failed", &args));
             None
         }
     }

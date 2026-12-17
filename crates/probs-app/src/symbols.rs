@@ -43,7 +43,6 @@ pub(crate) enum Sym {
     Theme,
     Back60,
     Forward60,
-    Sidebar,
     Antenna,
     Folder,
     Puzzle,
@@ -69,8 +68,14 @@ pub(crate) enum Sym {
     Microphone,
     Hourglass,
     NoVideo,
-    Media,
     Stream,
+    Pencil,
+    ChevronLeft,
+    ChevronUp,
+    Previous,
+    Next,
+    MarkIn,
+    MarkOut,
 }
 
 impl Sym {
@@ -110,7 +115,6 @@ impl Sym {
         Self::Theme,
         Self::Back60,
         Self::Forward60,
-        Self::Sidebar,
         Self::Antenna,
         Self::Folder,
         Self::Puzzle,
@@ -135,8 +139,14 @@ impl Sym {
         Self::Microphone,
         Self::Hourglass,
         Self::NoVideo,
-        Self::Media,
         Self::Stream,
+        Self::Pencil,
+        Self::ChevronLeft,
+        Self::ChevronUp,
+        Self::Previous,
+        Self::Next,
+        Self::MarkIn,
+        Self::MarkOut,
     ];
 
     /// Its name in SF Symbols.
@@ -175,7 +185,6 @@ impl Sym {
             Self::Theme => "paintpalette",
             Self::Back60 => "gobackward.60",
             Self::Forward60 => "goforward.60",
-            Self::Sidebar => "sidebar.right",
             Self::Antenna => "antenna.radiowaves.left.and.right",
             Self::Folder => "folder",
             Self::Puzzle => "puzzlepiece.extension",
@@ -200,8 +209,14 @@ impl Sym {
             Self::Microphone => "mic",
             Self::Hourglass => "hourglass",
             Self::NoVideo => "video.slash",
-            Self::Media => "photo.on.rectangle",
             Self::Stream => "dot.radiowaves.up.forward",
+            Self::Pencil => "pencil",
+            Self::ChevronLeft => "chevron.left",
+            Self::ChevronUp => "chevron.up",
+            Self::Previous => "backward.fill",
+            Self::Next => "forward.fill",
+            Self::MarkIn => "arrow.right.to.line",
+            Self::MarkOut => "arrow.left.to.line",
         }
     }
 
@@ -216,6 +231,11 @@ impl Sym {
             Self::Redo | Self::Forward60 => "↻",
             Self::ChevronRight => "▸",
             Self::ChevronDown => "▾",
+            Self::ChevronLeft => "◂",
+            Self::ChevronUp => "▴",
+            Self::Previous => "⏪",
+            Self::Next => "⏩",
+            Self::Pencil => "✎",
             Self::Play => "▶",
             Self::Pause => "⏸",
             Self::More => "…",

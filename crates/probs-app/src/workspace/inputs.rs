@@ -10,7 +10,7 @@ use probs_core::model::{CaptureFormat, CaptureWindow, Source, SourceKind};
 use probs_media::live::CaptureMode;
 use probs_platform_macos::permissions::{self, Permission};
 
-use super::{Workspace, section};
+use super::Workspace;
 use crate::decklink::Driver;
 use crate::i18n::t;
 use crate::inputs::InputStatus;
@@ -59,37 +59,46 @@ impl Workspace {
         if !crate::inputs::is_input(&source.kind) {
             return;
         }
-        section(ui, t("input"));
-        self.input_picker(ui, source);
-        match &source.kind {
-            SourceKind::Camera {
-                device_uid,
-                name,
-                format,
-                ..
-            } => self.camera_format(ui, source, device_uid, name, *format),
-            SourceKind::ScreenCapture { cursor, .. } => {
-                let mut show = *cursor;
-                if ui.checkbox(&mut show, t("capture-cursor")).changed() {
-                    let mut kind = source.kind.clone();
-                    if let SourceKind::ScreenCapture { cursor, .. } = &mut kind {
-                        *cursor = show;
-                    }
-                    self.run(Command::SourceUpdate {
-                        source: Ref::from(source.id),
-                        name: None,
-                        kind: Some(kind),
+        // FB-56: an INPUT section with labelled rows.
+        crate::kit::section(ui, "input", t("input"), true, |ui| {
+            crate::kit::row(ui, None, t("input-source"), |ui| {
+                self.input_picker(ui, source)
+            });
+            match &source.kind {
+                SourceKind::Camera {
+                    device_uid,
+                    name,
+                    format,
+                    ..
+                } => {
+                    crate::kit::row(ui, None, t("input-format"), |ui| {
+                        self.camera_format(ui, source, device_uid, name, *format);
                     });
                 }
+                SourceKind::ScreenCapture { cursor, .. } => {
+                    crate::kit::row(ui, None, "", |ui| {
+                        let mut show = *cursor;
+                        if ui.checkbox(&mut show, t("capture-cursor")).changed() {
+                            let mut kind = source.kind.clone();
+                            if let SourceKind::ScreenCapture { cursor, .. } = &mut kind {
+                                *cursor = show;
+                            }
+                            self.run(Command::SourceUpdate {
+                                source: Ref::from(source.id),
+                                name: None,
+                                kind: Some(kind),
+                            });
+                        }
+                    });
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        let status = self.input_status.get(&source.id).cloned();
-        if let Some(status) = status {
-            input_status(ui, &status);
-        }
-        self.input_sound(ui, source);
-        ui.add_space(10.0);
+            let status = self.input_status.get(&source.id).cloned();
+            if let Some(status) = status.filter(|s| !matches!(s, InputStatus::NoInput)) {
+                crate::kit::row(ui, None, t("input-status"), |ui| input_status(ui, &status));
+            }
+            self.input_sound(ui, source);
+        });
     }
 
     /// What the element shows: no input, a camera, a display, a window, an
@@ -105,7 +114,7 @@ impl Workspace {
                     .clone()
                     .unwrap_or_else(|| t("input-none").to_owned()),
             )
-            .width(260.0)
+            .width(ui.available_width())
             .height(420.0)
             .show_ui(ui, |ui| {
                 self.wants_windows = true;
@@ -248,51 +257,25 @@ impl Workspace {
         }
     }
 
-    /// A live video tile's second line (FB-21): a LIVE badge, then its
-    /// input and device, or what is wrong with it.
-    pub(super) fn live_tile_detail(&self, ui: &mut egui::Ui, source: &Source) {
-        let status = self.input_status.get(&source.id);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add(
-                egui::Label::new(
-                    RichText::new(t("live-badge"))
-                        .small()
-                        .strong()
-                        .color(palette::LIVE_TEXT),
-                )
-                .selectable(false),
-            );
-            let problem = match status {
-                Some(InputStatus::NoSignal) => Some(t("input-no-signal")),
-                Some(InputStatus::NotConnected) => Some(t("input-not-connected")),
-                Some(InputStatus::NeedsPermission(Permission::Camera)) => {
-                    Some(t("input-camera-access"))
-                }
-                Some(InputStatus::NeedsPermission(Permission::ScreenRecording)) => {
-                    Some(t("input-screen-access"))
-                }
-                Some(InputStatus::NeedsPermission(Permission::Microphone)) => {
-                    Some(t("input-microphone-access"))
-                }
-                Some(InputStatus::NoNdiRuntime) => Some(t("ndi-runtime-missing")),
-                Some(InputStatus::Failed(why)) => Some(why.as_str()),
-                _ => None,
-            };
-            let text = match problem {
-                Some(problem) => RichText::new(problem).small().color(palette::WARN),
-                None => {
-                    if matches!(status, Some(InputStatus::Live { .. })) {
-                        ui.label(RichText::new("●").small().color(palette::ON_AIR));
-                    }
-                    let name = self
-                        .input_name(&source.kind)
-                        .unwrap_or_else(|| t("input-none").to_owned());
-                    RichText::new(name).small().color(palette::TEXT_DIM)
-                }
-            };
-            ui.add(egui::Label::new(text).truncate().selectable(false));
-        });
+    /// What is wrong with a live video element, for the warning sign on
+    /// its tile (FB-55): not connected, no signal, no access, no input.
+    pub(super) fn input_problem(&self, source: &Source) -> Option<String> {
+        let problem = match self.input_status.get(&source.id) {
+            Some(InputStatus::NoSignal) => t("input-no-signal"),
+            Some(InputStatus::NotConnected) => t("input-not-connected"),
+            Some(InputStatus::NeedsPermission(Permission::Camera)) => t("input-camera-access"),
+            Some(InputStatus::NeedsPermission(Permission::ScreenRecording)) => {
+                t("input-screen-access")
+            }
+            Some(InputStatus::NeedsPermission(Permission::Microphone)) => {
+                t("input-microphone-access")
+            }
+            Some(InputStatus::NoNdiRuntime) => t("ndi-runtime-missing"),
+            Some(InputStatus::Failed(why)) => return Some(why.clone()),
+            _ if matches!(source.kind, SourceKind::NoInput { .. }) => t("input-none"),
+            _ => return None,
+        };
+        Some(problem.to_owned())
     }
 
     /// "Camera · FaceTime HD Camera": the input's type and device; `None`
@@ -369,7 +352,7 @@ impl Workspace {
         let mut kind = None;
         egui::ComboBox::from_id_salt(("camera-format", source.id))
             .selected_text(mode.map_or_else(|| t("format-device").to_owned(), |m| m.label()))
-            .width(260.0)
+            .width(ui.available_width())
             .show_ui(ui, |ui| {
                 if ui
                     .selectable_label(mode.is_none(), t("format-device"))

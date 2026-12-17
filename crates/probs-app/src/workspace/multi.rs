@@ -588,6 +588,7 @@ impl Workspace {
             &first.props,
             None,
             text_style::Target::Source(first.id),
+            None,
         );
         // The same change for every picked text element, as one batch: an
         // edit of several values (FB-52: a typeface) comes as a batch of

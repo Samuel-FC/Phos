@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use egui::{Align, Align2, FontId, Layout, RichText, Sense, Stroke, StrokeKind, vec2};
 use probs_core::command::{Presenting, Ref};
 use probs_core::ids::{EntryId, SongId};
-use probs_core::songs::{Song, SongInUse, SongLibrary};
+use probs_core::model::SongEntry;
+use probs_core::songs::{Song, SongLibrary};
 use probs_core::{Command, EngineHandle, Origin, Snapshot};
 use probs_lyrics::{Library, SongSummary, openlyrics, text};
 
@@ -293,6 +294,9 @@ impl Workspace {
                             ui.close();
                             self.edit_song(entry.song);
                         }
+                        // FB-55: the arrangement it is sung in, here instead
+                        // of above the slides.
+                        self.arrangement_menu(ui, entry, current == Some(entry.id));
                         ui.separator();
                         if ui.button(t("playlist-remove")).clicked() {
                             ui.close();
@@ -569,18 +573,9 @@ impl Workspace {
             });
             return;
         };
+        // FB-55: no title or Edit… above the slides: the playlist shows
+        // the song, its right-click edits it and picks the arrangement.
         let song = Arc::clone(&selected.song);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&song.title).strong());
-            if !song.arrangements.is_empty() {
-                self.arrangement_picker(ui, selected, lyrics.entry);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(t("song-edit")).clicked() {
-                    self.lyrics.editor = Some(SongEditor::of(&song));
-                }
-            });
-        });
         let order = selected.order();
         // The slide of this song (in this arrangement) that is shown.
         let shown = lyrics
@@ -628,39 +623,43 @@ impl Workspace {
             });
     }
 
-    /// Also the arrangement of the playlist entry the song came from.
-    fn arrangement_picker(
-        &mut self,
-        ui: &mut egui::Ui,
-        selected: &SongInUse,
-        entry: Option<EntryId>,
-    ) {
-        let once = t("arrangement-none");
-        let current = selected.arrangement.clone();
-        let mut chosen = current.clone();
-        egui::ComboBox::from_id_salt("song-arrangement")
-            .selected_text(current.as_deref().unwrap_or(once))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut chosen, None, once);
-                for arrangement in &selected.song.arrangements {
-                    ui.selectable_value(
-                        &mut chosen,
-                        Some(arrangement.name.clone()),
-                        &arrangement.name,
-                    );
+    /// A playlist song's Arrangement ▸ menu (FB-55): the song's
+    /// arrangements, or each section once. On the selected song it also
+    /// switches the slides at once.
+    fn arrangement_menu(&mut self, ui: &mut egui::Ui, entry: &SongEntry, selected: bool) {
+        let Some(song) = self
+            .library
+            .as_ref()
+            .and_then(|library| library.get(entry.song).ok().flatten())
+        else {
+            return;
+        };
+        if song.arrangements.is_empty() {
+            return;
+        }
+        ui.menu_button(t("arrangement"), |ui| {
+            let mut chosen = entry.arrangement.clone();
+            ui.selectable_value(&mut chosen, None, t("arrangement-none"));
+            for arrangement in &song.arrangements {
+                ui.selectable_value(
+                    &mut chosen,
+                    Some(arrangement.name.clone()),
+                    &arrangement.name,
+                );
+            }
+            if chosen != entry.arrangement {
+                ui.close();
+                if selected {
+                    self.run(Command::LyricsSetArrangement {
+                        arrangement: chosen.clone(),
+                    });
                 }
-            });
-        if chosen != current {
-            self.run(Command::LyricsSetArrangement {
-                arrangement: chosen.clone(),
-            });
-            if let Some(entry) = entry {
                 self.run(Command::PlaylistSetArrangement {
-                    entry,
+                    entry: entry.id,
                     arrangement: chosen,
                 });
             }
-        }
+        });
     }
 
     fn on_air_panel(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
