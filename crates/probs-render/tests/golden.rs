@@ -845,6 +845,85 @@ fn padding_moves_text_in_from_the_edges() {
     assert!((38..=42).contains(&(t1 - t0)), "top {t0} → {t1}");
 }
 
+#[test]
+fn text_weights_underline_and_strikethrough_show() {
+    use probs_render::text::TextStyle;
+    let (w, h) = (400u32, 120u32);
+    let ink = |p: &[u8]| p.chunks(4).filter(|c| c[3] > 128).count();
+    // Rows with a long unbroken run of ink: an underline or a
+    // strikethrough, which letters never make.
+    let rows = |p: &[u8]| -> Vec<u32> {
+        (0..h)
+            .filter(|y| {
+                let (mut run, mut longest) = (0, 0);
+                for x in 0..w {
+                    run = if pixel(p, w, x, *y)[3] > 128 {
+                        run + 1
+                    } else {
+                        0
+                    };
+                    longest = longest.max(run);
+                }
+                longest > 100
+            })
+            .collect()
+    };
+    let style = |weight: u16| TextStyle {
+        family: "Helvetica Neue".into(),
+        size: 40.0,
+        weight,
+        auto_fit: false,
+        ..Default::default()
+    };
+    let Some(light) = styled("Hallelujah", &style(300), w, h) else {
+        return;
+    };
+    let regular = styled("Hallelujah", &style(400), w, h).unwrap();
+    let bold = styled("Hallelujah", &style(700), w, h).unwrap();
+    let (l, r, b) = (ink(&light), ink(&regular), ink(&bold));
+    assert!(l < r && r < b, "light {l}, regular {r}, bold {b}");
+
+    // A wide word, plain, underlined and struck through.
+    let plain = styled("mmmmmmmm", &style(400), w, h).unwrap();
+    assert!(rows(&plain).is_empty(), "{:?}", rows(&plain));
+    let underlined = TextStyle {
+        underline: true,
+        ..style(400)
+    };
+    let under = rows(&styled("mmmmmmmm", &underlined, w, h).unwrap());
+    let struck = TextStyle {
+        strikethrough: true,
+        ..style(400)
+    };
+    let through = rows(&styled("mmmmmmmm", &struck, w, h).unwrap());
+    assert!(!under.is_empty() && !through.is_empty());
+    assert!(
+        under[0] > through[0],
+        "under the text {under:?}, through it {through:?}"
+    );
+}
+
+#[test]
+fn the_font_list_has_each_familys_faces() {
+    let families = probs_render::text::font_families();
+    let Some(helvetica) = families.iter().find(|f| f.name == "Helvetica Neue") else {
+        eprintln!("skipped: no Helvetica Neue");
+        return;
+    };
+    let weights: Vec<u16> = helvetica.faces.iter().map(|f| f.weight).collect();
+    // Light, Regular, Medium and Bold are separate faces of one family.
+    for weight in [300, 400, 500, 700] {
+        assert!(weights.contains(&weight), "{weight} in {weights:?}");
+    }
+    assert!(helvetica.faces.iter().any(|f| f.italic));
+    assert!(
+        !families
+            .iter()
+            .any(|f| f.name.starts_with("Helvetica Neue ")),
+        "a face listed as a family of its own"
+    );
+}
+
 /// Rasterises with system fonts, or `None` (skip) when there are none.
 fn styled(text: &str, style: &probs_render::text::TextStyle, w: u32, h: u32) -> Option<Vec<u8>> {
     let mut renderer = probs_render::text::TextRenderer::new();

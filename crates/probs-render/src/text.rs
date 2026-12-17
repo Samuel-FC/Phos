@@ -2,7 +2,8 @@
 //! the CPU with cosmic-text and system fonts into an RGBA image, which the
 //! compositor uploads once and reuses until the text or its style changes.
 //!
-//! Styling: font family, size, bold and italic, colour, horizontal and
+//! Styling: font family, its weight (FB-52), size, bold and italic,
+//! underline and strikethrough (FB-52), colour, horizontal and
 //! vertical alignment, line height, an outline, a soft shadow, a box fitted
 //! around the text, and auto-fit (the text shrinks until it fits its box).
 //! Effects are computed only around the text, so a small timer on a large
@@ -12,8 +13,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cosmic_text::{
-    Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight,
-    Wrap,
+    Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Style, SwashCache,
+    UnderlineStyle, Weight, Wrap,
 };
 use probs_core::props::{PropValue, PropertyBag, Rgba, keys};
 
@@ -26,8 +27,14 @@ pub struct TextStyle {
     pub color: [u8; 4],
     pub align: TextAlign,
     pub valign: VAlign,
+    /// The typeface's weight, 1 to 1000 (400 Regular, 700 Bold): the
+    /// family's nearest face is used (FB-52).
+    pub weight: u16,
+    /// At least Bold, whatever the weight.
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
     /// Line spacing as a multiple of the size.
     pub line_height: f32,
     /// Shrink until the text fits (never grow).
@@ -70,8 +77,11 @@ impl Default for TextStyle {
             color: [255; 4],
             align: TextAlign::Center,
             valign: VAlign::Middle,
+            weight: 400,
             bold: false,
             italic: false,
+            underline: false,
+            strikethrough: false,
             line_height: 1.2,
             auto_fit: true,
             outline: None,
@@ -92,7 +102,8 @@ impl Hash for TextStyle {
         self.color.hash(state);
         self.align.hash(state);
         self.valign.hash(state);
-        (self.bold, self.italic, self.auto_fit).hash(state);
+        (self.weight, self.bold, self.italic, self.auto_fit).hash(state);
+        (self.underline, self.strikethrough).hash(state);
         self.line_height.to_bits().hash(state);
         if let Some(o) = self.outline {
             (o.width.to_bits(), o.color).hash(state);
@@ -121,7 +132,13 @@ pub fn default_prop(key: &str) -> Option<PropValue> {
         keys::COLOR => color(255, 255, 255, 255),
         keys::ALIGN => PropValue::Text("center".into()),
         keys::VALIGN => PropValue::Text("middle".into()),
-        keys::BOLD | keys::ITALIC | keys::SHADOW | keys::BOX => PropValue::Bool(false),
+        keys::FONT_WEIGHT => PropValue::Number(400.0),
+        keys::BOLD
+        | keys::ITALIC
+        | keys::UNDERLINE
+        | keys::STRIKETHROUGH
+        | keys::SHADOW
+        | keys::BOX => PropValue::Bool(false),
         keys::AUTO_FIT => PropValue::Bool(true),
         keys::LINE_HEIGHT => PropValue::Number(1.2),
         keys::OUTLINE_WIDTH => PropValue::Number(0.0),
@@ -138,6 +155,16 @@ pub fn default_prop(key: &str) -> Option<PropValue> {
 }
 
 impl TextStyle {
+    /// The weight the text is drawn with: its typeface's, at least Bold
+    /// when `bold` is on.
+    pub fn drawn_weight(&self) -> u16 {
+        if self.bold {
+            self.weight.max(700)
+        } else {
+            self.weight
+        }
+    }
+
     /// The style an element's effective properties describe; what they do
     /// not set (or set to something unusable) has its [`default_prop`].
     pub fn from_props(props: &PropertyBag) -> Self {
@@ -176,8 +203,11 @@ impl TextStyle {
             color: color(keys::COLOR),
             align: TextAlign::parse(&text(keys::ALIGN)),
             valign: VAlign::parse(&text(keys::VALIGN)),
+            weight: number(keys::FONT_WEIGHT, 1000.0).round().max(1.0) as u16,
             bold: flag(keys::BOLD),
             italic: flag(keys::ITALIC),
+            underline: flag(keys::UNDERLINE),
+            strikethrough: flag(keys::STRIKETHROUGH),
             line_height: number(keys::LINE_HEIGHT, 5.0).max(0.5),
             auto_fit: flag(keys::AUTO_FIT),
             outline: (outline_width > 0.0).then(|| Outline {
@@ -233,22 +263,91 @@ fn bundled() -> Vec<cosmic_text::fontdb::Source> {
         .collect()
 }
 
-/// The font families text layers can use, sorted (takes a moment: call it
-/// off the UI thread).
-pub fn font_families() -> Vec<String> {
+/// A font family text layers can use, with its typefaces (FB-52).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontFamily {
+    pub name: String,
+    /// Lightest first, each upright face before its italic.
+    pub faces: Vec<FontFace>,
+}
+
+/// One typeface of a family: Regular, SemiBold, Bold Italic…
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FontFace {
+    pub weight: u16,
+    pub italic: bool,
+}
+
+impl FontFace {
+    pub const REGULAR: Self = Self {
+        weight: 400,
+        italic: false,
+    };
+
+    /// The usual name of a weight, as macOS and type designers use them.
+    pub fn weight_name(weight: u16) -> &'static str {
+        match weight {
+            0..=149 => "Thin",
+            150..=249 => "ExtraLight",
+            250..=349 => "Light",
+            350..=449 => "Regular",
+            450..=549 => "Medium",
+            550..=649 => "SemiBold",
+            650..=749 => "Bold",
+            750..=849 => "ExtraBold",
+            _ => "Black",
+        }
+    }
+
+    /// "Regular", "Italic", "SemiBold", "Bold Italic"…
+    pub fn name(&self) -> String {
+        match (Self::weight_name(self.weight), self.italic) {
+            ("Regular", true) => "Italic".into(),
+            (weight, true) => format!("{weight} Italic"),
+            (weight, false) => weight.into(),
+        }
+    }
+}
+
+/// Groups font faces into families: the family each face names first
+/// (fontdb takes the typographic family, so a SemiBold face belongs to its
+/// family), hidden system fonts (".SF…") left out. Faces of one family that
+/// differ only in width (Condensed) are listed once.
+fn families_of<'a>(faces: impl Iterator<Item = (&'a str, u16, bool)>) -> Vec<FontFamily> {
+    let mut families: std::collections::BTreeMap<String, (String, Vec<FontFace>)> =
+        std::collections::BTreeMap::new();
+    for (name, weight, italic) in faces {
+        if name.starts_with('.') {
+            continue;
+        }
+        let (_, list) = families
+            .entry(name.to_lowercase())
+            .or_insert_with(|| (name.to_owned(), Vec::new()));
+        list.push(FontFace { weight, italic });
+    }
+    families
+        .into_values()
+        .map(|(name, mut faces)| {
+            faces.sort_by_key(|f| (f.weight, f.italic));
+            faces.dedup();
+            FontFamily { name, faces }
+        })
+        .collect()
+}
+
+/// The font families text layers can use, sorted, with their typefaces
+/// (takes a moment: call it off the UI thread).
+pub fn font_families() -> Vec<FontFamily> {
     let mut db = cosmic_text::fontdb::Database::new();
     db.load_system_fonts();
     for source in bundled() {
         db.load_font_source(source);
     }
-    let mut names: Vec<String> = db
-        .faces()
-        .filter_map(|f| f.families.first().map(|(name, _)| name.clone()))
-        .filter(|name| !name.starts_with('.'))
-        .collect();
-    names.sort_by_key(|n| n.to_lowercase());
-    names.dedup();
-    names
+    families_of(db.faces().filter_map(|f| {
+        let (name, _) = f.families.first()?;
+        let italic = f.style != cosmic_text::fontdb::Style::Normal;
+        Some((name.as_str(), f.weight.0, italic))
+    }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -327,18 +426,20 @@ impl TextRenderer {
             Wrap::WordOrGlyph
         });
         buffer.set_size(Some(width), None);
-        let attrs = Attrs::new()
+        let mut attrs = Attrs::new()
             .family(Family::Name(&style.family))
-            .weight(if style.bold {
-                Weight::BOLD
-            } else {
-                Weight::NORMAL
-            })
+            .weight(Weight(style.drawn_weight()))
             .style(if style.italic {
                 Style::Italic
             } else {
                 Style::Normal
             });
+        if style.underline {
+            attrs = attrs.underline(UnderlineStyle::Single);
+        }
+        if style.strikethrough {
+            attrs = attrs.strikethrough();
+        }
         let align = match style.align {
             TextAlign::Left => Align::Left,
             TextAlign::Center => Align::Center,
@@ -820,6 +921,59 @@ mod tests {
         assert_eq!(rounded_rect_cover(rect, 10.0, 0.5, 0.5), 0.0, "corner");
         assert_eq!(rounded_rect_cover(rect, 0.0, 0.5, 0.5), 1.0);
         assert_eq!(rounded_rect_cover(rect, 10.0, 120.0, 25.0), 0.0);
+    }
+
+    #[test]
+    fn faces_are_grouped_by_family_with_their_weights() {
+        let faces = [
+            ("Montserrat", 600, false),
+            ("Montserrat", 400, false),
+            ("Montserrat", 400, true),
+            ("montserrat", 700, false),
+            ("Montserrat", 600, false), // a Condensed SemiBold: once
+            (".SF NS", 400, false),
+            ("Arial", 400, false),
+        ];
+        let families = families_of(faces.into_iter());
+        let names: Vec<&str> = families.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Arial", "Montserrat"], "hidden fonts left out");
+        let montserrat: Vec<String> = families[1].faces.iter().map(FontFace::name).collect();
+        assert_eq!(montserrat, ["Regular", "Italic", "SemiBold", "Bold"]);
+        assert_eq!(
+            FontFace {
+                weight: 300,
+                italic: true
+            }
+            .name(),
+            "Light Italic"
+        );
+    }
+
+    #[test]
+    fn weight_and_decorations_come_from_properties() {
+        let style = TextStyle::from_props(&PropertyBag::new());
+        assert_eq!(style.weight, 400);
+        assert!(!style.underline && !style.strikethrough);
+        let semibold = PropertyBag::new()
+            .with(keys::FONT_WEIGHT, PropValue::Number(600.0))
+            .with(keys::UNDERLINE, PropValue::Bool(true))
+            .with(keys::STRIKETHROUGH, PropValue::Bool(true));
+        let style = TextStyle::from_props(&semibold);
+        assert_eq!((style.weight, style.drawn_weight()), (600, 600));
+        assert!(style.underline && style.strikethrough);
+        // Bold is at least Bold: a Light face becomes Bold, Black stays.
+        let bold = |weight: f64| {
+            TextStyle::from_props(
+                &PropertyBag::new()
+                    .with(keys::FONT_WEIGHT, PropValue::Number(weight))
+                    .with(keys::BOLD, PropValue::Bool(true)),
+            )
+            .drawn_weight()
+        };
+        assert_eq!((bold(300.0), bold(900.0)), (700, 900));
+        // An old project's bold text looks as before.
+        let old = PropertyBag::new().with(keys::BOLD, PropValue::Bool(true));
+        assert_eq!(TextStyle::from_props(&old).drawn_weight(), 700);
     }
 
     #[test]

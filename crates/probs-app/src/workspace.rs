@@ -887,7 +887,23 @@ impl Workspace {
         }
         self.clipboard_keys(ctx, snap);
         self.format_keys(ctx, snap);
+        self.transition_key(ctx, snap);
         self.slide_keys(ctx, snap);
+    }
+
+    /// Space is Transition All while a screen is in Studio mode (FB-51);
+    /// in Direct mode it does nothing. As with the slide keys, not while a
+    /// control has the keyboard focus (Space would press it too) or in the
+    /// canvas editor. Holding Space down transitions once: a repeat would
+    /// swap Program and Preview back (FB-16).
+    fn transition_key(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        let focused = ctx.memory(|m| m.focused().is_some());
+        if focused || self.canvas_editor.is_some() || !space_pressed(ctx) {
+            return;
+        }
+        if any_studio(&snap.project) {
+            self.run(Command::TransitionAll);
+        }
     }
 
     /// ⌘C copies the selected layer, or all picked layers when it is one of
@@ -943,12 +959,12 @@ impl Workspace {
                     )
                     .fill(palette::LIVE);
                     // FB-34: in Direct mode a click already goes live.
-                    let studio = snap
-                        .project
-                        .screens
-                        .iter()
-                        .any(|s| snap.project.mode_of(s) == probs_core::model::Mode::Studio);
-                    if studio && ui.add(all).clicked() {
+                    if any_studio(&snap.project)
+                        && ui
+                            .add(all)
+                            .on_hover_text(t("transition-all-hint"))
+                            .clicked()
+                    {
                         self.run(Command::TransitionAll);
                     }
                     if ui.button(t("clear-all")).clicked() {
@@ -2965,6 +2981,26 @@ impl Workspace {
                 |n| n.to_string_lossy().into_owned(),
             );
             ui.label(name).on_hover_text(path.display().to_string());
+            // FB-50: the path stays as it is; a sign says when no file is
+            // there (or it can't be read), its tooltip says why.
+            // Images have the loader's status; a video or sound file is
+            // looked up here (one file, while the inspector shows it).
+            let missing = || {
+                Some(tf(
+                    "media-missing-at",
+                    &[("path", &path.display().to_string())],
+                ))
+            };
+            let warning = match self.media_status.get(path) {
+                Some(MediaStatus::Missing) => missing(),
+                Some(MediaStatus::Loading) => None,
+                Some(status) => status_warning(status),
+                None if !path.as_os_str().is_empty() && !path.exists() => missing(),
+                None => None,
+            };
+            if let Some(warning) = warning {
+                icons::warning(ui, &warning);
+            }
             if ui.small_button(t("change-file")).clicked()
                 && let Some(new) = pick_media(kind)
             {
@@ -2990,9 +3026,6 @@ impl Workspace {
                 });
             }
         });
-        if let Some(warning) = self.media_status.get(path).and_then(status_warning) {
-            ui.label(RichText::new(warning).small().color(palette::WARN));
-        }
         ui.add_space(6.0);
     }
 
@@ -4253,6 +4286,33 @@ fn slideshow_warning(show: &Slideshow) -> Option<String> {
     show.folders()
         .any(|folder| !folder.is_dir())
         .then(|| t("slideshow-folder-missing").to_owned())
+}
+
+/// Whether a screen is in Studio mode, so Transition All means something.
+fn any_studio(project: &Project) -> bool {
+    project
+        .screens
+        .iter()
+        .any(|s| project.mode_of(s) == probs_core::model::Mode::Studio)
+}
+
+/// Whether Space went down this frame on its own: no modifiers, and not a
+/// key repeat from holding it.
+fn space_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } if modifiers.is_none()
+            )
+        })
+    })
 }
 
 /// What to tell the operator about an image file, if anything.

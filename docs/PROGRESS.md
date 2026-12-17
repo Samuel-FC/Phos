@@ -3,6 +3,7 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
+- **Feedback batch V (session 13, 2026-12-17; v0.9.0-rc.15):** three inbox cards. FB-50: an image is shown from its path only; moved, renamed or deleted, its picture goes (layers transparent) and the Inspector's File row shows a warning sign ("File not found at <path>"); a new file at the path shows by itself. FB-51: Space is Transition All in Studio mode, nothing in Direct mode, and no longer steps slides. FB-52: Text style ▸ Font is Family, Typeface (the family's faces: SemiBold, Medium, Light…), B I U S toggles with the size, Colour (`font_weight`, `underline`, `strikethrough`). FB-53 (major UI overhaul) is in To Do: questions for Samuel first.
 - **FB-49 tweaks (session 12, 2026-12-16; v0.9.0-rc.13):** Samuel tested rc.12 with his real apps ("works as expected") and asked for four tweaks. Built: closest-title matches in amber with the Voordienst title, Change…/Choose… library search per song, Select All / Readings Only, and "changed … · N days ago" under each sermon file.
 - **FB-49 (session 12, 2026-12-16; v0.9.0-rc.12):** playlists from Voordienst and Vertaling. A round arrow next to each playlist opens an import window. Settings → Integrations holds the addresses and the Keychain keys, with Test. `playlist.import` does the whole import as one undo step (ADR-029). Tested against local fake servers, not the real apps: Samuel's keys aren't on this Mac.
 - **FB-48 (session 12, 2026-12-16; v0.9.0-rc.11):** vertical phone videos showed turned. The macOS reader now applies the track rotation (`Turn`), so the size and frames are upright and FB-44's placing and Reset to Original get the portrait shape. Tests: `frames_are_turned_upright` (media) and `a_portrait_phone_video_opens_upright` (a clip stored landscape with a −90° display rotation, like Samuel's file).
@@ -62,6 +63,7 @@
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
 
 ## Next steps (in order)
+0000000. **Session 13 (2026-12-17):** batch V (FB-50, FB-51, FB-52) released to `test` as v0.9.0-rc.15, cards in Testing with how to test. **Next:** FB-53, the major UI overhaul. Samuel answers the design questions first (asked in session 13; answers go into REQUIREMENTS "Later decisions" and UI.md), then plan it in phases.
 000000. **Where things stand (end of session 12, 2026-12-16):** To Do, In Progress, the Backlog and the inbox are empty. Everything built today is on `test` and in Trello's Testing list with how-to-test comments:
    - rc.2: FB-10;
    - rc.3: FB-40, FB-43;
@@ -116,6 +118,11 @@
 See `REQUIREMENTS.md` §4.
 
 ## Session log
+
+### Session 13 (2026-12-17): inbox batch V, FB-53 questions
+- Inbox: FB-50 (file path), FB-51 (Space), FB-52 (font options) built; FB-53 (UI overhaul, with a checklist: linked preview heights, one scene column) to To Do, questions first.
+- FB-50: the project path never changed; the image loader kept the last good picture when a file went missing (meant for files being rewritten), so a moved image stayed on screen as if followed. Now a missing file's picture is dropped after a 250 ms grace (delete-then-write saves keep theirs), and shown files are stat-checked every 3 s in case FSEvents misses a change. Videos open by path when (re)opened, but a playing AVFoundation reader keeps reading a file moved while it plays; not changed.
+- FB-52: fontdb names a face by its typographic family, so SemiBold and Medium faces were in their family's list but unreachable (only 400/700). The face list comes from fontdb (weight and slant; names from the weight); cosmic-text picks the nearest face for a weight and draws underline and strikethrough itself.
 
 ### Session 12 (2026-12-16): new account, inbox, FB-10 resumed
 - Released **v0.9.0** to `main` on Samuel's word (PR #75); "Sync main into dev" merged it back. The rc.14 run first failed in codesign with `errSecInternalComponent` on Samuel's Mac runner (the temporary keychain); re-running the failed job signed fine.
