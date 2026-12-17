@@ -20,13 +20,13 @@ use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Stroke
 use egui_dock::{DockArea, DockState, TabViewer};
 use probs_core::command::Ref;
 use probs_core::ids::{ItemId, OutputId, SceneId, ScreenId, SectionId, SourceId, ThemeId};
-use probs_core::live::{LiveState, Panic};
+use probs_core::live::Panic;
 use probs_core::model::{
     Mode, Project, SceneDef, SceneItem, SceneSection, Screen, Source, SourceKind, Transform,
     TransitionKind, TransitionSpec,
 };
 use probs_core::outputs::OutputTarget;
-use probs_core::props::{PropValue, Rgba, effective};
+use probs_core::props::{PropValue, Rgba};
 use probs_core::slideshow::{Slide, SlideContent, Slideshow};
 use probs_core::{Command, EngineHandle, Origin, Reply, Snapshot};
 use probs_media::MediaStatus;
@@ -49,6 +49,7 @@ mod drop;
 mod format;
 mod icons;
 mod inputs;
+mod inspector;
 mod lyrics;
 mod multi;
 mod paths;
@@ -64,6 +65,9 @@ mod timers;
 mod video;
 
 const MIN_COLUMN: f32 = 240.0;
+/// How short and tall the monitors can be dragged (FB-53).
+const MIN_MONITOR: f32 = 60.0;
+const MAX_MONITOR: f32 = 480.0;
 /// The width of an element tile in the Elements tab, inside its margin.
 const ELEMENT_TILE_WIDTH: f32 = 150.0;
 const MAX_COLUMN: f32 = 640.0;
@@ -107,6 +111,17 @@ pub(crate) struct WorkspacePrefs {
     pub(crate) dock: DockState<Tab>,
     /// The Bible translation used last (its abbreviation).
     pub(crate) bible_translation: Option<String>,
+    /// The Inspector's sections opened or closed (FB-53), by key.
+    pub(crate) folds: std::collections::BTreeMap<String, bool>,
+    /// The height of every column's Live and Preview monitors (FB-53).
+    pub(crate) preview_height: f32,
+    /// View → Previews → Fill: a screen wider than its column fills the
+    /// monitor and its sides are cut; else it fits (FB-53).
+    pub(crate) previews_fill: bool,
+    /// View → Scene Bar: one scene list left of the screens (FB-53).
+    pub(crate) scene_bar: bool,
+    /// The scene bar's width.
+    pub(crate) scene_bar_width: f32,
 }
 
 impl Default for WorkspacePrefs {
@@ -116,6 +131,11 @@ impl Default for WorkspacePrefs {
             column_width: 320.0,
             column_widths: HashMap::new(),
             bible_translation: None,
+            folds: std::collections::BTreeMap::new(),
+            preview_height: 170.0,
+            previews_fill: false,
+            scene_bar: false,
+            scene_bar_width: 220.0,
             dock: DockState::new(vec![
                 Tab::Elements,
                 Tab::Lyrics,
@@ -226,6 +246,9 @@ pub(crate) struct Workspace {
     selected_source: Option<SourceId>,
     /// The inspector's title being renamed (FB-15).
     title_edit: Option<TitleEdit>,
+    /// Whether a layer's W and H keep its shape (the chain, FB-53), where
+    /// switched from the default.
+    keep_shape: HashMap<ItemId, bool>,
     /// The inspector was asked for with nothing selected (toolbar, ⌥⌘I).
     inspector_open: bool,
     /// FB-40: the column clicked while the Inspector was closed. If that
@@ -371,6 +394,7 @@ impl Workspace {
             selected_item: None,
             selected_source: None,
             title_edit: None,
+            keep_shape: HashMap::new(),
             inspector_open: false,
             reveal_column: None,
             column_rects: HashMap::new(),
@@ -756,21 +780,19 @@ impl Workspace {
     }
 
     /// The window title: project name and edited state.
+    /// The project's name (FB-53: unsaved changes show as a dot, not as
+    /// "— Edited").
     pub(crate) fn title(snap: &Snapshot) -> String {
-        let name = snap.path.as_ref().and_then(|p| p.file_stem()).map_or_else(
+        snap.path.as_ref().and_then(|p| p.file_stem()).map_or_else(
             || t("untitled").to_owned(),
             |n| n.to_string_lossy().into_owned(),
-        );
-        if snap.edited {
-            format!("{name} — {}", t("edited"))
-        } else {
-            name
-        }
+        )
     }
 
     /// Draws the workspace inside the window (below the status bar).
     pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
         let snap = self.engine.snapshot();
+        self.sync_folds(ui.ctx());
         self.files_begin(ui.ctx());
         self.shortcuts(ui.ctx(), &snap);
         self.toolbar(ui, &snap);
@@ -820,6 +842,31 @@ impl Workspace {
         self.files_end();
         if let Some(after) = self.meters.next_look() {
             ui.ctx().request_repaint_after(after);
+        }
+    }
+
+    /// The Inspector's open and closed sections: from the prefs on the
+    /// first frame, back into them when one is opened or closed.
+    fn sync_folds(&mut self, ctx: &egui::Context) {
+        let id = crate::kit::folds_id();
+        let loaded = id.with("loaded");
+        if !ctx.data(|d| d.get_temp::<bool>(loaded).unwrap_or(false)) {
+            let folds = crate::kit::Folds {
+                open: self.prefs.folds.clone(),
+                changed: false,
+            };
+            ctx.data_mut(|d| {
+                d.insert_temp(id, folds);
+                d.insert_temp(loaded, true);
+            });
+            return;
+        }
+        let changed = ctx.data_mut(|d| {
+            let folds = d.get_temp_mut_or_default::<crate::kit::Folds>(id);
+            std::mem::take(&mut folds.changed).then(|| folds.open.clone())
+        });
+        if let Some(open) = changed {
+            self.prefs.folds = open;
         }
     }
 
@@ -941,6 +988,8 @@ impl Workspace {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        use crate::kit::{self, IconLook};
+        use crate::symbols::Sym;
         egui::Panel::top("toolbar")
             .resizable(false)
             .frame(
@@ -951,6 +1000,13 @@ impl Workspace {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(Self::title(snap)).font(fonts::semibold(14.0)));
+                    // FB-53: unsaved changes are a small dot after the name.
+                    if snap.edited {
+                        let (dot, response) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot.center(), 3.0, palette::TEXT_DIM);
+                        response.on_hover_text(t("unsaved-changes"));
+                    }
                     ui.add_space(12.0);
                     let all = egui::Button::new(
                         RichText::new(t("transition-all"))
@@ -970,13 +1026,19 @@ impl Workspace {
                     if ui.button(t("clear-all")).clicked() {
                         self.run(Command::ScreenClear { screen: None });
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(4.0);
+                    let filled = IconLook {
+                        filled: true,
+                        size: vec2(28.0, crate::theme::CONTROL_HEIGHT),
+                        ..IconLook::default()
+                    };
                     let spec = snap.project.settings.default_transition;
                     let picker = tf(
                         "transition-picker",
                         &[("summary", &transition_summary(&spec))],
                     );
-                    ui.menu_button(picker, |ui| {
+                    let hint = format!("{picker}\n{}", t("transition-default-hint"));
+                    kit::icon_menu(ui, Sym::Transition, &hint, filled, |ui| {
                         ui.label(RichText::new(t("transition-default")).strong());
                         let mut edited = spec;
                         if transition_editor(ui, &mut edited) {
@@ -985,11 +1047,8 @@ impl Workspace {
                                 transition: Some(edited),
                             });
                         }
-                    })
-                    .response
-                    .on_hover_text(t("transition-default-hint"));
-                    ui.add_space(8.0);
-                    self.theme_picker(ui, snap);
+                    });
+                    self.theme_picker(ui, snap, filled);
                     // To Black and To Logo are API-only now (FB-12); a panic
                     // started there can still be undone here.
                     let panicked = snap.live.screens.values().any(|s| s.panic.is_some());
@@ -1009,27 +1068,24 @@ impl Workspace {
                             self.run(Command::ScreenRestore { screen: None });
                         }
                     }
+                    // FB-53: Open and Save are in the File menu (⌘O, ⌘S).
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled(snap.can_redo, egui::Button::new(t("redo")))
-                            .on_hover_text("⇧⌘Z")
-                            .clicked()
-                        {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let redo = IconLook {
+                            enabled: snap.can_redo,
+                            ..filled
+                        };
+                        let hint = format!("{} (⇧⌘Z)", t("redo"));
+                        if kit::icon_button_with(ui, Sym::Redo, &hint, redo).clicked() {
                             self.run(Command::Redo);
                         }
-                        if ui
-                            .add_enabled(snap.can_undo, egui::Button::new(t("undo")))
-                            .on_hover_text("⌘Z")
-                            .clicked()
-                        {
+                        let undo = IconLook {
+                            enabled: snap.can_undo,
+                            ..filled
+                        };
+                        let hint = format!("{} (⌘Z)", t("undo"));
+                        if kit::icon_button_with(ui, Sym::Undo, &hint, undo).clicked() {
                             self.run(Command::Undo);
-                        }
-                        ui.add_space(8.0);
-                        if ui.button(t("save")).on_hover_text("⌘S").clicked() {
-                            self.file_request = Some(FileAction::Save);
-                        }
-                        if ui.button(t("open")).on_hover_text("⌘O").clicked() {
-                            self.file_request = Some(FileAction::Open);
                         }
                     });
                 });
@@ -1154,7 +1210,7 @@ impl Workspace {
     fn resize_handle(&mut self, ui: &mut egui::Ui, screen: ScreenId, height: f32) {
         let (rect, response) = ui.allocate_exact_size(vec2(8.0, height), Sense::drag());
         let color = if response.hovered() || response.dragged() {
-            palette::ACCENT
+            palette::accent()
         } else {
             palette::BORDER_SUBTLE
         };
@@ -1167,6 +1223,29 @@ impl Workspace {
             self.prefs.column_width = width;
         }
         response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    }
+
+    /// The bottom edge of a monitor: dragging it makes every column's
+    /// monitors taller or shorter (FB-53).
+    fn height_handle(&mut self, ui: &mut egui::Ui, screen: ScreenId, which: &str, monitor: egui::Rect) {
+        let edge = egui::Rect::from_min_max(
+            egui::pos2(monitor.left(), monitor.bottom() - 3.0),
+            egui::pos2(monitor.right(), monitor.bottom() + 3.0),
+        );
+        let response = ui
+            .interact(edge, egui::Id::unique(("monitor-height", screen, which)), Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+        if response.hovered() || response.dragged() {
+            ui.painter().hline(
+                monitor.x_range().shrink(6.0),
+                monitor.bottom(),
+                Stroke::new(2.0, palette::accent()),
+            );
+        }
+        if response.dragged() {
+            self.prefs.preview_height = (self.prefs.preview_height + response.drag_delta().y)
+                .clamp(MIN_MONITOR, MAX_MONITOR);
+        }
     }
 
     fn column(&mut self, ui: &mut egui::Ui, snap: &Snapshot, screen: &Screen) {
@@ -1195,6 +1274,8 @@ impl Workspace {
                             Panic::Black => t("panic-status-black"),
                             Panic::Logo => t("panic-status-logo"),
                         });
+                        let height = self.prefs.preview_height;
+                        let fill = self.prefs.previews_fill;
                         let program = monitor(
                             ui,
                             project,
@@ -1202,10 +1283,11 @@ impl Workspace {
                             live.program,
                             canvas.map(|c| c[0]),
                             palette::LIVE,
-                            t("live"),
                             status,
+                            (height, fill),
                         );
                         self.mini_meter(ui, screen.id, program.rect);
+                        self.height_handle(ui, screen.id, "live", program.rect);
                         if program.double_clicked()
                             && let Some(scene) = live.program
                         {
@@ -1233,16 +1315,16 @@ impl Workspace {
                             });
                         }
                         if mode == Mode::Studio {
-                            ui.add_space(4.0);
-                            let take = egui::Button::new(t("transition"))
-                                .min_size(vec2(ui.available_width(), 26.0));
-                            if ui.add(take).clicked() {
+                            // FB-53: linked screens go with Transition All;
+                            // an unlinked one has a slim bar of its own.
+                            if screen.linked {
+                                ui.add_space(4.0);
+                            } else if transition_bar(ui).clicked() {
                                 self.run(Command::SceneTake {
                                     scene: None,
                                     screen: Some(Ref::from(screen.id)),
                                 });
                             }
-                            ui.add_space(4.0);
                             let preview = monitor(
                                 ui,
                                 project,
@@ -1250,9 +1332,10 @@ impl Workspace {
                                 live.preview,
                                 canvas.map(|c| c[1]),
                                 palette::PREVIEW,
-                                t("preview"),
                                 None,
+                                (height, fill),
                             );
+                            self.height_handle(ui, screen.id, "preview", preview.rect);
                             if preview.double_clicked()
                                 && let Some(scene) = live.preview
                             {
@@ -2399,276 +2482,6 @@ impl Workspace {
 
     // ── Inspector ──────────────────────────────────────────────────────
 
-    fn inspector(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t("inspector")).font(fonts::semibold(15.0)));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(egui::Button::new("×").frame(false))
-                    .on_hover_text(t("inspector-close"))
-                    .clicked()
-                {
-                    self.close_inspector();
-                }
-            });
-        });
-        ui.add_space(6.0);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let project = &snap.project;
-            // A scene's layer, or a designed slide's (FB-10).
-            let item = self.selected_item.and_then(|id| {
-                project
-                    .item(id)
-                    .map(|(_, _, item)| item)
-                    .or_else(|| project.slide_item(id).map(|(_, _, item)| item))
-            });
-            if let Some(item) = item {
-                self.item_inspector(ui, project, &snap.live, item);
-            } else if self.picks.elements.many() {
-                self.elements_inspector(ui, snap);
-            } else if let Some(source) =
-                self.selected_source.and_then(|id| project.sources.get(&id))
-            {
-                self.element_title(ui, source, &source.name);
-                kind_label(ui, &source.kind, source.kind.label().to_owned());
-                ui.add_space(8.0);
-                self.media_file(ui, source);
-                self.theme_files(ui, project, source);
-                self.live_input(ui, source);
-                self.live_sound(ui, source);
-                self.video_controls(ui, project, &snap.live, source);
-                self.slideshow(ui, &snap.live, source);
-                self.component_info(ui, project, source);
-                self.countdown_video(ui, project, source);
-                if text_style::is_text(&source.kind) {
-                    let commands = text_style::editor(
-                        ui,
-                        &source.kind,
-                        &source.props,
-                        None,
-                        text_style::Target::Source(source.id),
-                    );
-                    for command in commands {
-                        self.run(command);
-                    }
-                    ui.add_space(10.0);
-                }
-                self.source_defaults(ui, source);
-            } else {
-                ui.label(RichText::new(t("inspector-empty")).color(palette::TEXT_DIM));
-            }
-        });
-    }
-
-    /// The inspector's title: click it to rename the element (FB-15).
-    /// `shown` is the layer's name, which is the element's unless the
-    /// layer has its own.
-    fn element_title(&mut self, ui: &mut egui::Ui, source: &Source, shown: &str) {
-        // An edit of another element (the selection changed) is kept.
-        if self
-            .title_edit
-            .as_ref()
-            .is_some_and(|e| e.source != source.id)
-        {
-            self.finish_title_edit();
-        }
-        let Some(edit) = self.title_edit.as_mut() else {
-            let response = ui
-                .add(egui::Label::new(RichText::new(shown).strong()).sense(egui::Sense::click()))
-                .on_hover_cursor(egui::CursorIcon::Text)
-                .on_hover_text(t("rename-hint"));
-            if response.clicked() {
-                self.title_edit = Some(TitleEdit {
-                    source: source.id,
-                    name: source.name.clone(),
-                    text: source.name.clone(),
-                    focused: false,
-                });
-            }
-            return;
-        };
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut edit.text)
-                .font(egui::TextStyle::Body)
-                .desired_width(f32::INFINITY),
-        );
-        if !edit.focused {
-            response.request_focus();
-            edit.focused = true;
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.title_edit = None;
-        } else if response.lost_focus() {
-            self.finish_title_edit();
-        }
-    }
-
-    /// Renames the element to the edited title, if it changed.
-    fn finish_title_edit(&mut self) {
-        let Some(edit) = self.title_edit.take() else {
-            return;
-        };
-        let name = edit.text.trim();
-        if !name.is_empty() && name != edit.name {
-            self.run(Command::SourceUpdate {
-                source: Ref::from(edit.source),
-                name: Some(name.to_owned()),
-                kind: None,
-            });
-        }
-    }
-
-    fn item_inspector(
-        &mut self,
-        ui: &mut egui::Ui,
-        project: &Project,
-        live: &LiveState,
-        item: &SceneItem,
-    ) {
-        let Some(source) = project.sources.get(&item.source) else {
-            return;
-        };
-        self.element_title(ui, source, &item_name(project, item));
-        kind_label(
-            ui,
-            &source.kind,
-            format!("{} · {}", source.kind.label(), source.name),
-        );
-        ui.add_space(8.0);
-
-        section(ui, t("transform"));
-        let mut transform = item.transform;
-        let mut changed = false;
-        egui::Grid::new("transform").num_columns(4).show(ui, |ui| {
-            for (label, value) in [
-                ("X", &mut transform.x),
-                ("Y", &mut transform.y),
-                ("W", &mut transform.width),
-                ("H", &mut transform.height),
-            ] {
-                ui.label(RichText::new(label).color(palette::TEXT_DIM));
-                changed |= ui.add(egui::DragValue::new(value).speed(1.0)).changed();
-                if label == "Y" || label == "H" {
-                    ui.end_row();
-                }
-            }
-            ui.label(RichText::new(t("rotation")).color(palette::TEXT_DIM));
-            changed |= ui
-                .add(
-                    egui::DragValue::new(&mut transform.rotation)
-                        .speed(0.5)
-                        .suffix("°"),
-                )
-                .changed();
-            ui.end_row();
-        });
-        if changed {
-            self.run(item_update(item.id, |u| {
-                if let Command::ItemUpdate { transform: t, .. } = u {
-                    *t = Some(transform);
-                }
-            }));
-        }
-        if shows_picture(&source.kind) {
-            self.scale_row(ui, source, item);
-        }
-        let mut opacity = item.opacity * 100.0;
-        if ui
-            .add(
-                egui::Slider::new(&mut opacity, 0.0..=100.0)
-                    .text(t("opacity"))
-                    .suffix("%"),
-            )
-            .changed()
-        {
-            self.run(item_update(item.id, |u| {
-                if let Command::ItemUpdate { opacity: o, .. } = u {
-                    *o = Some(opacity / 100.0);
-                }
-            }));
-        }
-        self.hide_after_row(ui, item);
-        ui.add_space(10.0);
-
-        let styled = text_style::is_text(&source.kind);
-        if styled {
-            let commands = text_style::editor(
-                ui,
-                &source.kind,
-                &source.props,
-                Some(&item.overrides),
-                text_style::Target::Item {
-                    item: item.id,
-                    source: source.id,
-                },
-            );
-            for command in commands {
-                self.run(command);
-            }
-            ui.add_space(10.0);
-        }
-        section(ui, t("properties"));
-        let keys: Vec<String> = source
-            .props
-            .0
-            .keys()
-            .chain(item.overrides.0.keys())
-            .filter(|k| !styled || !text_style::STYLE_KEYS.contains(&k.as_str()))
-            .filter(|k| !FEED_KEYS.contains(&k.as_str()))
-            // Scale has its own row under Transform (FB-44).
-            .filter(|k| k.as_str() != probs_core::props::keys::FIT)
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if keys.is_empty() {
-            ui.label(
-                RichText::new(t("no-properties"))
-                    .small()
-                    .color(palette::TEXT_DIM),
-            );
-        }
-        for key in keys {
-            let Some((value, origin)) = effective(&source.props, &item.overrides, &key) else {
-                continue;
-            };
-            let overridden = origin == probs_core::props::Origin::Overridden;
-            ui.horizontal(|ui| {
-                override_dot(ui, overridden);
-                ui.label(RichText::new(&key).color(palette::TEXT_DIM));
-                if let Some(new) = prop_editor(ui, ("item", item.id, &key), value) {
-                    self.run(Command::ItemSetOverride {
-                        item: item.id,
-                        key: key.clone(),
-                        value: new,
-                    });
-                }
-                if overridden
-                    && ui
-                        .small_button(t("reset"))
-                        .on_hover_text(t("reset-hint"))
-                        .clicked()
-                {
-                    self.run(Command::ItemResetOverride {
-                        item: item.id,
-                        key: key.clone(),
-                    });
-                }
-            });
-        }
-        ui.add_space(10.0);
-        section(ui, t("global-defaults")).on_hover_text(t("global-defaults-hint"));
-        self.media_file(ui, source);
-        self.theme_files(ui, project, source);
-        self.live_input(ui, source);
-        self.live_sound(ui, source);
-        self.video_controls(ui, project, live, source);
-        self.slideshow(ui, live, source);
-        self.component_info(ui, project, source);
-        self.countdown_video(ui, project, source);
-        self.source_defaults(ui, source);
-    }
-
     /// Reset to Original in a layer's right-click menu (FB-44), for an
     /// image or video.
     pub(super) fn reset_original_button(
@@ -2684,89 +2497,6 @@ impl Workspace {
         if picture && ui.button(t("reset-original")).clicked() {
             self.reset_to_original(project, item);
             ui.close();
-        }
-    }
-
-    /// Scale (FB-44): Fit, Fill or Stretch for this layer, and for an
-    /// image or video Reset to Original.
-    fn scale_row(&mut self, ui: &mut egui::Ui, source: &Source, item: &SceneItem) {
-        use probs_core::props::keys;
-        let current = match effective(&source.props, &item.overrides, keys::FIT) {
-            Some((PropValue::Text(fit), _)) => fit.clone(),
-            _ => keys::FIT_STRETCH.to_owned(),
-        };
-        if let Some(value) = scale_choice(ui, &current) {
-            self.run(Command::ItemSetOverride {
-                item: item.id,
-                key: keys::FIT.to_owned(),
-                value: PropValue::Text(value.to_owned()),
-            });
-        }
-        if matches!(
-            source.kind,
-            SourceKind::Image { .. } | SourceKind::Video { .. }
-        ) && ui
-            .button(t("reset-original"))
-            .on_hover_text(t("reset-original-hint"))
-            .clicked()
-        {
-            let snap = self.engine.snapshot();
-            self.reset_to_original(&snap.project, item);
-        }
-    }
-
-    /// Hide after x seconds (FB-36): the layer fades out a while after its
-    /// scene went on air, for a banner on the livestream.
-    fn hide_after_row(&mut self, ui: &mut egui::Ui, item: &SceneItem) {
-        use probs_core::model::HideAfter;
-        let mut new = item.hide_after;
-        ui.horizontal(|ui| {
-            let mut on = new.is_some();
-            if ui
-                .checkbox(&mut on, t("hide-after"))
-                .on_hover_text(t("hide-after-hint"))
-                .changed()
-            {
-                new = on.then_some(HideAfter {
-                    after_ms: 30_000,
-                    fade_ms: 1000,
-                });
-            }
-            if let Some(hide) = &mut new {
-                let mut after = hide.after_ms as f64 / 1000.0;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut after)
-                            .range(0.5..=3600.0)
-                            .speed(0.5)
-                            .max_decimals(1)
-                            .suffix(" s"),
-                    )
-                    .changed()
-                {
-                    hide.after_ms = (after * 1000.0).round() as u64;
-                }
-                ui.label(RichText::new(t("hide-after-fade")).color(palette::TEXT_DIM));
-                let mut fade = hide.fade_ms as f64 / 1000.0;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut fade)
-                            .range(0.0..=10.0)
-                            .speed(0.05)
-                            .fixed_decimals(1)
-                            .suffix(" s"),
-                    )
-                    .changed()
-                {
-                    hide.fade_ms = (fade * 1000.0).round() as u64;
-                }
-            }
-        });
-        if new != item.hide_after {
-            self.run(Command::ItemSetHideAfter {
-                item: item.id,
-                hide_after: new,
-            });
         }
     }
 
@@ -2965,113 +2695,6 @@ impl Workspace {
             OutputTarget::Ndi { .. } => self.ndi_installed,
             OutputTarget::DeckLink { device, .. } => self.devices.decklink.device(device).is_some(),
             OutputTarget::Stream { .. } => true,
-        }
-    }
-
-    /// The file of an image or video element: its name, its status, and a
-    /// button to pick another file.
-    fn media_file(&mut self, ui: &mut egui::Ui, source: &Source) {
-        let Some((path, kind)) = FileKind::of(&source.kind) else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t("file")).color(palette::TEXT_DIM));
-            let name = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            ui.label(name).on_hover_text(path.display().to_string());
-            // FB-50: the path stays as it is; a sign says when no file is
-            // there (or it can't be read), its tooltip says why.
-            // Images have the loader's status; a video or sound file is
-            // looked up here (one file, while the inspector shows it).
-            let missing = || {
-                Some(tf(
-                    "media-missing-at",
-                    &[("path", &path.display().to_string())],
-                ))
-            };
-            let warning = match self.media_status.get(path) {
-                Some(MediaStatus::Missing) => missing(),
-                Some(MediaStatus::Loading) => None,
-                Some(status) => status_warning(status),
-                None if !path.as_os_str().is_empty() && !path.exists() => missing(),
-                None => None,
-            };
-            if let Some(warning) = warning {
-                icons::warning(ui, &warning);
-            }
-            if ui.small_button(t("change-file")).clicked()
-                && let Some(new) = pick_media(kind)
-            {
-                let looping = matches!(
-                    source.kind,
-                    SourceKind::Video { looping: true, .. }
-                        | SourceKind::Audio { looping: true, .. }
-                );
-                let mut new_kind = kind.source(new, looping);
-                // FB-29: a new file keeps how it ends, not the old trim.
-                if let (
-                    SourceKind::Video { playback: old, .. },
-                    SourceKind::Video { playback, .. },
-                ) = (&source.kind, &mut new_kind)
-                {
-                    playback.end = old.end;
-                    playback.end_fade_ms = old.end_fade_ms;
-                }
-                self.run(Command::SourceUpdate {
-                    source: Ref::from(source.id),
-                    name: None,
-                    kind: Some(new_kind),
-                });
-            }
-        });
-        ui.add_space(6.0);
-    }
-
-    fn source_defaults(&mut self, ui: &mut egui::Ui, source: &Source) {
-        let styled = text_style::is_text(&source.kind);
-        let props: Vec<_> = source
-            .props
-            .0
-            .iter()
-            .filter(|(k, _)| !styled || !text_style::STYLE_KEYS.contains(&k.as_str()))
-            .filter(|(k, _)| !FEED_KEYS.contains(&k.as_str()))
-            .filter(|(k, _)| k.as_str() != probs_core::props::keys::FIT)
-            .collect();
-        if matches!(source.kind, SourceKind::Text) {
-            self.text_url(ui, source);
-        }
-        // FB-44: the element's Scale, for its layers without their own.
-        if shows_picture(&source.kind) {
-            use probs_core::props::keys;
-            let current = match source.props.get(keys::FIT) {
-                Some(PropValue::Text(fit)) => fit.clone(),
-                _ => keys::FIT_STRETCH.to_owned(),
-            };
-            if let Some(value) = scale_choice(ui, &current) {
-                self.run(Command::SourceSetProp {
-                    source: Ref::from(source.id),
-                    key: keys::FIT.to_owned(),
-                    value: PropValue::Text(value.to_owned()),
-                });
-            }
-        }
-        if props.is_empty() {
-            return;
-        }
-        let source = source.id;
-        for (key, value) in props {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(key).color(palette::TEXT_DIM));
-                if let Some(new) = prop_editor(ui, ("source", source, key), value) {
-                    self.run(Command::SourceSetProp {
-                        source: Ref::from(source),
-                        key: key.clone(),
-                        value: new,
-                    });
-                }
-            });
         }
     }
 
@@ -3312,7 +2935,7 @@ impl Workspace {
                     let body = ui.scope(|ui| {
                         egui::Frame::NONE
                             .fill(if selected {
-                                palette::ACCENT_BG
+                                palette::accent_bg()
                             } else {
                                 palette::BG_RAISED
                             })
@@ -3904,7 +3527,7 @@ fn drag_ghost(ctx: &egui::Context, name: &str) {
         .show(ctx, |ui| {
             egui::Frame::NONE
                 .fill(palette::BG_RAISED)
-                .stroke(Stroke::new(1.0, palette::ACCENT))
+                .stroke(Stroke::new(1.0, palette::accent()))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| ui.label(name));
@@ -3928,7 +3551,7 @@ fn drop_target<P: std::any::Any + Send + Sync>(
         row.rect.top() - 1.0
     };
     ui.painter()
-        .hline(row.rect.x_range(), y, Stroke::new(2.0, palette::ACCENT));
+        .hline(row.rect.x_range(), y, Stroke::new(2.0, palette::accent()));
     Some(below)
 }
 
@@ -4118,27 +3741,6 @@ pub(crate) trait ShapeReader: Send + Sync {
     fn shape(&self, kind: &SourceKind) -> Option<[u32; 2]>;
 }
 
-/// Scale: Fit, Fill or Stretch (FB-44), `current` marked. Returns the one
-/// clicked, if it changed.
-fn scale_choice(ui: &mut egui::Ui, current: &str) -> Option<&'static str> {
-    use probs_core::props::keys;
-    let mut picked = None;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(t("scale")).color(palette::TEXT_DIM))
-            .on_hover_text(t("scale-hint"));
-        for (value, label) in [
-            (keys::FIT_CONTAIN, t("scale-fit")),
-            (keys::FIT_COVER, t("scale-fill")),
-            (keys::FIT_STRETCH, t("scale-stretch")),
-        ] {
-            if ui.selectable_label(current == value, label).clicked() && current != value {
-                picked = Some(value);
-            }
-        }
-    });
-    picked
-}
-
 /// Whether a layer of `kind` shows a picture that can fit, fill or stretch
 /// its box (FB-44).
 fn shows_picture(kind: &SourceKind) -> bool {
@@ -4164,54 +3766,9 @@ fn item_name(project: &Project, item: &SceneItem) -> String {
 
 /// A small heading in the inspector. Its response takes a tooltip.
 pub(super) fn section(ui: &mut egui::Ui, title: &str) -> egui::Response {
-    let heading = ui.label(
-        RichText::new(title.to_uppercase())
-            .small()
-            .color(palette::TEXT_DIM),
-    );
+    let heading = ui.label(crate::kit::caption(title));
     ui.add_space(2.0);
     heading
-}
-
-/// The kind of element under its name in the inspector; hover tells what it
-/// does (FB-12: explanations are tooltips, not lines of text).
-fn kind_label(ui: &mut egui::Ui, kind: &SourceKind, text: String) {
-    let label = ui.label(RichText::new(text).small().color(palette::TEXT_DIM));
-    let hint = match kind {
-        SourceKind::Timer { .. } => "timer-element-hint",
-        SourceKind::Clock => "clock-element-hint",
-        SourceKind::StageMessage => "message-element-hint",
-        SourceKind::LyricsCurrent => "lyrics-current-element-hint",
-        SourceKind::LyricsNext => "lyrics-next-element-hint",
-        SourceKind::BibleVerse => "bible-verse-element-hint",
-        SourceKind::BibleReference => "bible-reference-element-hint",
-        SourceKind::Audio { .. } => "audio-element-hint",
-        SourceKind::Video { .. } => "video-hint",
-        SourceKind::Camera { .. } => "camera-element-hint",
-        SourceKind::ScreenCapture { .. } => "capture-element-hint",
-        SourceKind::NdiIn { .. } => "ndi-element-hint",
-        SourceKind::NoInput { .. } => "live-video-element-hint",
-        SourceKind::LiveSound { .. } => "live-sound-element-hint",
-        _ => return,
-    };
-    label.on_hover_text(t(hint));
-}
-
-/// Filled: overridden on this item. Hollow: inherited from the element.
-pub(super) fn override_dot(ui: &mut egui::Ui, overridden: bool) {
-    let (rect, response) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-    let center = rect.center();
-    if overridden {
-        ui.painter().circle_filled(center, 4.0, palette::ACCENT);
-    } else {
-        ui.painter()
-            .circle_stroke(center, 3.5, Stroke::new(1.0, palette::TEXT_DIM));
-    }
-    response.on_hover_text(if overridden {
-        t("overridden")
-    } else {
-        t("inherited")
-    });
 }
 
 /// "1:05" or "1:02:03".
@@ -4403,6 +3960,16 @@ pub(super) fn prop_editor(
     id: impl std::hash::Hash + std::fmt::Debug,
     value: &PropValue,
 ) -> Option<PropValue> {
+    prop_editor_wide(ui, egui::Id::unique(id), value, 150.0)
+}
+
+/// [`prop_editor`] with a text or number field `width` points wide.
+pub(super) fn prop_editor_wide(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &PropValue,
+    width: f32,
+) -> Option<PropValue> {
     match value {
         PropValue::Bool(b) => {
             let mut b = *b;
@@ -4411,10 +3978,9 @@ pub(super) fn prop_editor(
                 .then_some(PropValue::Bool(b))
         }
         PropValue::Number(n) => {
-            let mut n = *n;
-            ui.add(egui::DragValue::new(&mut n).speed(0.5))
-                .changed()
-                .then_some(PropValue::Number(n))
+            let decimals = if n.fract() == 0.0 { 0 } else { 2 };
+            let num = crate::kit::Num::whole(-1.0e9, 1.0e9).decimals(decimals);
+            crate::kit::number(ui, id, *n, &num, width.min(90.0)).map(PropValue::Number)
         }
         PropValue::Color(c) => {
             let mut color = to_color32(*c);
@@ -4424,9 +3990,7 @@ pub(super) fn prop_editor(
             })
         }
         // FB-38: a text can be emptied (then nothing shows).
-        PropValue::Text(text) => {
-            text_field(ui, egui::Id::unique(id), text, true).map(PropValue::Text)
-        }
+        PropValue::Text(text) => text_field_wide(ui, id, text, true, width).map(PropValue::Text),
     }
 }
 
@@ -4454,10 +4018,12 @@ pub(super) fn text_field_wide(
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_owned());
+    let focused = ui.memory(|m| m.has_focus(id));
     let response = ui.add(
         egui::TextEdit::singleline(&mut text)
             .id(id)
-            .desired_width(width),
+            .frame(crate::kit::field_frame(focused))
+            .desired_width(width - 12.0),
     );
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
@@ -4494,25 +4060,26 @@ fn monitor(
     scene: Option<SceneId>,
     canvas: Option<egui::TextureId>,
     border: Color32,
-    label: &str,
     status: Option<&str>,
+    (height, fill): (f32, bool),
 ) -> egui::Response {
     let width = ui.available_width();
-    let aspect = screen.canvas.height as f32 / screen.canvas.width.max(1) as f32;
-    let height = (width * aspect).clamp(40.0, 260.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, Color32::BLACK);
-    let scale = rect.width() / screen.canvas.width.max(1) as f32;
+    painter.rect_filled(rect, 6.0, Color32::BLACK);
+    // FB-53: every monitor is as tall as the others; the canvas fits in it,
+    // or with Fill covers it and its sides are cut.
+    let (cw, ch) = (
+        screen.canvas.width.max(1) as f32,
+        screen.canvas.height.max(1) as f32,
+    );
+    let scale = if fill {
+        (rect.width() / cw).max(rect.height() / ch)
+    } else {
+        (rect.width() / cw).min(rect.height() / ch)
+    };
+    let image = egui::Rect::from_center_size(rect.center(), vec2(cw * scale, ch * scale));
     if let Some(texture) = canvas {
-        // Keep the canvas aspect inside the monitor (it may be clamped).
-        let fit = (rect.width() / screen.canvas.width.max(1) as f32)
-            .min(rect.height() / screen.canvas.height.max(1) as f32);
-        let size = vec2(
-            screen.canvas.width as f32 * fit,
-            screen.canvas.height as f32 * fit,
-        );
-        let image = egui::Rect::from_center_size(rect.center(), size);
         painter.image(
             texture,
             image,
@@ -4532,7 +4099,7 @@ fn monitor(
                 ..
             } = item.transform;
             let r = egui::Rect::from_min_size(
-                rect.min + vec2(x * scale, y * scale),
+                image.min + vec2(x * scale, y * scale),
                 vec2(width * scale, height * scale),
             );
             let props = project.effective_props(item);
@@ -4572,27 +4139,52 @@ fn monitor(
             }
         }
     }
-    painter.rect_stroke(rect, 4.0, Stroke::new(2.0, border), StrokeKind::Inside);
+    painter.rect_stroke(rect, 6.0, Stroke::new(2.0, border), StrokeKind::Inside);
+    // FB-53: a small pill with the scene's name; its colour says Live or
+    // Preview.
     let name = match status {
         Some(status) => status.to_owned(),
         None => scene
             .and_then(|s| project.scene(s))
             .map_or_else(|| t("nothing").to_owned(), |s| s.name.clone()),
     };
-    let chip = egui::Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(0.0, 0.0));
-    let galley = painter.layout_no_wrap(
-        format!("{label} · {name}"),
-        egui::FontId::proportional(10.5),
-        Color32::WHITE,
-    );
-    let bg = egui::Rect::from_min_size(chip.min, galley.size() + vec2(8.0, 4.0));
-    painter.rect_filled(bg, 3.0, border.gamma_multiply(0.85));
-    painter.galley(bg.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+    crate::kit::pill(&painter, rect.min + vec2(6.0, 6.0), &name, "", border.gamma_multiply(0.9));
     if scene.is_some() {
         response.on_hover_text(t("edit-canvas-hint"))
     } else {
         response
     }
+}
+
+/// The slim Transition bar of an unlinked Studio screen (FB-53), between
+/// its Live and Preview monitors.
+fn transition_bar(ui: &mut egui::Ui) -> egui::Response {
+    ui.add_space(3.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::click());
+    let fill = if response.is_pointer_button_down_on() {
+        palette::mix(palette::BG_HOVER, Color32::WHITE, 0.1)
+    } else if response.hovered() {
+        palette::BG_HOVER
+    } else {
+        palette::BG_RAISED
+    };
+    ui.painter().rect_filled(rect, 5.0, fill);
+    let colour = if response.hovered() {
+        Color32::WHITE
+    } else {
+        palette::TEXT_DIM
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        t("transition").to_uppercase(),
+        fonts::semibold(9.5),
+        colour,
+    );
+    ui.add_space(3.0);
+    response
+        .on_hover_text(t("transition-screen-hint"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

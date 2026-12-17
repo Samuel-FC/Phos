@@ -507,7 +507,7 @@ impl Workspace {
                         ui.painter().rect_stroke(
                             rect,
                             4.0,
-                            Stroke::new(1.0, palette::ACCENT),
+                            Stroke::new(1.0, palette::accent()),
                             StrokeKind::Inside,
                         );
                         if moved {

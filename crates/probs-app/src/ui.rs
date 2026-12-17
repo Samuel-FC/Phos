@@ -107,6 +107,7 @@ pub(crate) fn show(
     updates: &mut UpdateController,
 ) {
     updates.poll(state.outputs_engaged);
+    crate::theme::follow_accent(ui.ctx());
     let notice = state
         .workspace
         .as_mut()
@@ -311,10 +312,10 @@ fn status_bar(
                     {
                         let badge = egui::Button::new(
                             RichText::new(tf("update-badge", &[("version", &offer.version)]))
-                                .color(palette::ACCENT)
+                                .color(palette::accent())
                                 .small(),
                         )
-                        .fill(palette::ACCENT_BG)
+                        .fill(palette::accent_bg())
                         .small();
                         if ui.add(badge).clicked() {
                             updates.dialog_open = true;

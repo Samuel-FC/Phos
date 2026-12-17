@@ -203,14 +203,14 @@ impl Workspace {
         let painter = ui.painter_at(rect);
         painter.rect_filled(track, 3.0, palette::BG_HOVER);
         let kept = Rect::from_x_y_ranges(x_of(start)..=x_of(end), track.y_range());
-        painter.rect_filled(kept, 3.0, palette::ACCENT_BORDER);
+        painter.rect_filled(kept, 3.0, palette::accent_border());
         if playback.is_some() {
             for ms in [start, end] {
                 let x = x_of(ms);
                 painter.rect_filled(
                     Rect::from_center_size(pos2(x, rect.center().y), vec2(4.0, 20.0)),
                     2.0,
-                    palette::ACCENT,
+                    palette::accent(),
                 );
             }
         }

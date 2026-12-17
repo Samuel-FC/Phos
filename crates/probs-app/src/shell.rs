@@ -243,6 +243,21 @@ impl App {
                     menu.mode_clicked();
                 }
             }
+            MenuAction::SceneBar | MenuAction::PreviewsFit | MenuAction::PreviewsFill => {
+                if let Some(workspace) = &mut self.ui.workspace {
+                    match action {
+                        MenuAction::SceneBar => {
+                            workspace.prefs.scene_bar = !workspace.prefs.scene_bar;
+                        }
+                        MenuAction::PreviewsFit => workspace.prefs.previews_fill = false,
+                        _ => workspace.prefs.previews_fill = true,
+                    }
+                }
+                if let Some(menu) = &self.menu {
+                    menu.view_clicked();
+                }
+                self.schedule_repaint(Duration::ZERO);
+            }
             MenuAction::EngageOutputs | MenuAction::DisengageOutputs => {
                 if let Some(workspace) = &self.ui.workspace {
                     let command = if action == MenuAction::EngageOutputs {
@@ -402,10 +417,19 @@ impl App {
             let snap = workspace.engine().snapshot();
             if let Some(menu) = &self.menu {
                 menu.show_mode(snap.project.settings.mode);
+                menu.show_view(workspace.prefs.scene_bar, workspace.prefs.previews_fill);
             }
             let title = format!("{} — ProBS", Workspace::title(&snap));
             if w.window.title() != title {
                 w.window.set_title(&title);
+            }
+            // FB-53: the close button's dot shows unsaved changes.
+            #[cfg(target_os = "macos")]
+            {
+                use winit::platform::macos::WindowExtMacOS;
+                if w.window.is_document_edited() != snap.edited {
+                    w.window.set_document_edited(snap.edited);
+                }
             }
         }
 
