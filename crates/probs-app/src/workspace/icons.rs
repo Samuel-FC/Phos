@@ -1,5 +1,6 @@
 //! Small icons drawn with the painter, so they need no icon font (FB-23):
-//! the eye and the lock of a layer row.
+//! the eye and the lock of a layer row, and the warning sign of a file
+//! that is not found (FB-50).
 //!
 //! The usual state of each (visible, unlocked) is dim and the exception
 //! stands out: a struck-through eye for a hidden layer, an amber closed
@@ -97,4 +98,29 @@ pub(super) fn lock(painter: &Painter, rect: Rect, locked: bool, hovered: bool) {
     }
     path.push(pos2(c.x + r, body.top()));
     painter.add(Shape::line(path, Stroke::new(1.3, colour)));
+}
+
+/// A warning sign with a tooltip that explains it (FB-50): not a button.
+pub(super) fn warning(ui: &mut egui::Ui, hint: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::hover());
+    let painter = ui.painter();
+    let c = rect.center();
+    // A rounded-off triangle, filled amber, with a dark "!" in it.
+    let (top, left, right) = (
+        pos2(c.x, c.y - 6.5),
+        pos2(c.x - 7.0, c.y + 5.5),
+        pos2(c.x + 7.0, c.y + 5.5),
+    );
+    painter.add(Shape::convex_polygon(
+        vec![top, right, left],
+        palette::WARN,
+        Stroke::new(1.5, palette::WARN),
+    ));
+    let mark = egui::Color32::from_rgb(0x1c, 0x1c, 0x1e);
+    painter.line_segment(
+        [pos2(c.x, c.y - 2.5), pos2(c.x, c.y + 1.5)],
+        Stroke::new(1.6, mark),
+    );
+    painter.circle_filled(pos2(c.x, c.y + 3.6), 0.9, mark);
+    response.on_hover_text(hint)
 }

@@ -715,8 +715,9 @@ impl Workspace {
         });
     }
 
-    /// → ← (and space, the page keys) step through the lyrics or the Bible
-    /// passage, whichever was picked or shown last (Samuel, 2026-12-13);
+    /// → ← (and the page keys) step through the lyrics or the Bible
+    /// passage, whichever was picked or shown last (Samuel, 2026-12-13;
+    /// Space is Transition All since FB-51);
     /// ↓ ↑ go to the next or previous song or passage of its playlist with
     /// its first slide on air (FB-46). Anywhere in the workspace: not while
     /// typing, in the canvas editor, or while a widget has keyboard focus
@@ -752,7 +753,7 @@ impl Workspace {
             Command::PlaylistNext { list, show: true }
         } else if playlist > 0 && pressed(&[Key::ArrowUp]) {
             Command::PlaylistPrevious { list, show: true }
-        } else if ready && pressed(&[Key::ArrowRight, Key::Space, Key::PageDown]) {
+        } else if ready && pressed(&[Key::ArrowRight, Key::PageDown]) {
             forward
         } else if ready && pressed(&[Key::ArrowLeft, Key::PageUp]) {
             back

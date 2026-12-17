@@ -54,7 +54,7 @@ ProBS shows these messages on the element's tile in the Elements tab and in the 
 
 | Message | What to do |
 |---|---|
-| **File not found** | The file was moved, renamed or deleted. Click **Change…** in the Inspector and pick it again. If a whole folder moved, use **File → Replace File Paths…**. |
+| **File not found** | The file was moved, renamed or deleted. ProBS keeps the path and never follows a moved file: its layers are transparent until a file is at that path again, then it shows by itself. In the Inspector a warning sign next to the file name says where it looks (hover it). To use another file, click **Change…**; if a whole folder moved, use **File → Replace File Paths…**. |
 | **Online-only in Dropbox: make it available offline** | Dropbox keeps only a placeholder on this Mac. In Finder, right-click the file or folder and make it available offline. On the church Mac, do this for the whole media folder. |
 | **Cannot read the file: …** | The file is damaged or not a supported format. Export it again as PNG, JPEG, MP4 or MOV. |
 | **Cannot play: …** (videos) | The reason follows. Try re-exporting the video as MP4 (H.264) or MOV. |

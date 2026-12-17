@@ -143,7 +143,7 @@ To show a song:
 
 1. Click the song in the playlist.
 2. Click the first slide. It appears on every screen with a lyrics element.
-3. Press **→**, **Space** or **Page Down** for the next slide, and **←** or **Page Up** for the previous one. Press **↓** for the next song in the playlist and **↑** for the previous one: its first slide goes on air at once. At the end of the playlist ↓ does nothing, so the slide on air stays.
+3. Press **→** or **Page Down** for the next slide, and **←** or **Page Up** for the previous one. Press **↓** for the next song in the playlist and **↑** for the previous one: its first slide goes on air at once. At the end of the playlist ↓ does nothing, so the slide on air stays.
 4. Click **Clear** to take the lyrics off.
 
 The arrow keys work anywhere in the window, except while you type in a field or work in the canvas editor. If they don't respond, press **Esc** first.
@@ -177,7 +177,7 @@ To show a passage:
 
 1. Click the passage in the playlist.
 2. Click a verse tile.
-3. Use **→** and **←**, **Space** or the page keys to step through the verses. **↓** and **↑** go to the next or previous passage in the playlist, with its first verse on air.
+3. Use **→** and **←** or the page keys to step through the verses. **↓** and **↑** go to the next or previous passage in the playlist, with its first verse on air.
 4. Click **Clear** to take it off.
 
 The arrow keys work on whatever you showed last: the lyrics or the Bible.
@@ -351,7 +351,7 @@ Select a layer and use the Inspector:
 - **Scale** (images, videos and live video): **Fit** shows the whole picture in its own shape inside the layer's box, **Fill** covers the box and crops what sticks out, and **Stretch** fills the box exactly. New images and videos use Fit; layers from older projects keep Stretch. The element's own Scale (under Global defaults) applies to its layers that don't have their own.
 - **Reset to Original** (images and videos; also on the layer's right-click menu): the picture's own proportions again, upright and without crop. The layer keeps its centre and width.
 - **Hide after**: on air, the layer fades out this many seconds after its scene went on air (with a **fade** time). It shows again the next time the scene goes on air. Preview and the canvas editor always show it.
-- **Text style** for every text kind (text, lyrics, Bible, timers, clock, stage message): **Font** (family, size, colour, bold, italic), **Layout** (align, vertical, line height, shrink to fit, **Padding**), **Outline**, **Shadow** and **Box**.
+- **Text style** for every text kind (text, lyrics, Bible, timers, clock, stage message): **Font** (family; typeface, such as Light, SemiBold or Bold Italic, as this Mac has them; **B**, **I**, **U** and **S** for bold, italic, underline and strikethrough, with the size; colour), **Layout** (align, vertical, line height, shrink to fit, **Padding**), **Outline**, **Shadow** and **Box**.
 - **Images:** the **File** with **Change…**.
 - **Videos:** a timeline where you drag to move through the video and drag the blue handles to set where it starts and stops (or **Set In** and **Set Out**; **×** plays the whole file again). Then **Play**/**Pause**, **Restart** and **Loop**. Without Loop, **At the end**: **Hold last frame**, **Fade to clear** or **Fade to black**. A video starts from its start point each time its scene goes on air.
 - **Text:** the text itself. **From URL** shows what a web address returns (with **Value** for one value of a JSON answer, and **Every** for how often it looks). "Now: …" shows the value it read.
@@ -404,7 +404,8 @@ Right-click a scene → **Duplicate…**. Type a name (left empty, the name ends
 | **⌘.** | Disengage All Outputs |
 | **⌘Z** / **⇧⌘Z** | Undo / Redo (when no text field is active) |
 | **⌥⌘I** | Show or hide the Inspector |
-| **→**, **Space**, **Page Down** | Next lyrics slide or Bible verse (whichever you showed last) |
+| **→**, **Page Down** | Next lyrics slide or Bible verse (whichever you showed last) |
+| **Space** | Transition All: Preview to Program on every Studio screen (does nothing in Direct mode) |
 | **←**, **Page Up** | Previous lyrics slide or Bible verse |
 | **↓** / **↑** | Next / previous song or passage in the playlist, with its first slide on air |
 | **Esc** | Leave a text field or control, so the keys above step slides again; close the canvas editor and most windows |

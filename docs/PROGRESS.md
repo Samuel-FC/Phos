@@ -3,6 +3,7 @@
 > **Every session:** read `CLAUDE.md` first, then this file. Before you stop (or when context runs low), update **Current status**, **Next steps** and the **Session log**.
 
 ## Current status
+- **Feedback batch V (session 13, 2026-12-17; v0.9.0-rc.15):** three inbox cards. FB-50: an image is shown from its path only; moved, renamed or deleted, its picture goes (layers transparent) and the Inspector's File row shows a warning sign ("File not found at <path>"); a new file at the path shows by itself. FB-51: Space is Transition All in Studio mode, nothing in Direct mode, and no longer steps slides. FB-52: Text style ▸ Font is Family, Typeface (the family's faces: SemiBold, Medium, Light…), B I U S toggles with the size, Colour (`font_weight`, `underline`, `strikethrough`). FB-53 (major UI overhaul) is in To Do: questions for Samuel first.
 - **FB-49 tweaks (session 12, 2026-12-16; v0.9.0-rc.13):** Samuel tested rc.12 with his real apps ("works as expected") and asked for four tweaks. Built: closest-title matches in amber with the Voordienst title, Change…/Choose… library search per song, Select All / Readings Only, and "changed … · N days ago" under each sermon file.
 - **FB-49 (session 12, 2026-12-16; v0.9.0-rc.12):** playlists from Voordienst and Vertaling. A round arrow next to each playlist opens an import window. Settings → Integrations holds the addresses and the Keychain keys, with Test. `playlist.import` does the whole import as one undo step (ADR-029). Tested against local fake servers, not the real apps: Samuel's keys aren't on this Mac.
 - **FB-48 (session 12, 2026-12-16; v0.9.0-rc.11):** vertical phone videos showed turned. The macOS reader now applies the track rotation (`Turn`), so the size and frames are upright and FB-44's placing and Reset to Original get the portrait shape. Tests: `frames_are_turned_upright` (media) and `a_portrait_phone_video_opens_upright` (a clip stored landscape with a −90° display rotation, like Samuel's file).
@@ -56,12 +57,13 @@
 - **M0-16 exit test:** passed on Samuel's Mac, except the clean standard-account run (Next steps).
 - **Code:** `probs-core`, `probs-lyrics`, `probs-bible`, `probs-api`, `probs-render`, `probs-media`, `probs-app`, `probs-updater`, `probs-platform-macos`, `probs-ndi-sys`, `probs-decklink-sys`, `xtask`, `web-remote` (wasm), and `integrations/companion-module-probs` (TypeScript). 190 Rust tests (including offscreen GPU renders of the workspace, every dialog state, and the Timers, Lyrics and Bible tabs). Rust 1.100.1 is pinned.
 - **CI/CD:** `ci.yml` (Linux, macOS with the web remote via trunk, Companion module), `pr-guard.yml`, `release.yml` (Release rc/stable with the Companion package attached, Sync main into dev). The ruleset `protect-main-and-test` requires Linux, macOS and PR guard.
-- **Branches:** `main` = v0.8.0 (2026-12-15); `test` = v0.9.0-rc.14 (session 12: rc.2–rc.14 as in Next steps; v0.9.0-rc.1 was batch O; before it batch N in rc.18, FB-12 and the session 11 follow-ups up to rc.4, M7 rc 1 in rc.5, batch F in rc.6, FB-20 in rc.7, M7 rc 2 in rc.8, FB-21 in rc.9, FB-18 in rc.10, M7 rc 3 DeckLink in rc.11 (PR #34), batch H in rc.12, batch I in rc.13, batch J in rc.14, batch K in rc.15, batch L in rc.16, batch M in rc.17, batch N in rc.18); `dev` = test plus docs. Work continues on `dev`.
+- **Branches:** `main` = v0.9.0 (2026-12-16, PR #75, on Samuel's "Release to main"; v0.8.0 was 2026-12-15); `test` = v0.9.0-rc.14 (session 12: rc.2–rc.14 as in Next steps; v0.9.0-rc.1 was batch O; before it batch N in rc.18, FB-12 and the session 11 follow-ups up to rc.4, M7 rc 1 in rc.5, batch F in rc.6, FB-20 in rc.7, M7 rc 2 in rc.8, FB-21 in rc.9, FB-18 in rc.10, M7 rc 3 DeckLink in rc.11 (PR #34), batch H in rc.12, batch I in rc.13, batch J in rc.14, batch K in rc.15, batch L in rc.16, batch M in rc.17, batch N in rc.18); `dev` = test plus docs. Work continues on `dev`.
 - **Repo:** public at `github.com/Samuel-FC/ProBS`.
 - **Trello:** https://trello.com/b/cGOZCpgv/probs. M0–M5 and the tested FB/M6 cards are in Done; FB-08, FB-12, M6-02, M6-03 and M6-04 are in Testing again (v0.8.0-rc.2); FB-10 in Backlog. IDs are in `TRACKING.md`.
 - **Mockup canvas:** https://claude.ai/artifact/FixLoxogVqaK9v888kCkm9 (private; sources in `mockups/canvas/`)
 
 ## Next steps (in order)
+0000000. **Session 13 (2026-12-17):** batch V (FB-50, FB-51, FB-52) released to `test` as v0.9.0-rc.15, cards in Testing with how to test. **Next:** FB-53, the major UI overhaul. Samuel answers the design questions first (asked in session 13; answers go into REQUIREMENTS "Later decisions" and UI.md), then plan it in phases.
 000000. **Where things stand (end of session 12, 2026-12-16):** To Do, In Progress, the Backlog and the inbox are empty. Everything built today is on `test` and in Trello's Testing list with how-to-test comments:
    - rc.2: FB-10;
    - rc.3: FB-40, FB-43;
@@ -77,8 +79,9 @@
    - rc.13: his four FB-49 tweaks;
    - rc.14: the Settings → Integrations hints removed (his second comment).
 
+   **v0.9.0 is stable** (2026-12-16): Samuel said "Release to main" after testing.
+
    **Waiting on Samuel:**
-   - test the rcs, then `test` → `main`;
    - answer the Space-as-Transition question (on M8-04);
    - say "release 1.0.0" when ready (RELEASING.md checklist).
 
@@ -116,7 +119,13 @@ See `REQUIREMENTS.md` §4.
 
 ## Session log
 
+### Session 13 (2026-12-17): inbox batch V, FB-53 questions
+- Inbox: FB-50 (file path), FB-51 (Space), FB-52 (font options) built; FB-53 (UI overhaul, with a checklist: linked preview heights, one scene column) to To Do, questions first.
+- FB-50: the project path never changed; the image loader kept the last good picture when a file went missing (meant for files being rewritten), so a moved image stayed on screen as if followed. Now a missing file's picture is dropped after a 250 ms grace (delete-then-write saves keep theirs), and shown files are stat-checked every 3 s in case FSEvents misses a change. Videos open by path when (re)opened, but a playing AVFoundation reader keeps reading a file moved while it plays; not changed.
+- FB-52: fontdb names a face by its typographic family, so SemiBold and Medium faces were in their family's list but unreachable (only 400/700). The face list comes from fontdb (weight and slant; names from the weight); cosmic-text picks the nearest face for a weight and draws underline and strikethrough itself.
+
 ### Session 12 (2026-12-16): new account, inbox, FB-10 resumed
+- Released **v0.9.0** to `main` on Samuel's word (PR #75); "Sync main into dev" merged it back. The rc.14 run first failed in codesign with `errSecInternalComponent` on Samuel's Mac runner (the temporary keychain); re-running the failed job signed fine.
 - FB-49 tweaks: the fuzzy match scores by spelling (Levenshtein), shared words (Dice) and containment, with a 0.6 bar, so unrelated titles stay "skipped" instead of grabbing a random song. Sermon times go through jiff (now a probs-app dependency; already in the notices through probs-core).
 - FB-49 (inbox): researched Voordienst's API in its repo (`Backend/app/api/external.py`: released setlists, bearer `vd_…` per church) and Vertaling's docs page (services → files → bible-refs, 202 while reading, USFM book codes). Samuel's answers: skip and list missing songs, one sermon file, readings ticked, editable addresses. Checked with local fake HTTP servers in the tests and the UI snapshots; the real apps need Samuel's keys. The ⟳ glyph isn't in Inter, so the hints say "round arrow" (the snapshot test caught it).
 - FB-48 (inbox bug): Samuel's file is 1024×576 with a −90° display matrix (ffprobe). The test clip has to be made by stream copy with `-display_rotation`: re-encoding with it bakes the turn into the frames.
