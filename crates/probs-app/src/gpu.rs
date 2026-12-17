@@ -1305,6 +1305,33 @@ mod tests {
             w.select_source_for_test(nursery);
         }
         show(&mut workspace, &mut new_updates(), "text-url");
+        // FB-52: a typeface of the family, underlined: the Font group's
+        // Family, Typeface and quick toggles.
+        for (key, value) in [
+            ("font_family", serde_json::json!({"text":"Helvetica Neue"})),
+            ("font_weight", serde_json::json!({"number":500.0})),
+            ("underline", serde_json::json!({"bool":true})),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(serde_json::json!({
+                "type":"source.set_prop","source":nursery.to_string(),"key":key,"value":value}))
+            .unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        show(&mut workspace, &mut new_updates(), "text-font");
+        // FB-50: an image whose file is not at its path: the sign by its
+        // file name.
+        let old_logo = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Old logo")
+            .map(|s| s.id)
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(old_logo);
+        }
+        show(&mut workspace, &mut new_updates(), "image-missing");
 
         // Themes (FB-20): two themes, the logo with a Sermon file, the
         // Worship scene setting Sermon and starting the walk-in countdown.
