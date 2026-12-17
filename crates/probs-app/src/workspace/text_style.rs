@@ -996,6 +996,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_typeface_shown_is_the_face_the_text_is_drawn_with() {
+        let face = |weight, italic| FontFace { weight, italic };
+        let faces = [
+            face(300, false),
+            face(400, false),
+            face(400, true),
+            face(700, false),
+        ];
+        // A SemiBold the family lacks: the nearest weight.
+        assert_eq!(nearest(&faces, face(600, false)), Some(face(700, false)));
+        // Italic wins over weight when the family has an italic.
+        assert_eq!(nearest(&faces, face(700, true)), Some(face(400, true)));
+        assert_eq!(nearest(&[], face(400, false)), None);
+    }
+
+    #[test]
+    fn edits_of_several_values_are_one_step() {
+        let set = |key: &str| Command::SourceSetProp {
+            source: Ref::from("Title"),
+            key: key.into(),
+            value: PropValue::Bool(true),
+        };
+        let mut out = Vec::new();
+        push_all(&mut out, vec![set(keys::BOLD)]);
+        push_all(&mut out, vec![]);
+        push_all(&mut out, vec![set(keys::FONT_WEIGHT), set(keys::ITALIC)]);
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[1], Command::Batch { commands } if commands.len() == 2));
+    }
+
+    #[test]
     fn typing_jumps_to_the_first_family_that_starts_with_it() {
         let list: Vec<String> = [
             "Arial",

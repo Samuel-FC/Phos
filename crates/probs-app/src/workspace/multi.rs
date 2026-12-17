@@ -589,11 +589,19 @@ impl Workspace {
             None,
             text_style::Target::Source(first.id),
         );
-        // The same change for every picked text element.
+        // The same change for every picked text element, as one batch: an
+        // edit of several values (FB-52: a typeface) comes as a batch of
+        // its own, which is opened up (no batch inside a batch).
         let mut all = Vec::new();
         for command in commands {
-            for source in &styled {
-                all.push(retarget(&command, source.id));
+            let parts = match command {
+                Command::Batch { commands } => commands,
+                command => vec![command],
+            };
+            for part in &parts {
+                for source in &styled {
+                    all.push(retarget(part, source.id));
+                }
             }
         }
         self.run_batch(all);
