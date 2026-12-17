@@ -56,7 +56,7 @@ If you clicked "Don't Allow" by mistake, click **Open System Settings**, switch 
 
 ## Updates
 
-ProBS checks GitHub for a new version about 30 seconds after it starts, and whenever you choose **ProBS → Check for Updates…**. When it finds one, the status bar shows **Update available: X.Y.Z**. Click it to see **WHAT'S NEW** and the buttons:
+ProBS checks GitHub for a new version about 30 seconds after it starts, and whenever you choose **ProBS → Check for Updates…**. When it finds one, the toolbar shows **Update available: X.Y.Z** (left of Undo and Redo). Click it to see **WHAT'S NEW** and the buttons:
 
 - **Install & Restart**: installs now and opens the new version.
 - **Install on Quit**: installs the next time you quit ProBS.
