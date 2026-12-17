@@ -111,8 +111,8 @@ impl Workspace {
                 painter.rect(
                     rect,
                     6.0,
-                    palette::ACCENT_BG,
-                    Stroke::new(1.0, palette::ACCENT_BORDER),
+                    palette::accent_bg(),
+                    Stroke::new(1.0, palette::accent_border()),
                     egui::StrokeKind::Inside,
                 );
             } else if response.hovered() {
@@ -196,11 +196,14 @@ impl Workspace {
                 let used = uses(&d.uuid);
                 let lit = used.iter().any(|(id, _)| *id == chosen);
                 let (fill, stroke) = if lit {
-                    (palette::ACCENT_BG, Stroke::new(1.5, palette::ACCENT))
+                    (palette::accent_bg(), Stroke::new(1.5, palette::accent()))
                 } else if used.is_empty() {
                     (palette::BG_PANEL, Stroke::new(1.0, palette::BORDER))
                 } else {
-                    (palette::ACCENT_BG, Stroke::new(1.0, palette::ACCENT_BORDER))
+                    (
+                        palette::accent_bg(),
+                        Stroke::new(1.0, palette::accent_border()),
+                    )
                 };
                 painter.rect(rect, 4.0, fill, stroke, egui::StrokeKind::Inside);
                 if d.hosts_control {
@@ -214,7 +217,11 @@ impl Workspace {
                     label.push_str(" · ");
                     label.push_str(name);
                 }
-                let colour = if lit { palette::ACCENT } else { palette::TEXT };
+                let colour = if lit {
+                    palette::accent()
+                } else {
+                    palette::TEXT
+                };
                 let galley = one_line(
                     ui,
                     &label,
@@ -1524,7 +1531,7 @@ fn segmented<T: PartialEq + Copy>(
             let right = if i == last { 6 } else { 0 };
             let button = egui::Button::new(text)
                 .fill(if on {
-                    palette::ACCENT_BORDER
+                    palette::accent_border()
                 } else {
                     palette::BG_RAISED
                 })

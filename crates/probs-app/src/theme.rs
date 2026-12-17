@@ -1,8 +1,13 @@
-//! The ProBS dark theme. Colours come from the mockup canvas (`mockups/canvas/`).
+//! The ProBS dark theme (FB-53, ADR-030): macOS's dark greys and controls,
+//! with the Mac's own accent colour.
 //!
 //! ProBS always uses its dark theme, whatever the macOS appearance: it runs in
 //! dark rooms next to video monitors, and the live/preview colours are tuned
-//! for a dark background.
+//! for a dark background. Live red and Preview green never follow the
+//! accent colour.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use egui::{
     Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Theme, ThemePreference, Visuals,
@@ -10,37 +15,26 @@ use egui::{
 
 use crate::fonts;
 
-/// Named colours from the mockups. Not all are used yet; the operator UI (M1)
-/// uses the rest, so they are kept here as the single source of truth.
-#[allow(
-    dead_code,
-    reason = "the full mockup palette, used progressively from M1"
-)]
+/// The UI's colours: Apple's dark system greys, and the fixed cue colours.
 pub(crate) mod palette {
     use egui::Color32;
 
     /// Window background, behind every panel.
-    pub(crate) const BG_APP: Color32 = Color32::from_rgb(0x0f, 0x11, 0x15);
+    pub(crate) const BG_APP: Color32 = Color32::from_rgb(0x11, 0x11, 0x13);
     /// Panels and docks.
-    pub(crate) const BG_PANEL: Color32 = Color32::from_rgb(0x17, 0x1a, 0x20);
-    /// Raised surfaces: cards, buttons, dialogs.
-    pub(crate) const BG_RAISED: Color32 = Color32::from_rgb(0x1d, 0x21, 0x28);
-    /// Hovered surfaces.
-    pub(crate) const BG_HOVER: Color32 = Color32::from_rgb(0x23, 0x28, 0x32);
+    pub(crate) const BG_PANEL: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1e);
+    /// Controls at rest (buttons, fields, segmented pills), cards, dialogs.
+    pub(crate) const BG_RAISED: Color32 = Color32::from_rgb(0x2c, 0x2c, 0x2e);
+    /// Hovered controls.
+    pub(crate) const BG_HOVER: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3c);
     /// Default border.
-    pub(crate) const BORDER: Color32 = Color32::from_rgb(0x2f, 0x35, 0x40);
-    /// Hairlines between panels.
-    pub(crate) const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x26, 0x2b, 0x33);
+    pub(crate) const BORDER: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3c);
+    /// Hairlines between panels and sections.
+    pub(crate) const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x2e, 0x2e, 0x30);
     /// Primary text.
-    pub(crate) const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xeb);
+    pub(crate) const TEXT: Color32 = Color32::from_rgb(0xeb, 0xeb, 0xef);
     /// Secondary text: labels, hints, metadata.
-    pub(crate) const TEXT_DIM: Color32 = Color32::from_rgb(0xa3, 0xab, 0xb7);
-    /// Accent: selection, links, focus.
-    pub(crate) const ACCENT: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xf8);
-    /// Accent background: selected rows, pressed buttons.
-    pub(crate) const ACCENT_BG: Color32 = Color32::from_rgb(0x14, 0x24, 0x3a);
-    /// The border of a selected row or an active segment (the mockups' selection blue).
-    pub(crate) const ACCENT_BORDER: Color32 = Color32::from_rgb(0x2c, 0x4a, 0x6e);
+    pub(crate) const TEXT_DIM: Color32 = Color32::from_rgb(0xa8, 0xa8, 0xae);
     /// Live (program) frame and badges.
     pub(crate) const LIVE: Color32 = Color32::from_rgb(0xc6, 0x2a, 0x2f);
     /// Text on a live tint.
@@ -57,12 +51,52 @@ pub(crate) mod palette {
     /// A livestream without a connection (L-03): brighter than [`LIVE`], so
     /// a small icon or word reads on a dark panel.
     pub(crate) const ALERT: Color32 = Color32::from_rgb(0xff, 0x45, 0x3a);
+
+    /// The Mac's accent colour (System Settings ▸ Appearance): selection,
+    /// links, focus, the picked segment.
+    pub(crate) fn accent() -> Color32 {
+        let [r, g, b, _] = super::ACCENT
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .to_be_bytes();
+        Color32::from_rgb(r, g, b)
+    }
+
+    /// The accent faded into the panel: selected rows, pressed buttons.
+    pub(crate) fn accent_bg() -> Color32 {
+        mix(BG_PANEL, accent(), 0.28)
+    }
+
+    /// The border of a selected row or an active segment.
+    pub(crate) fn accent_border() -> Color32 {
+        mix(BG_PANEL, accent(), 0.6)
+    }
+
+    /// `a` → `b` by `t`.
+    pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+        let c = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+        Color32::from_rgb(c(a.r(), b.r()), c(a.g(), b.g()), c(a.b(), b.b()))
+    }
 }
 
 use palette::*;
 
+/// macOS's default (blue) accent in dark mode, until the Mac's is read.
+const DEFAULT_ACCENT: u32 = 0x0a84_ff00;
+/// The accent colour as `0xRRGGBB00`.
+static ACCENT: AtomicU32 = AtomicU32::new(DEFAULT_ACCENT);
+
+/// How often the Mac's accent colour is looked up again: a change in
+/// System Settings shows within this time.
+const ACCENT_EVERY: Duration = Duration::from_secs(2);
+
+/// The corner radius of buttons, fields and segmented pills.
+pub(crate) const CONTROL_RADIUS: u8 = 6;
+/// The height of a control row.
+pub(crate) const CONTROL_HEIGHT: f32 = 22.0;
+
 /// Applies the ProBS theme to an egui context: colours, fonts and text sizes.
 pub(crate) fn apply(ctx: &egui::Context) {
+    read_accent();
     ctx.set_fonts(fonts::definitions());
     ctx.set_theme(ThemePreference::Dark);
     ctx.set_visuals_of(Theme::Dark, visuals());
@@ -82,27 +116,61 @@ pub(crate) fn apply(ctx: &egui::Context) {
             (TextStyle::Monospace, fonts::mono(12.0)),
         ]
         .into();
+        style.spacing.interact_size.y = CONTROL_HEIGHT;
+        style.spacing.button_padding = egui::vec2(8.0, 3.0);
+        style.spacing.item_spacing = egui::vec2(6.0, 5.0);
     });
 }
 
-/// The egui visuals for the ProBS dark theme.
+/// Reads the Mac's accent colour; true when it changed.
+fn read_accent() -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some([r, g, b]) = probs_platform_macos::appearance::accent_colour() {
+        let new = u32::from_be_bytes([r, g, b, 0]);
+        return ACCENT.swap(new, Ordering::Relaxed) != new;
+    }
+    false
+}
+
+/// Once a frame: follows a change of the Mac's accent colour.
+pub(crate) fn follow_accent(ctx: &egui::Context) {
+    #[derive(Clone, Copy)]
+    struct Checked(Instant);
+    let id = egui::Id::unique("probs-accent-checked");
+    let due = ctx
+        .data(|d| d.get_temp::<Checked>(id))
+        .is_none_or(|c| c.0.elapsed() >= ACCENT_EVERY);
+    if !due {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, Checked(Instant::now())));
+    if read_accent() {
+        ctx.set_visuals_of(Theme::Dark, visuals());
+    }
+}
+
+/// The egui visuals for the ProBS dark theme: filled rounded controls
+/// without borders, as macOS draws them in dark mode.
 pub(crate) fn visuals() -> Visuals {
     let mut v = Visuals::dark();
 
     v.panel_fill = BG_PANEL;
-    v.window_fill = BG_RAISED;
+    v.window_fill = BG_PANEL;
     v.window_stroke = Stroke::new(1.0, BORDER);
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
-    v.extreme_bg_color = BG_APP;
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.extreme_bg_color = BG_RAISED;
+    v.text_edit_bg_color = Some(BG_RAISED);
     v.faint_bg_color = BG_RAISED;
-    v.hyperlink_color = ACCENT;
+    v.hyperlink_color = accent();
     v.warn_fg_color = WARN;
     v.error_fg_color = LIVE_TEXT;
-    v.selection.bg_fill = ACCENT_BG;
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
+    v.selection.bg_fill = mix(BG_PANEL, accent(), 0.55);
+    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.slider_trailing_fill = true;
+    v.button_frame = true;
 
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(CONTROL_RADIUS);
     let w = &mut v.widgets;
 
     // Labels, separators and frames.
@@ -112,28 +180,32 @@ pub(crate) fn visuals() -> Visuals {
     w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
     w.noninteractive.corner_radius = radius;
 
-    // Buttons and inputs at rest.
+    // Buttons and inputs at rest: filled, no border.
     w.inactive.bg_fill = BG_RAISED;
     w.inactive.weak_bg_fill = BG_RAISED;
-    w.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+    w.inactive.bg_stroke = Stroke::NONE;
     w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
     w.inactive.corner_radius = radius;
+    w.inactive.expansion = 0.0;
 
     w.hovered.bg_fill = BG_HOVER;
     w.hovered.weak_bg_fill = BG_HOVER;
-    w.hovered.bg_stroke = Stroke::new(1.0, TEXT_DIM);
+    w.hovered.bg_stroke = Stroke::NONE;
     w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
     w.hovered.corner_radius = radius;
+    w.hovered.expansion = 0.0;
 
-    w.active.bg_fill = ACCENT_BG;
-    w.active.weak_bg_fill = ACCENT_BG;
-    w.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    // Pressed, and a focused field: the accent's ring.
+    w.active.bg_fill = mix(BG_HOVER, Color32::WHITE, 0.08);
+    w.active.weak_bg_fill = mix(BG_HOVER, Color32::WHITE, 0.08);
+    w.active.bg_stroke = Stroke::new(1.5, accent_border());
     w.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
     w.active.corner_radius = radius;
+    w.active.expansion = 0.0;
 
     w.open.bg_fill = BG_HOVER;
     w.open.weak_bg_fill = BG_HOVER;
-    w.open.bg_stroke = Stroke::new(1.0, BORDER);
+    w.open.bg_stroke = Stroke::NONE;
     w.open.fg_stroke = Stroke::new(1.0, TEXT);
     w.open.corner_radius = radius;
 

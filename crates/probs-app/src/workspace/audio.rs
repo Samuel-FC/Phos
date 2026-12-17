@@ -144,7 +144,7 @@ fn fader(ui: &mut egui::Ui, gain_db: f32, height: f32, enabled: bool) -> Option<
     let fill = if !enabled {
         palette::BORDER
     } else if response.dragged() || response.hovered() {
-        palette::ACCENT
+        palette::accent()
     } else {
         palette::TEXT
     };

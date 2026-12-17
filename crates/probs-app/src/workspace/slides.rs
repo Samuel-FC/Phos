@@ -481,7 +481,7 @@ impl Workspace {
         let (edge, width) = if tile.shown && place == TilePlace::Inspector {
             (palette::LIVE, 2.0)
         } else if selected {
-            (palette::ACCENT, 2.0)
+            (palette::accent(), 2.0)
         } else if response.hovered() {
             (palette::TEXT_DIM, 1.0)
         } else {
@@ -546,7 +546,7 @@ impl Workspace {
         if response.dnd_hover_payload::<SlideDrag>().is_some()
             && let Some(pointer) = ui.ctx().pointer_interact_pos()
         {
-            let stroke = egui::Stroke::new(2.0, palette::ACCENT);
+            let stroke = egui::Stroke::new(2.0, palette::accent());
             let after = match place {
                 TilePlace::Inspector => {
                     let after = pointer.x > picture.center().x;

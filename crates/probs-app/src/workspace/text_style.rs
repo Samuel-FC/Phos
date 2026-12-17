@@ -9,7 +9,7 @@
 
 use std::sync::OnceLock;
 
-use egui::{RichText, vec2};
+use egui::RichText;
 use probs_core::Command;
 use probs_core::command::Ref;
 use probs_core::ids::{ItemId, SourceId};
@@ -18,9 +18,11 @@ use probs_core::props::{PropValue, PropertyBag, Rgba, keys};
 use probs_core::timers;
 use probs_render::text::{FontFace, FontFamily};
 
-use super::{override_dot, prop_editor, section};
+use super::prop_editor_wide;
 use crate::fonts;
 use crate::i18n::t;
+use crate::kit::{self, DotAction, Num, Seg};
+use crate::symbols::Sym;
 use crate::theme::palette;
 
 /// Whether elements of `kind` are drawn as text.
@@ -501,34 +503,23 @@ pub(super) fn editor(
     target: Target,
 ) -> Vec<Command> {
     let mut out = Vec::new();
-    section(ui, t("text-style"));
     let salt = match target {
         Target::Item { item, .. } => egui::Id::unique(("style", item)),
         Target::Source(source) => egui::Id::unique(("style", source)),
     };
     for (title, open, rows) in groups(kind) {
-        egui::CollapsingHeader::new(t(title))
-            .id_salt(salt.with(title))
-            .default_open(open)
-            .show(ui, |ui| {
-                egui::Grid::new(salt.with((title, "grid")))
-                    .num_columns(4)
-                    .spacing([6.0, 4.0])
-                    .show(ui, |ui| {
-                        let sides = each_side(ui, salt, defaults, overrides);
-                        for row in rows {
-                            if SIDES.contains(&row.key) && !sides {
-                                continue;
-                            }
-                            style_row(ui, &row, kind, defaults, overrides, target, &mut out);
-                            ui.end_row();
-                            if row.key == keys::PADDING {
-                                sides_switch(ui, salt, sides, overrides, target, &mut out);
-                                ui.end_row();
-                            }
-                        }
-                    });
-            });
+        kit::section(ui, title, t(title), open, |ui| {
+            let sides = each_side(ui, salt, defaults, overrides);
+            for row in rows {
+                if SIDES.contains(&row.key) && !sides {
+                    continue;
+                }
+                style_row(ui, &row, kind, defaults, overrides, target, &mut out);
+                if row.key == keys::PADDING {
+                    sides_switch(ui, salt, sides, overrides, target, &mut out);
+                }
+            }
+        });
     }
     out
 }
@@ -557,10 +548,11 @@ fn sides_switch(
     target: Target,
     out: &mut Vec<Command>,
 ) {
-    ui.label("");
-    ui.label("");
     let mut on = sides;
-    if ui.checkbox(&mut on, t("style-padding-sides")).changed() {
+    let (_, switched) = kit::row(ui, None, "", |ui| {
+        ui.checkbox(&mut on, t("style-padding-sides")).changed()
+    });
+    if switched {
         ui.data_mut(|d| d.insert_temp(salt.with("sides"), on));
         if !on {
             for key in SIDES {
@@ -580,7 +572,6 @@ fn sides_switch(
             }
         }
     }
-    ui.label("");
 }
 
 fn style_row(
@@ -604,13 +595,17 @@ fn style_row(
             None => defaults.contains(key),
         })
         .collect();
-    override_dot(ui, !set_here.is_empty());
-    ui.label(RichText::new(t(row.label)).color(palette::TEXT_DIM));
+    let on_layer = matches!(target, Target::Item { .. });
     let id = egui::Id::unique(("style-value", row.key)).with(match target {
         Target::Item { item, .. } => item.to_string(),
         Target::Source(source) => source.to_string(),
     });
-    let edits = value_editor(ui, id, &row.editor, row.key, &value, &value_of);
+    let (action, edits) = kit::row(
+        ui,
+        Some((!set_here.is_empty(), on_layer)),
+        t(row.label),
+        |ui| value_editor(ui, id, &row.editor, row.key, &value, &value_of),
+    );
     let set = |key: &str, value: PropValue| match target {
         Target::Item { item, .. } => Command::ItemSetOverride {
             item,
@@ -630,33 +625,21 @@ fn style_row(
             .map(|(key, value)| set(key, value))
             .collect(),
     );
-    ui.horizontal(|ui| {
-        if set_here.is_empty() {
-            return;
-        }
-        let reset = |key: &str| match target {
-            Target::Item { item, .. } => Command::ItemResetOverride {
-                item,
-                key: key.to_owned(),
-            },
-            Target::Source(source) => Command::SourceRemoveProp {
-                source: Ref::from(source),
-                key: key.to_owned(),
-            },
-        };
-        let hint = match target {
-            Target::Item { .. } => t("reset-hint"),
-            Target::Source(_) => t("style-reset-element-hint"),
-        };
-        if ui.small_button(t("reset")).on_hover_text(hint).clicked() {
+    let reset = |key: &str| match target {
+        Target::Item { item, .. } => Command::ItemResetOverride {
+            item,
+            key: key.to_owned(),
+        },
+        Target::Source(source) => Command::SourceRemoveProp {
+            source: Ref::from(source),
+            key: key.to_owned(),
+        },
+    };
+    match (action, target) {
+        (Some(DotAction::Reset), _) => {
             push_all(out, set_here.iter().map(|key| reset(key)).collect());
         }
-        if let Target::Item { item, source } = target
-            && ui
-                .small_button(t("style-use-everywhere"))
-                .on_hover_text(t("style-use-everywhere-hint"))
-                .clicked()
-        {
+        (Some(DotAction::UseEverywhere), Target::Item { item, source }) => {
             let mut commands = Vec::new();
             for key in &set_here {
                 if let Some(value) = value_of(key) {
@@ -673,7 +656,8 @@ fn style_row(
             }
             push_all(out, commands);
         }
-    });
+        _ => {}
+    }
 }
 
 /// The value of `key` shown here: the layer's own, else the element's,
@@ -722,13 +706,13 @@ fn value_editor(
     let one = |picked: Option<PropValue>| picked.map(|v| (key, v)).into_iter().collect();
     match (editor, value) {
         (Editor::Typeface, PropValue::Number(weight)) => typeface_editor(ui, id, *weight, value_of),
-        (Editor::Quick, _) => quick_editor(ui, value_of),
+        (Editor::Quick, _) => quick_editor(ui, id, value_of),
         (Editor::Family, PropValue::Text(current)) => {
             let mut picked = None;
             let key = id.with("type-select");
             let shown = egui::ComboBox::from_id_salt(id)
                 .selected_text(current.as_str())
-                .width(150.0)
+                .width(ui.available_width())
                 .height(320.0)
                 .show_ui(ui, |ui| {
                     let list = families();
@@ -769,16 +753,39 @@ fn value_editor(
             },
             PropValue::Number(n),
         ) => {
-            let mut n = *n;
-            one(ui
-                .add(
-                    egui::DragValue::new(&mut n)
-                        .range(*min..=*max)
-                        .speed(*speed)
-                        .suffix(*suffix),
-                )
-                .changed()
-                .then_some(PropValue::Number(n)))
+            let decimals = if *speed < 0.1 {
+                2
+            } else {
+                usize::from(n.fract() != 0.0)
+            };
+            let num = Num {
+                decimals,
+                suffix,
+                min: *min,
+                max: *max,
+                step: if *speed < 0.1 { 0.05 } else { 1.0 },
+            };
+            one(kit::number(ui, id, *n, &num, 78.0).map(PropValue::Number))
+        }
+        (Editor::Choice(choices), PropValue::Text(current))
+            if key == keys::ALIGN || key == keys::VALIGN =>
+        {
+            let sym = |value: &str| match value {
+                "left" => Sym::TextLeft,
+                "center" => Sym::TextCentre,
+                "right" => Sym::TextRight,
+                "top" => Sym::AlignTop,
+                "middle" => Sym::AlignMiddle,
+                _ => Sym::AlignBottom,
+            };
+            let options: Vec<(&str, Seg<'_>)> = choices
+                .iter()
+                .map(|(value, label)| (value.as_str(), Seg::Icon(sym(value), t(label))))
+                .collect();
+            one(
+                kit::segmented(ui, Some(current.as_str()), &options, Some(108.0))
+                    .map(|picked| PropValue::Text(picked.to_owned())),
+            )
         }
         (Editor::Choice(choices), PropValue::Text(current)) => {
             let mut picked = None;
@@ -788,7 +795,7 @@ fn value_editor(
                 .map_or(current.as_str(), |(_, label)| t(label));
             egui::ComboBox::from_id_salt(id)
                 .selected_text(shown)
-                .width(150.0)
+                .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for (v, label) in choices {
                         if ui.selectable_label(v == current, t(label)).clicked() {
@@ -801,7 +808,7 @@ fn value_editor(
         (Editor::Format(presets), PropValue::Text(current)) => {
             one(format_editor(ui, id, presets, current))
         }
-        _ => one(prop_editor(ui, id, value)),
+        _ => one(prop_editor_wide(ui, id, value, ui.available_width())),
     }
 }
 
@@ -839,7 +846,7 @@ fn typeface_editor(
     let mut edits = Vec::new();
     egui::ComboBox::from_id_salt(id)
         .selected_text(current.name())
-        .width(150.0)
+        .width(ui.available_width())
         .show_ui(ui, |ui| {
             if faces.is_empty() {
                 let note = if font_list().is_none() {
@@ -870,73 +877,62 @@ fn typeface_editor(
 /// then goes back to Regular.
 fn quick_editor(
     ui: &mut egui::Ui,
+    id: egui::Id,
     value_of: &dyn Fn(&str) -> Option<PropValue>,
 ) -> Vec<(&'static str, PropValue)> {
     let mut edits = Vec::new();
     let weight = number(value_of, keys::FONT_WEIGHT, 400.0);
     let bold = flag(value_of, keys::BOLD);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        let toggle = |ui: &mut egui::Ui, on: bool, text: RichText, hint: &str| {
-            ui.add(egui::Button::selectable(on, text).min_size(vec2(24.0, 20.0)))
-                .on_hover_text(hint)
-                .clicked()
-        };
-        let on = bold || weight >= 700.0;
-        if toggle(
-            ui,
+    let on = bold || weight >= 700.0;
+    let flags = [
+        (
             on,
             RichText::new("B").font(fonts::semibold(13.0)),
             t("style-bold"),
-        ) {
-            if !on {
-                edits.push((keys::BOLD, PropValue::Bool(true)));
-            } else {
-                if bold {
-                    edits.push((keys::BOLD, PropValue::Bool(false)));
-                }
-                if weight >= 700.0 {
-                    edits.push((keys::FONT_WEIGHT, PropValue::Number(400.0)));
-                }
+        ),
+        (
+            flag(value_of, keys::ITALIC),
+            RichText::new("I").italics(),
+            t("style-italic"),
+        ),
+        (
+            flag(value_of, keys::UNDERLINE),
+            RichText::new("U").underline(),
+            t("style-underline"),
+        ),
+        (
+            flag(value_of, keys::STRIKETHROUGH),
+            RichText::new("S").strikethrough(),
+            t("style-strikethrough"),
+        ),
+    ];
+    match kit::toggles(ui, &flags) {
+        Some(0) if !on => edits.push((keys::BOLD, PropValue::Bool(true))),
+        Some(0) => {
+            if bold {
+                edits.push((keys::BOLD, PropValue::Bool(false)));
+            }
+            if weight >= 700.0 {
+                edits.push((keys::FONT_WEIGHT, PropValue::Number(400.0)));
             }
         }
-        for (key, text, hint) in [
-            (
-                keys::ITALIC,
-                RichText::new("I").italics(),
-                t("style-italic"),
-            ),
-            (
-                keys::UNDERLINE,
-                RichText::new("U").underline(),
-                t("style-underline"),
-            ),
-            (
-                keys::STRIKETHROUGH,
-                RichText::new("S").strikethrough(),
-                t("style-strikethrough"),
-            ),
-        ] {
-            let on = flag(value_of, key);
-            if toggle(ui, on, text, hint) {
-                edits.push((key, PropValue::Bool(!on)));
-            }
+        Some(i) => {
+            let key = [keys::ITALIC, keys::UNDERLINE, keys::STRIKETHROUGH][i - 1];
+            edits.push((key, PropValue::Bool(!flags[i].0)));
         }
-        ui.add_space(6.0);
-        let mut size = number(value_of, keys::FONT_SIZE, 64.0);
-        if ui
-            .add(
-                egui::DragValue::new(&mut size)
-                    .range(1.0..=2000.0)
-                    .speed(0.5)
-                    .suffix(" px"),
-            )
-            .on_hover_text(t("style-size"))
-            .changed()
-        {
-            edits.push((keys::FONT_SIZE, PropValue::Number(size)));
-        }
-    });
+        None => {}
+    }
+    let size = number(value_of, keys::FONT_SIZE, 64.0);
+    let num = Num::whole(1.0, 2000.0).suffix(" px");
+    if let Some(size) = kit::number(
+        ui,
+        id.with("size"),
+        size,
+        &num,
+        ui.available_width().min(78.0),
+    ) {
+        edits.push((keys::FONT_SIZE, PropValue::Number(size)));
+    }
     edits
 }
 
@@ -959,7 +955,7 @@ fn format_editor(
         };
         egui::ComboBox::from_id_salt(id)
             .selected_text(shown)
-            .width(150.0)
+            .width(ui.available_width())
             .show_ui(ui, |ui| {
                 for (value, label) in presets {
                     let on = !custom && *value == current;
