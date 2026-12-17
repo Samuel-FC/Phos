@@ -2,6 +2,10 @@
 //! of a text-based element (text, timer, clock, stage message, lyrics,
 //! Bible). On a layer each value is inherited from the element or
 //! overridden for that placement; on an element it is the global default.
+//!
+//! Font (FB-52): the family, then its typeface (Light, SemiBold, Bold
+//! Italic… as this Mac has them), then a row of quick toggles (bold,
+//! italic, underline, strikethrough) with the size, as in ProPresenter.
 
 use std::sync::OnceLock;
 
@@ -12,9 +16,13 @@ use probs_core::ids::{ItemId, SourceId};
 use probs_core::model::SourceKind;
 use probs_core::props::{PropValue, PropertyBag, Rgba, keys};
 use probs_core::timers;
+use probs_render::text::{FontFace, FontFamily};
 
-use super::{override_dot, prop_editor, section};
+use super::prop_editor_wide;
+use crate::fonts;
 use crate::i18n::t;
+use crate::kit::{self, DotAction, Num, Seg};
+use crate::symbols::Sym;
 use crate::theme::palette;
 
 /// Whether elements of `kind` are drawn as text.
@@ -38,7 +46,7 @@ pub(super) fn is_text(kind: &SourceKind) -> bool {
 pub(super) fn style_keys(kind: &SourceKind) -> Vec<&'static str> {
     groups(kind)
         .into_iter()
-        .flat_map(|(_, _, rows)| rows.into_iter().map(|row| row.key))
+        .flat_map(|(_, _, rows)| rows.into_iter().flat_map(|row| row.keys()))
         .collect()
 }
 
@@ -48,12 +56,15 @@ pub(super) fn style_value(kind: &SourceKind, props: &PropertyBag, key: &str) -> 
 }
 
 /// The keys this section edits; the generic property list leaves them out.
-pub(super) const STYLE_KEYS: [&str; 30] = [
+pub(super) const STYLE_KEYS: [&str; 33] = [
     keys::FONT_FAMILY,
+    keys::FONT_WEIGHT,
     keys::FONT_SIZE,
     keys::COLOR,
     keys::BOLD,
     keys::ITALIC,
+    keys::UNDERLINE,
+    keys::STRIKETHROUGH,
     keys::ALIGN,
     keys::VALIGN,
     keys::LINE_HEIGHT,
@@ -100,6 +111,11 @@ pub(super) enum Target {
 
 enum Editor {
     Family,
+    /// The family's faces (FB-52): sets the weight and italic.
+    Typeface,
+    /// Bold, italic, underline and strikethrough toggles and the size
+    /// (FB-52).
+    Quick,
     Number {
         min: f64,
         max: f64,
@@ -118,10 +134,24 @@ struct Row {
     key: &'static str,
     label: &'static str,
     editor: Editor,
+    /// More keys the row edits, with their own values (the quick toggles).
+    also: &'static [&'static str],
+}
+
+impl Row {
+    /// Every key the row edits.
+    fn keys(&self) -> impl Iterator<Item = &'static str> + use<> {
+        std::iter::once(self.key).chain(self.also.iter().copied())
+    }
 }
 
 fn row(key: &'static str, label: &'static str, editor: Editor) -> Row {
-    Row { key, label, editor }
+    Row {
+        key,
+        label,
+        editor,
+        also: &[],
+    }
 }
 
 fn px(max: f64) -> Editor {
@@ -144,10 +174,17 @@ fn groups(kind: &SourceKind) -> Vec<(&'static str, bool, Vec<Row>)> {
             true,
             vec![
                 row(keys::FONT_FAMILY, "style-family", Editor::Family),
-                row(keys::FONT_SIZE, "style-size", px(2000.0)),
+                row(keys::FONT_WEIGHT, "style-typeface", Editor::Typeface),
+                Row {
+                    also: &[
+                        keys::ITALIC,
+                        keys::UNDERLINE,
+                        keys::STRIKETHROUGH,
+                        keys::FONT_SIZE,
+                    ],
+                    ..row(keys::BOLD, "style-quick", Editor::Quick)
+                },
                 row(keys::COLOR, "style-colour", Editor::Plain),
-                row(keys::BOLD, "style-bold", Editor::Plain),
-                row(keys::ITALIC, "style-italic", Editor::Plain),
             ],
         ),
         (
@@ -321,19 +358,53 @@ fn built_in(kind: &SourceKind, key: &str) -> Option<PropValue> {
     }
 }
 
-/// The font families of this Mac, listed once in the background (empty
-/// until then).
-fn families() -> &'static [String] {
-    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+/// This Mac's font families with their faces, and their names for the
+/// family list.
+struct FontList {
+    names: Vec<String>,
+    families: Vec<FontFamily>,
+}
+
+/// The font list, made once in the background (`None` until then).
+fn font_list() -> Option<&'static FontList> {
+    static FONTS: OnceLock<FontList> = OnceLock::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("probs-font-list".into())
             .spawn(|| {
-                let _ = FAMILIES.set(probs_render::text::font_families());
+                let families = probs_render::text::font_families();
+                let names = families.iter().map(|f| f.name.clone()).collect();
+                let _ = FONTS.set(FontList { names, families });
             });
     });
-    FAMILIES.get().map_or(&[], Vec::as_slice)
+    FONTS.get()
+}
+
+/// The font families of this Mac (empty until they are listed).
+fn families() -> &'static [String] {
+    font_list().map_or(&[], |list| list.names.as_slice())
+}
+
+/// The faces of a family (empty while listing, or for a font this Mac
+/// doesn't have).
+fn faces_of(family: &str) -> &'static [FontFace] {
+    font_list()
+        .and_then(|list| {
+            list.families
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(family))
+        })
+        .map_or(&[], |f| f.faces.as_slice())
+}
+
+/// The face of `faces` the text is drawn with: the same slant if there is
+/// one, then the nearest weight (as the renderer picks it).
+fn nearest(faces: &[FontFace], wanted: FontFace) -> Option<FontFace> {
+    faces
+        .iter()
+        .copied()
+        .min_by_key(|f| (f.italic != wanted.italic, f.weight.abs_diff(wanted.weight)))
 }
 
 /// Typing in an open list jumps to the first entry that starts with what
@@ -423,6 +494,10 @@ fn jump(list: &[String], typed: &str) -> Option<usize> {
         .position(|entry| entry.to_lowercase().starts_with(&typed))
 }
 
+/// Something drawn first in one of the sections, by its title key: the
+/// TIMER section's "Shows" row (FB-56).
+pub(super) type Lead<'a> = Option<(&'static str, &'a mut dyn FnMut(&mut egui::Ui))>;
+
 /// Draws the section; returns the commands its edits make.
 pub(super) fn editor(
     ui: &mut egui::Ui,
@@ -430,36 +505,31 @@ pub(super) fn editor(
     defaults: &PropertyBag,
     overrides: Option<&PropertyBag>,
     target: Target,
+    mut lead: Lead<'_>,
 ) -> Vec<Command> {
     let mut out = Vec::new();
-    section(ui, t("text-style"));
     let salt = match target {
         Target::Item { item, .. } => egui::Id::unique(("style", item)),
         Target::Source(source) => egui::Id::unique(("style", source)),
     };
     for (title, open, rows) in groups(kind) {
-        egui::CollapsingHeader::new(t(title))
-            .id_salt(salt.with(title))
-            .default_open(open)
-            .show(ui, |ui| {
-                egui::Grid::new(salt.with((title, "grid")))
-                    .num_columns(4)
-                    .spacing([6.0, 4.0])
-                    .show(ui, |ui| {
-                        let sides = each_side(ui, salt, defaults, overrides);
-                        for row in rows {
-                            if SIDES.contains(&row.key) && !sides {
-                                continue;
-                            }
-                            style_row(ui, &row, kind, defaults, overrides, target, &mut out);
-                            ui.end_row();
-                            if row.key == keys::PADDING {
-                                sides_switch(ui, salt, sides, overrides, target, &mut out);
-                                ui.end_row();
-                            }
-                        }
-                    });
-            });
+        kit::section(ui, title, t(title), open, |ui| {
+            if let Some((key, draw)) = &mut lead
+                && *key == title
+            {
+                draw(ui);
+            }
+            let sides = each_side(ui, salt, defaults, overrides);
+            for row in rows {
+                if SIDES.contains(&row.key) && !sides {
+                    continue;
+                }
+                style_row(ui, &row, kind, defaults, overrides, target, &mut out);
+                if row.key == keys::PADDING {
+                    sides_switch(ui, salt, sides, overrides, target, &mut out);
+                }
+            }
+        });
     }
     out
 }
@@ -488,10 +558,11 @@ fn sides_switch(
     target: Target,
     out: &mut Vec<Command>,
 ) {
-    ui.label("");
-    ui.label("");
     let mut on = sides;
-    if ui.checkbox(&mut on, t("style-padding-sides")).changed() {
+    let (_, switched) = kit::row(ui, None, "", |ui| {
+        ui.checkbox(&mut on, t("style-padding-sides")).changed()
+    });
+    if switched {
         ui.data_mut(|d| d.insert_temp(salt.with("sides"), on));
         if !on {
             for key in SIDES {
@@ -511,7 +582,6 @@ fn sides_switch(
             }
         }
     }
-    ui.label("");
 }
 
 fn style_row(
@@ -523,14 +593,95 @@ fn style_row(
     target: Target,
     out: &mut Vec<Command>,
 ) {
-    let key = row.key;
-    let (value, set_here) = match overrides {
-        Some(o) => match o.get(key) {
-            Some(v) => (Some(v.clone()), true),
-            None => (defaults.get(key).cloned(), false),
-        },
-        None => (defaults.get(key).cloned(), defaults.contains(key)),
+    let value_of = |key: &str| effective(kind, defaults, overrides, key);
+    let Some(value) = value_of(row.key) else {
+        return;
     };
+    // The row's keys this layer (or element) sets itself.
+    let set_here: Vec<&'static str> = row
+        .keys()
+        .filter(|key| match overrides {
+            Some(o) => o.contains(key),
+            None => defaults.contains(key),
+        })
+        .collect();
+    let on_layer = matches!(target, Target::Item { .. });
+    let id = egui::Id::unique(("style-value", row.key)).with(match target {
+        Target::Item { item, .. } => item.to_string(),
+        Target::Source(source) => source.to_string(),
+    });
+    let (action, edits) = kit::row(
+        ui,
+        Some((!set_here.is_empty(), on_layer)),
+        t(row.label),
+        |ui| value_editor(ui, id, &row.editor, row.key, &value, &value_of),
+    );
+    let set = |key: &str, value: PropValue| match target {
+        Target::Item { item, .. } => Command::ItemSetOverride {
+            item,
+            key: key.to_owned(),
+            value,
+        },
+        Target::Source(source) => Command::SourceSetProp {
+            source: Ref::from(source),
+            key: key.to_owned(),
+            value,
+        },
+    };
+    push_all(
+        out,
+        edits
+            .into_iter()
+            .map(|(key, value)| set(key, value))
+            .collect(),
+    );
+    let reset = |key: &str| match target {
+        Target::Item { item, .. } => Command::ItemResetOverride {
+            item,
+            key: key.to_owned(),
+        },
+        Target::Source(source) => Command::SourceRemoveProp {
+            source: Ref::from(source),
+            key: key.to_owned(),
+        },
+    };
+    match (action, target) {
+        (Some(DotAction::Reset), _) => {
+            push_all(out, set_here.iter().map(|key| reset(key)).collect());
+        }
+        (Some(DotAction::UseEverywhere), Target::Item { item, source }) => {
+            let mut commands = Vec::new();
+            for key in &set_here {
+                if let Some(value) = value_of(key) {
+                    commands.push(Command::SourceSetProp {
+                        source: Ref::from(source),
+                        key: (*key).to_owned(),
+                        value,
+                    });
+                    commands.push(Command::ItemResetOverride {
+                        item,
+                        key: (*key).to_owned(),
+                    });
+                }
+            }
+            push_all(out, commands);
+        }
+        _ => {}
+    }
+}
+
+/// The value of `key` shown here: the layer's own, else the element's,
+/// else the built-in one.
+fn effective(
+    kind: &SourceKind,
+    defaults: &PropertyBag,
+    overrides: Option<&PropertyBag>,
+    key: &str,
+) -> Option<PropValue> {
+    let value = overrides
+        .and_then(|o| o.get(key))
+        .or_else(|| defaults.get(key))
+        .cloned();
     // A side without its own padding shows the padding of all sides.
     let value = value.or_else(|| {
         SIDES.contains(&key).then(|| {
@@ -541,84 +692,37 @@ fn style_row(
                 .unwrap_or(PropValue::Number(0.0))
         })
     });
-    let Some(value) = value.or_else(|| built_in(kind, key)) else {
-        return;
-    };
-    override_dot(ui, set_here);
-    ui.label(RichText::new(t(row.label)).color(palette::TEXT_DIM));
-    let id = egui::Id::unique(("style-value", key)).with(match target {
-        Target::Item { item, .. } => item.to_string(),
-        Target::Source(source) => source.to_string(),
-    });
-    if let Some(new) = value_editor(ui, id, &row.editor, &value) {
-        out.push(match target {
-            Target::Item { item, .. } => Command::ItemSetOverride {
-                item,
-                key: key.to_owned(),
-                value: new,
-            },
-            Target::Source(source) => Command::SourceSetProp {
-                source: Ref::from(source),
-                key: key.to_owned(),
-                value: new,
-            },
-        });
-    }
-    ui.horizontal(|ui| {
-        if !set_here {
-            return;
-        }
-        let (hint, reset) = match target {
-            Target::Item { item, .. } => (
-                t("reset-hint"),
-                Command::ItemResetOverride {
-                    item,
-                    key: key.to_owned(),
-                },
-            ),
-            Target::Source(source) => (
-                t("style-reset-element-hint"),
-                Command::SourceRemoveProp {
-                    source: Ref::from(source),
-                    key: key.to_owned(),
-                },
-            ),
-        };
-        if ui.small_button(t("reset")).on_hover_text(hint).clicked() {
-            out.push(reset);
-        }
-        if let Target::Item { item, source } = target
-            && ui
-                .small_button(t("style-use-everywhere"))
-                .on_hover_text(t("style-use-everywhere-hint"))
-                .clicked()
-        {
-            out.push(Command::SourceSetProp {
-                source: Ref::from(source),
-                key: key.to_owned(),
-                value: value.clone(),
-            });
-            out.push(Command::ItemResetOverride {
-                item,
-                key: key.to_owned(),
-            });
-        }
-    });
+    value.or_else(|| built_in(kind, key))
 }
 
+/// Adds the commands of one edit: several as one undo step.
+fn push_all(out: &mut Vec<Command>, mut commands: Vec<Command>) {
+    match commands.len() {
+        0 => {}
+        1 => out.append(&mut commands),
+        _ => out.push(Command::Batch { commands }),
+    }
+}
+
+/// Draws a row's editor; returns the values it changed.
 fn value_editor(
     ui: &mut egui::Ui,
     id: egui::Id,
     editor: &Editor,
+    key: &'static str,
     value: &PropValue,
-) -> Option<PropValue> {
+    value_of: &dyn Fn(&str) -> Option<PropValue>,
+) -> Vec<(&'static str, PropValue)> {
+    let one = |picked: Option<PropValue>| picked.map(|v| (key, v)).into_iter().collect();
     match (editor, value) {
+        (Editor::Typeface, PropValue::Number(weight)) => typeface_editor(ui, id, *weight, value_of),
+        (Editor::Quick, _) => quick_editor(ui, id, value_of),
         (Editor::Family, PropValue::Text(current)) => {
             let mut picked = None;
             let key = id.with("type-select");
             let shown = egui::ComboBox::from_id_salt(id)
                 .selected_text(current.as_str())
-                .width(150.0)
+                .width(ui.available_width())
                 .height(320.0)
                 .show_ui(ui, |ui| {
                     let list = families();
@@ -648,7 +752,7 @@ fn value_editor(
             if shown.inner.is_none() {
                 ui.data_mut(|d| d.remove::<TypeSelect>(key));
             }
-            picked
+            one(picked)
         }
         (
             Editor::Number {
@@ -659,15 +763,39 @@ fn value_editor(
             },
             PropValue::Number(n),
         ) => {
-            let mut n = *n;
-            ui.add(
-                egui::DragValue::new(&mut n)
-                    .range(*min..=*max)
-                    .speed(*speed)
-                    .suffix(*suffix),
+            let decimals = if *speed < 0.1 {
+                2
+            } else {
+                usize::from(n.fract() != 0.0)
+            };
+            let num = Num {
+                decimals,
+                suffix,
+                min: *min,
+                max: *max,
+                step: if *speed < 0.1 { 0.05 } else { 1.0 },
+            };
+            one(kit::number(ui, id, *n, &num, 78.0).map(PropValue::Number))
+        }
+        (Editor::Choice(choices), PropValue::Text(current))
+            if key == keys::ALIGN || key == keys::VALIGN =>
+        {
+            let sym = |value: &str| match value {
+                "left" => Sym::TextLeft,
+                "center" => Sym::TextCentre,
+                "right" => Sym::TextRight,
+                "top" => Sym::AlignTop,
+                "middle" => Sym::AlignMiddle,
+                _ => Sym::AlignBottom,
+            };
+            let options: Vec<(&str, Seg<'_>)> = choices
+                .iter()
+                .map(|(value, label)| (value.as_str(), Seg::Icon(sym(value), t(label))))
+                .collect();
+            one(
+                kit::segmented(ui, Some(current.as_str()), &options, Some(108.0))
+                    .map(|picked| PropValue::Text(picked.to_owned())),
             )
-            .changed()
-            .then_some(PropValue::Number(n))
         }
         (Editor::Choice(choices), PropValue::Text(current)) => {
             let mut picked = None;
@@ -677,7 +805,7 @@ fn value_editor(
                 .map_or(current.as_str(), |(_, label)| t(label));
             egui::ComboBox::from_id_salt(id)
                 .selected_text(shown)
-                .width(150.0)
+                .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for (v, label) in choices {
                         if ui.selectable_label(v == current, t(label)).clicked() {
@@ -685,13 +813,137 @@ fn value_editor(
                         }
                     }
                 });
-            picked
+            one(picked)
         }
         (Editor::Format(presets), PropValue::Text(current)) => {
-            format_editor(ui, id, presets, current)
+            one(format_editor(ui, id, presets, current))
         }
-        _ => prop_editor(ui, id, value),
+        _ => one(prop_editor_wide(ui, id, value, ui.available_width())),
     }
+}
+
+fn flag(value_of: &dyn Fn(&str) -> Option<PropValue>, key: &str) -> bool {
+    matches!(value_of(key), Some(PropValue::Bool(true)))
+}
+
+fn number(value_of: &dyn Fn(&str) -> Option<PropValue>, key: &str, or: f64) -> f64 {
+    match value_of(key) {
+        Some(PropValue::Number(n)) if n.is_finite() => n,
+        _ => or,
+    }
+}
+
+/// The family's faces (FB-52). Picking one sets the weight and the slant,
+/// and turns Bold off, so the text shows that face.
+fn typeface_editor(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    weight: f64,
+    value_of: &dyn Fn(&str) -> Option<PropValue>,
+) -> Vec<(&'static str, PropValue)> {
+    let family = match value_of(keys::FONT_FAMILY) {
+        Some(PropValue::Text(family)) => family,
+        _ => String::new(),
+    };
+    let (bold, italic) = (flag(value_of, keys::BOLD), flag(value_of, keys::ITALIC));
+    let weight = weight.clamp(1.0, 1000.0).round() as u16;
+    let wanted = FontFace {
+        weight: if bold { weight.max(700) } else { weight },
+        italic,
+    };
+    let faces = faces_of(&family);
+    let current = nearest(faces, wanted).unwrap_or(wanted);
+    let mut edits = Vec::new();
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(current.name())
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            if faces.is_empty() {
+                let note = if font_list().is_none() {
+                    t("style-fonts-loading")
+                } else {
+                    t("style-no-faces")
+                };
+                ui.label(RichText::new(note).color(palette::TEXT_DIM));
+            }
+            for face in faces {
+                if ui.selectable_label(*face == current, face.name()).clicked() && *face != current
+                {
+                    edits.push((keys::FONT_WEIGHT, PropValue::Number(f64::from(face.weight))));
+                    if face.italic != italic {
+                        edits.push((keys::ITALIC, PropValue::Bool(face.italic)));
+                    }
+                    if bold {
+                        edits.push((keys::BOLD, PropValue::Bool(false)));
+                    }
+                }
+            }
+        });
+    edits
+}
+
+/// Bold, italic, underline and strikethrough toggles, then the size
+/// (FB-52). Bold is on for a Bold (or heavier) face too; turning it off
+/// then goes back to Regular.
+fn quick_editor(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value_of: &dyn Fn(&str) -> Option<PropValue>,
+) -> Vec<(&'static str, PropValue)> {
+    let mut edits = Vec::new();
+    let weight = number(value_of, keys::FONT_WEIGHT, 400.0);
+    let bold = flag(value_of, keys::BOLD);
+    let on = bold || weight >= 700.0;
+    let flags = [
+        (
+            on,
+            RichText::new("B").font(fonts::semibold(13.0)),
+            t("style-bold"),
+        ),
+        (
+            flag(value_of, keys::ITALIC),
+            RichText::new("I").italics(),
+            t("style-italic"),
+        ),
+        (
+            flag(value_of, keys::UNDERLINE),
+            RichText::new("U").underline(),
+            t("style-underline"),
+        ),
+        (
+            flag(value_of, keys::STRIKETHROUGH),
+            RichText::new("S").strikethrough(),
+            t("style-strikethrough"),
+        ),
+    ];
+    match kit::toggles(ui, &flags) {
+        Some(0) if !on => edits.push((keys::BOLD, PropValue::Bool(true))),
+        Some(0) => {
+            if bold {
+                edits.push((keys::BOLD, PropValue::Bool(false)));
+            }
+            if weight >= 700.0 {
+                edits.push((keys::FONT_WEIGHT, PropValue::Number(400.0)));
+            }
+        }
+        Some(i) => {
+            let key = [keys::ITALIC, keys::UNDERLINE, keys::STRIKETHROUGH][i - 1];
+            edits.push((key, PropValue::Bool(!flags[i].0)));
+        }
+        None => {}
+    }
+    let size = number(value_of, keys::FONT_SIZE, 64.0);
+    let num = Num::whole(1.0, 2000.0).suffix(" px");
+    if let Some(size) = kit::number(
+        ui,
+        id.with("size"),
+        size,
+        &num,
+        ui.available_width().min(78.0),
+    ) {
+        edits.push((keys::FONT_SIZE, PropValue::Number(size)));
+    }
+    edits
 }
 
 /// A time format (FB-30): the presets, each shown with its example, and
@@ -713,7 +965,7 @@ fn format_editor(
         };
         egui::ComboBox::from_id_salt(id)
             .selected_text(shown)
-            .width(150.0)
+            .width(ui.available_width())
             .show_ui(ui, |ui| {
                 for (value, label) in presets {
                     let on = !custom && *value == current;
@@ -748,6 +1000,37 @@ fn format_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_typeface_shown_is_the_face_the_text_is_drawn_with() {
+        let face = |weight, italic| FontFace { weight, italic };
+        let faces = [
+            face(300, false),
+            face(400, false),
+            face(400, true),
+            face(700, false),
+        ];
+        // A SemiBold the family lacks: the nearest weight.
+        assert_eq!(nearest(&faces, face(600, false)), Some(face(700, false)));
+        // Italic wins over weight when the family has an italic.
+        assert_eq!(nearest(&faces, face(700, true)), Some(face(400, true)));
+        assert_eq!(nearest(&[], face(400, false)), None);
+    }
+
+    #[test]
+    fn edits_of_several_values_are_one_step() {
+        let set = |key: &str| Command::SourceSetProp {
+            source: Ref::from("Title"),
+            key: key.into(),
+            value: PropValue::Bool(true),
+        };
+        let mut out = Vec::new();
+        push_all(&mut out, vec![set(keys::BOLD)]);
+        push_all(&mut out, vec![]);
+        push_all(&mut out, vec![set(keys::FONT_WEIGHT), set(keys::ITALIC)]);
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[1], Command::Batch { commands } if commands.len() == 2));
+    }
 
     #[test]
     fn typing_jumps_to_the_first_family_that_starts_with_it() {
@@ -846,17 +1129,14 @@ mod tests {
                 assert_ne!(t(title), title, "missing from en.ftl");
                 for row in rows {
                     assert_ne!(t(row.label), row.label, "missing from en.ftl");
-                    assert!(
-                        STYLE_KEYS.contains(&row.key),
-                        "{} is not a style key",
-                        row.key
-                    );
-                    // A side's padding falls back to all sides' (FB-38).
-                    assert!(
-                        built_in(kind, row.key).is_some() || SIDES.contains(&row.key),
-                        "{} has no default",
-                        row.key
-                    );
+                    for key in row.keys() {
+                        assert!(STYLE_KEYS.contains(&key), "{key} is not a style key");
+                        // A side's padding falls back to all sides' (FB-38).
+                        assert!(
+                            built_in(kind, key).is_some() || SIDES.contains(&key),
+                            "{key} has no default"
+                        );
+                    }
                     if let Editor::Choice(choices) = row.editor {
                         for (_, label) in choices {
                             assert_ne!(t(label), label, "missing from en.ftl");
@@ -866,6 +1146,12 @@ mod tests {
             }
         }
         for hint in [
+            "style-bold",
+            "style-italic",
+            "style-underline",
+            "style-strikethrough",
+            "style-size",
+            "style-no-faces",
             "timer-element-hint",
             "clock-element-hint",
             "message-element-hint",

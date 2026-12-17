@@ -12,6 +12,11 @@
 //!   download of every such file: it is reported as [`MediaStatus::OnlineOnly`].
 //! - Missing files are checked again every few seconds, in case the watcher
 //!   misses them appearing (e.g. their folder did not exist yet).
+//! - A file is wanted by its path, and only that path (FB-50): when it is
+//!   moved, renamed or deleted, its picture is dropped (layers showing it
+//!   go transparent) and it is [`MediaStatus::Missing`] until a file
+//!   appears at that path again. Shown files are also checked every few
+//!   seconds, in case the watcher misses a change.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -73,7 +78,8 @@ pub enum MediaStatus {
 pub enum MediaUpdate {
     /// New or changed pixels for an image file.
     Image { path: PathBuf, image: DecodedImage },
-    /// The image is no longer wanted: free it.
+    /// Drop the pixels of an image file: it is no longer wanted, or its
+    /// file is gone from its path (FB-50).
     Gone(PathBuf),
     /// Some [`MediaStatus`] changed.
     Status,
@@ -88,6 +94,12 @@ const RECHECK: Duration = Duration::from_secs(3);
 /// A file changed this recently may still be being written: it must end
 /// where its format says it does before it is decoded.
 const FRESH: Duration = Duration::from_secs(5);
+/// How long a shown picture stays after its file went away, in case the
+/// file is being replaced by deleting it and writing it anew.
+const MISSING_GRACE: Duration = Duration::from_millis(250);
+
+/// A file's size and modification time, to notice a change.
+type Stamp = (u64, Option<SystemTime>);
 
 enum Message {
     Want(Vec<PathBuf>),
@@ -137,6 +149,7 @@ impl ImageLoader {
             watcher: watcher.ok(),
             files: HashMap::new(),
             dirs: HashMap::new(),
+            verified: Instant::now(),
         };
         let thread = std::thread::Builder::new()
             .name("probs-images".into())
@@ -178,6 +191,10 @@ struct File {
     attempts: u32,
     /// The directory it is watched through (canonical), if watched.
     dir: Option<PathBuf>,
+    /// Its pixels were sent and not dropped since.
+    shown: bool,
+    /// The file as it was when last read, while it is shown.
+    seen: Option<Stamp>,
 }
 
 struct Worker {
@@ -188,6 +205,8 @@ struct Worker {
     files: HashMap<PathBuf, File>,
     /// Watched directories (canonical) and how many wanted files are in each.
     dirs: HashMap<PathBuf, usize>,
+    /// When the shown files were last checked without an event.
+    verified: Instant,
 }
 
 impl Worker {
@@ -209,7 +228,22 @@ impl Worker {
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                 Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
             }
+            if self.verified.elapsed() >= RECHECK {
+                self.verify();
+            }
             self.load_due();
+        }
+    }
+
+    /// Schedules the shown files that changed or went away without an
+    /// event (the watcher can miss one, or be unavailable).
+    fn verify(&mut self) {
+        self.verified = Instant::now();
+        for (path, file) in &mut self.files {
+            if file.shown && file.due.is_none() && stamp(path) != file.seen {
+                file.due = Some(Instant::now());
+                file.attempts = 0;
+            }
         }
     }
 
@@ -240,6 +274,8 @@ impl Worker {
                     due: Some(Instant::now()),
                     attempts: 0,
                     dir,
+                    shown: false,
+                    seen: None,
                 },
             );
             self.set_status(&path, Some(MediaStatus::Loading));
@@ -311,11 +347,18 @@ impl Worker {
                 file.dir = dir;
             }
         }
-        let (status, retry) = self.read(path);
+        let (status, retry, read) = self.read(path);
         let Some(file) = self.files.get_mut(path) else {
             return;
         };
         let now = Instant::now();
+        // A shown picture whose file went away stays a moment, in case the
+        // file is being replaced (deleted, then written anew).
+        if status == MediaStatus::Missing && file.shown && file.attempts == 0 {
+            file.attempts = 1;
+            file.due = Some(now + MISSING_GRACE);
+            return;
+        }
         file.due = match (&status, retry) {
             (_, true) if file.attempts < RETRIES => {
                 file.attempts += 1;
@@ -334,17 +377,38 @@ impl Worker {
             }
             (status, _) => status,
         };
+        if status == MediaStatus::Ready {
+            file.shown = true;
+            file.attempts = 0;
+        }
+        // What was read, so `verify` looks again only after a change.
+        file.seen = read;
+        // Gone from its path (FB-50): the picture goes too, and the layers
+        // showing it go transparent until a file is there again.
+        if status == MediaStatus::Missing && file.shown {
+            file.shown = false;
+            file.seen = None;
+            (self.sink)(MediaUpdate::Gone(path.to_path_buf()));
+        }
         if file.status != status {
             file.status = status.clone();
             self.set_status(path, Some(status));
         }
     }
 
-    /// Reads the file once: the resulting status, and whether to retry.
-    fn read(&self, path: &Path) -> (MediaStatus, bool) {
+    /// Reads the file once: the resulting status, whether to retry, and
+    /// the file as it was read.
+    fn read(&self, path: &Path) -> (MediaStatus, bool, Option<Stamp>) {
         let Some(before) = stamp(path) else {
-            return (MediaStatus::Missing, false);
+            return (MediaStatus::Missing, false, None);
         };
+        let (status, retry) = self.decode(path, before);
+        (status, retry, Some(before))
+    }
+
+    /// Decodes the file, which looked like `before`: the resulting status,
+    /// and whether to retry.
+    fn decode(&self, path: &Path, before: Stamp) -> (MediaStatus, bool) {
         if self.decoder.is_online_only(path) {
             return (MediaStatus::OnlineOnly, false);
         }
@@ -453,7 +517,7 @@ pub fn looks_complete(path: &Path) -> bool {
 }
 
 /// Size and modification time, to notice a file changing while it is read.
-fn stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
     meta.is_file().then(|| (meta.len(), meta.modified().ok()))
 }
@@ -637,6 +701,85 @@ mod tests {
             }
         }
         assert!(gone);
+        drop(loader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Waits for `path`'s picture to be dropped.
+    fn dropped(rx: &Receiver<MediaUpdate>, path: &Path, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while let Ok(update) = rx.recv_deadline(deadline) {
+            if matches!(&update, MediaUpdate::Gone(p) if p == path) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn a_moved_file_is_not_followed_and_a_new_one_at_its_path_shows() {
+        // Samuel's workflow (FB-50): show Afbeeldingen/image5.jpg, move it
+        // to Archief/, later put a new image5.jpg in Afbeeldingen.
+        let dir = temp_dir("moved");
+        let archive = dir.join("Archief");
+        std::fs::create_dir_all(&archive).expect("archive");
+        let path = dir.join("image5.png");
+        std::fs::write(&path, png_bytes([255, 0, 0, 255])).expect("write");
+        let (loader, rx) = start();
+        loader.set_wanted([path.clone()]);
+        assert_eq!(
+            next_image(&rx, &path, Duration::from_secs(5)),
+            Some([255, 0, 0, 255])
+        );
+        assert_eq!(settled(&loader, &path), Some(MediaStatus::Ready));
+
+        std::fs::rename(&path, archive.join("image5.png")).expect("move");
+        assert!(
+            dropped(&rx, &path, Duration::from_secs(8)),
+            "the picture of a moved file stays"
+        );
+        assert_eq!(loader.statuses().get(&path), Some(&MediaStatus::Missing));
+
+        std::fs::write(&path, png_bytes([0, 255, 0, 255])).expect("write");
+        assert_eq!(
+            next_image(&rx, &path, Duration::from_secs(8)),
+            Some([0, 255, 0, 255]),
+            "the new file at the path is not found"
+        );
+        assert_eq!(settled(&loader, &path), Some(MediaStatus::Ready));
+        drop(loader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_replaced_by_delete_and_write_keeps_its_picture_meanwhile() {
+        let dir = temp_dir("rewrite");
+        let path = dir.join("slide.png");
+        std::fs::write(&path, png_bytes([255, 0, 0, 255])).expect("write");
+        let (loader, rx) = start();
+        loader.set_wanted([path.clone()]);
+        assert_eq!(
+            next_image(&rx, &path, Duration::from_secs(5)),
+            Some([255, 0, 0, 255])
+        );
+        assert_eq!(settled(&loader, &path), Some(MediaStatus::Ready));
+
+        std::fs::remove_file(&path).expect("delete");
+        std::thread::sleep(Duration::from_millis(80));
+        std::fs::write(&path, png_bytes([0, 0, 255, 255])).expect("write");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut shown = None;
+        while let Ok(update) = rx.recv_deadline(deadline) {
+            match update {
+                MediaUpdate::Gone(p) if p == path => panic!("dropped during a rewrite"),
+                MediaUpdate::Image { path: p, image } if p == path && image.rgba[2] == 255 => {
+                    shown = Some(image.rgba[2]);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(shown, Some(255));
         drop(loader);
         let _ = std::fs::remove_dir_all(&dir);
     }

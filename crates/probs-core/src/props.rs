@@ -112,8 +112,17 @@ pub mod keys {
     pub const ALIGN: &str = "align";
     /// "top", "middle" (default) or "bottom".
     pub const VALIGN: &str = "valign";
+    /// Makes the text at least Bold (weight 700), whatever its typeface.
     pub const BOLD: &str = "bold";
     pub const ITALIC: &str = "italic";
+    /// The typeface's weight (FB-52), 100 (Thin) to 900 (Black); 400 is
+    /// Regular, 600 SemiBold, 700 Bold. The family's face nearest to it is
+    /// used.
+    pub const FONT_WEIGHT: &str = "font_weight";
+    /// A line under the text (FB-52).
+    pub const UNDERLINE: &str = "underline";
+    /// A line through the text (FB-52).
+    pub const STRIKETHROUGH: &str = "strikethrough";
     /// Line spacing as a multiple of the font size (default 1.2).
     pub const LINE_HEIGHT: &str = "line_height";
     /// Shrinks the text until it fits its box (default on).

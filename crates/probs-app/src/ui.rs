@@ -44,8 +44,9 @@ pub(crate) struct UiState {
     pub(crate) icon: Option<egui::TextureHandle>,
     /// The operator workspace. `None` shows a placeholder (some tests).
     pub(crate) workspace: Option<crate::workspace::Workspace>,
-    /// What the status bar says about the API, e.g. "API on port 7070".
-    pub(crate) api_status: Option<String>,
+    /// A notice from the app itself (the API could not start), shown as a
+    /// toast like the workspace's (FB-55).
+    pub(crate) app_notice: Option<(String, std::time::Instant)>,
     /// Settings → Remote control.
     pub(crate) api: crate::api_ui::ApiView,
     /// This Mac's media folder, shared with the engine (FB-42).
@@ -87,6 +88,58 @@ impl SettingsTab {
             Self::Permissions => t("permissions"),
         }
     }
+
+    /// Its icon in the sidebar, on a coloured tile like System Settings.
+    fn symbol(self) -> (crate::symbols::Sym, egui::Color32) {
+        use crate::symbols::Sym;
+        match self {
+            Self::RemoteControl => (Sym::Antenna, egui::Color32::from_rgb(0x0a, 0x84, 0xff)),
+            Self::Media => (Sym::Folder, egui::Color32::from_rgb(0x30, 0xb0, 0xc7)),
+            Self::Integrations => (Sym::Puzzle, egui::Color32::from_rgb(0xbf, 0x5a, 0xf2)),
+            Self::Updates => (Sym::Download, egui::Color32::from_rgb(0x8e, 0x8e, 0x93)),
+            #[cfg(target_os = "macos")]
+            Self::Permissions => (Sym::Hand, egui::Color32::from_rgb(0x34, 0xc7, 0x59)),
+        }
+    }
+}
+
+/// One entry of the Settings sidebar (FB-53): a coloured tile with a
+/// white symbol, then the name; the open page lit in the accent colour.
+fn settings_entry(ui: &mut egui::Ui, tab: SettingsTab, open: bool) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+    let painter = ui.painter();
+    if open {
+        painter.rect_filled(rect, 6.0, palette::accent());
+    } else if response.hovered() {
+        painter.rect_filled(rect, 6.0, palette::BG_HOVER);
+    }
+    let (sym, tile) = tab.symbol();
+    let tile_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        egui::vec2(20.0, 20.0),
+    );
+    painter.rect_filled(tile_rect, 5.0, tile);
+    crate::symbols::paint(
+        ui.ctx(),
+        painter,
+        tile_rect,
+        sym,
+        11.0,
+        egui::Color32::WHITE,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 36.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        tab.label(),
+        egui::FontId::proportional(13.0),
+        if open {
+            egui::Color32::WHITE
+        } else {
+            palette::TEXT
+        },
+    );
+    response.clicked()
 }
 
 impl UiState {
@@ -107,28 +160,41 @@ pub(crate) fn show(
     updates: &mut UpdateController,
 ) {
     updates.poll(state.outputs_engaged);
+    crate::theme::follow_accent(ui.ctx());
     let notice = state
         .workspace
         .as_mut()
-        .and_then(|w| w.current_notice().map(str::to_owned));
-    let inspector = state
-        .workspace
+        .and_then(|w| w.current_notice().map(str::to_owned))
+        .or_else(|| {
+            state
+                .app_notice
+                .as_ref()
+                .filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(10))
+                .map(|(text, _)| text.clone())
+        });
+    // FB-55: no status bar. The update badge is in the toolbar, notices
+    // are a toast, the Inspector is toggled with ⌥⌘I or the View menu.
+    let badge = updates
+        .offer
         .as_ref()
-        .map(crate::workspace::Workspace::inspector_shown);
-    let toggle_inspector = status_bar(
-        ui,
-        info,
-        updates,
-        notice.as_deref(),
-        state.api_status.as_deref(),
-        inspector,
-    );
-    if toggle_inspector && let Some(workspace) = &mut state.workspace {
-        workspace.toggle_inspector_now();
-    }
+        .filter(|_| updates.has_update())
+        .map(|offer| offer.version.to_string());
     match &mut state.workspace {
-        Some(workspace) => workspace.show(ui),
-        None => placeholder(ui, info),
+        Some(workspace) => {
+            workspace.update_badge = badge;
+            workspace.show(ui);
+            if std::mem::take(&mut workspace.update_badge_clicked) {
+                updates.dialog_open = true;
+            }
+        }
+        None => {
+            if placeholder(ui, info, badge.as_deref()) {
+                updates.dialog_open = true;
+            }
+        }
+    }
+    if let Some(notice) = notice {
+        toast(ui.ctx(), &notice);
     }
 
     if state.about_open {
@@ -168,40 +234,50 @@ fn settings_dialog(
 ) -> bool {
     let mut keep_open = true;
     let response = egui::Modal::new(egui::Id::unique("probs.settings")).show(ctx, |ui| {
-        ui.set_width(520.0);
-        ui.heading(t("settings"));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            for &each in SettingsTab::ALL {
-                if ui
-                    .selectable_label(*tab == each, RichText::new(each.label()).strong())
-                    .clicked()
-                {
-                    *tab = each;
+        ui.set_width(700.0);
+        // FB-53: a sidebar with an icon per page, like System Settings.
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(170.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(t("settings")).font(crate::fonts::semibold(15.0)));
+                ui.add_space(8.0);
+                for &each in SettingsTab::ALL {
+                    if settings_entry(ui, each, *tab == each) {
+                        *tab = each;
+                    }
                 }
-            }
-        });
-        ui.separator();
-        ui.add_space(6.0);
-        // One height for every tab, so the tab row stays under the mouse
-        // (the dialog is centred).
-        ui.vertical(|ui| {
-            ui.set_min_height(180.0);
-            match *tab {
-                SettingsTab::RemoteControl => crate::api_ui::section(ui, updates, api),
-                SettingsTab::Media => media_section(ui, updates, media_folder),
-                SettingsTab::Integrations => {
-                    crate::integrations_ui::section(ui, updates, addresses);
+            });
+            ui.add_space(8.0);
+            let top = ui.cursor().top();
+            ui.painter().vline(
+                ui.cursor().left(),
+                top..=top + 340.0,
+                egui::Stroke::new(1.0, palette::BORDER_SUBTLE),
+            );
+            ui.add_space(12.0);
+            // One height for every page, so the dialog stays put (it is
+            // centred).
+            ui.vertical(|ui| {
+                ui.set_min_height(340.0);
+                ui.label(RichText::new(tab.label()).font(crate::fonts::semibold(15.0)));
+                ui.add_space(8.0);
+                match *tab {
+                    SettingsTab::RemoteControl => crate::api_ui::section(ui, updates, api),
+                    SettingsTab::Media => media_section(ui, updates, media_folder),
+                    SettingsTab::Integrations => {
+                        crate::integrations_ui::section(ui, updates, addresses);
+                    }
+                    SettingsTab::Updates => update_dialog::settings_section(ui, updates),
+                    #[cfg(target_os = "macos")]
+                    SettingsTab::Permissions => {
+                        crate::permissions_ui::section(ui);
+                        // The answer arrives without an event: look again now and then.
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_secs(1));
+                    }
                 }
-                SettingsTab::Updates => update_dialog::settings_section(ui, updates),
-                #[cfg(target_os = "macos")]
-                SettingsTab::Permissions => {
-                    crate::permissions_ui::section(ui);
-                    // The answer arrives without an event: look again now and then.
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_secs(1));
-                }
-            }
+            });
         });
         ui.add_space(12.0);
         ui.allocate_ui_with_layout(
@@ -257,73 +333,33 @@ fn media_section(
     }
 }
 
-fn status_bar(
-    ui: &mut egui::Ui,
-    info: &AppInfo,
-    updates: &mut UpdateController,
-    notice: Option<&str>,
-    api: Option<&str>,
-    inspector: Option<bool>,
-) -> bool {
-    let mut toggle_inspector = false;
-    egui::Panel::bottom("status-bar")
-        .resizable(false)
-        .frame(
+/// A short message floating at the bottom centre (FB-55): errors and
+/// confirmations that used to be in the status bar.
+fn toast(ctx: &egui::Context, notice: &str) {
+    egui::Area::new(egui::Id::unique("probs.toast"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
+        .interactable(false)
+        .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(palette::BG_APP)
-                .inner_margin(Margin::symmetric(10, 4)),
-        )
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                match notice {
-                    Some(notice) => {
+                .fill(palette::BG_RAISED)
+                .stroke(egui::Stroke::new(1.0, palette::BORDER))
+                .corner_radius(egui::CornerRadius::same(8))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 4],
+                    blur: 16,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(120),
+                })
+                .inner_margin(Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
                         status_dot(ui, palette::WARN);
-                        ui.label(RichText::new(notice).color(palette::WARN).small());
-                    }
-                    None => {
-                        status_dot(ui, palette::PREVIEW);
-                        ui.label(RichText::new(t("ready")).color(palette::TEXT_DIM).small());
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("ProBS {}", info.version))
-                            .color(palette::TEXT_DIM)
-                            .font(fonts::mono(11.0)),
-                    );
-                    ui.label(RichText::new(&info.gpu).color(palette::TEXT_DIM).small());
-                    // Show or hide the inspector (FB-05); also ⌥⌘I.
-                    if let Some(shown) = inspector {
-                        let toggle = egui::Button::selectable(
-                            shown,
-                            RichText::new(t("inspector-toggle")).small(),
-                        );
-                        toggle_inspector = ui
-                            .add(toggle)
-                            .on_hover_text(t("inspector-toggle-hint"))
-                            .clicked();
-                    }
-                    if let Some(api) = api {
-                        ui.label(RichText::new(api).color(palette::TEXT_DIM).small());
-                    }
-                    if updates.has_update()
-                        && let Some(offer) = &updates.offer
-                    {
-                        let badge = egui::Button::new(
-                            RichText::new(tf("update-badge", &[("version", &offer.version)]))
-                                .color(palette::ACCENT)
-                                .small(),
-                        )
-                        .fill(palette::ACCENT_BG)
-                        .small();
-                        if ui.add(badge).clicked() {
-                            updates.dialog_open = true;
-                        }
-                    }
+                        ui.label(RichText::new(notice).color(palette::TEXT));
+                    });
                 });
-            });
         });
-    toggle_inspector
+    ctx.request_repaint_after(std::time::Duration::from_millis(500));
 }
 
 /// A small filled circle. Drawn rather than typed: the UI font has no "●".
@@ -332,7 +368,9 @@ fn status_dot(ui: &mut egui::Ui, color: egui::Color32) {
     ui.painter().circle_filled(rect.center(), 3.5, color);
 }
 
-fn placeholder(ui: &mut egui::Ui, info: &AppInfo) {
+/// The start screen; true when its update badge was clicked.
+fn placeholder(ui: &mut egui::Ui, info: &AppInfo, badge: Option<&str>) -> bool {
+    let mut clicked = false;
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(palette::BG_PANEL))
         .show(ui, |ui| {
@@ -345,8 +383,13 @@ fn placeholder(ui: &mut egui::Ui, info: &AppInfo) {
                 );
                 ui.add_space(12.0);
                 ui.label(RichText::new(t("early-build")).color(palette::TEXT_DIM));
+                if let Some(version) = badge {
+                    ui.add_space(12.0);
+                    clicked = crate::workspace::update_badge(ui, version).clicked();
+                }
             });
         });
+    clicked
 }
 
 /// The app icon as a texture, decoded and uploaded on first use.

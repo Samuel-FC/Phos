@@ -153,8 +153,8 @@ impl Workspace {
             painter.rect(
                 rect,
                 4.0,
-                palette::ACCENT_BG.gamma_multiply(0.5),
-                Stroke::new(2.0, palette::ACCENT),
+                palette::accent_bg().gamma_multiply(0.5),
+                Stroke::new(2.0, palette::accent()),
                 StrokeKind::Inside,
             );
         }

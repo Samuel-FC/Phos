@@ -144,7 +144,7 @@ fn fader(ui: &mut egui::Ui, gain_db: f32, height: f32, enabled: bool) -> Option<
     let fill = if !enabled {
         palette::BORDER
     } else if response.dragged() || response.hovered() {
-        palette::ACCENT
+        palette::accent()
     } else {
         palette::TEXT
     };
@@ -509,11 +509,13 @@ impl Workspace {
             return;
         };
         let mut on = *sound;
-        if ui
-            .checkbox(&mut on, t("input-sound"))
-            .on_hover_text(t("input-sound-hint"))
-            .changed()
-        {
+        // FB-56: rows of the Inspector's INPUT section.
+        let (_, toggled) = crate::kit::row(ui, None, t("input-sound-label"), |ui| {
+            ui.checkbox(&mut on, t("input-sound"))
+                .on_hover_text(t("input-sound-hint"))
+                .changed()
+        });
+        if toggled {
             *sound = on;
             self.run(Command::SourceUpdate {
                 source: Ref::from(source.id),
@@ -548,27 +550,29 @@ impl Workspace {
                 .map_or_else(|| t("input-sound-gone").to_owned(), |d| d.name.clone())
         };
         let mut chosen = None;
-        egui::ComboBox::from_id_salt(("sound-input", source.id))
-            .selected_text(shown)
-            .width(220.0)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(sound_input.is_empty(), &by_name)
-                    .clicked()
-                {
-                    chosen = Some(String::new());
-                }
-                for input in &inputs {
+        crate::kit::row(ui, None, "", |ui| {
+            egui::ComboBox::from_id_salt(("sound-input", source.id))
+                .selected_text(shown)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
                     if ui
-                        .selectable_label(input.uid == *sound_input, &input.name)
+                        .selectable_label(sound_input.is_empty(), &by_name)
                         .clicked()
                     {
-                        chosen = Some(input.uid.clone());
+                        chosen = Some(String::new());
                     }
-                }
-            })
-            .response
-            .on_hover_text(t("input-sound-input-hint"));
+                    for input in &inputs {
+                        if ui
+                            .selectable_label(input.uid == *sound_input, &input.name)
+                            .clicked()
+                        {
+                            chosen = Some(input.uid.clone());
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(t("input-sound-input-hint"));
+        });
         if let Some(uid) = chosen {
             let mut kind = source.kind.clone();
             if let SourceKind::Camera { sound_input, .. } = &mut kind {

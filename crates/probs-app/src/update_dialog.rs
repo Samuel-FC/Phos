@@ -310,7 +310,7 @@ fn channel_cards(ui: &mut egui::Ui, updates: &mut UpdateController) {
             let selected = channel == current;
             let frame = egui::Frame::NONE
                 .fill(if selected {
-                    palette::ACCENT_BG
+                    palette::accent_bg()
                 } else {
                     palette::BG_APP
                 })

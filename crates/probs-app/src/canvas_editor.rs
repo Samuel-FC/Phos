@@ -44,6 +44,9 @@ pub(crate) struct CanvasEditor {
     pub(crate) target: EditTarget,
     pub(crate) safe_areas: bool,
     pub(crate) snapping: bool,
+    /// The scene's canvas Edit Slideshow was opened from: Done and Esc go
+    /// back to it (FB-57).
+    pub(crate) back_to: Option<EditTarget>,
     drag: Option<Drag>,
 }
 
@@ -101,6 +104,7 @@ impl CanvasEditor {
             target,
             safe_areas: false,
             snapping: true,
+            back_to: None,
             drag: None,
         }
     }
@@ -342,12 +346,12 @@ impl CanvasEditor {
                     &painter,
                     &item.transform,
                     view,
-                    Stroke::new(1.5, palette::ACCENT),
+                    Stroke::new(1.5, palette::accent()),
                 );
                 continue;
             }
             let colour = if Some(item.id) == hovered {
-                palette::ACCENT.gamma_multiply(0.7)
+                palette::accent().gamma_multiply(0.7)
             } else {
                 Color32::from_white_alpha(36)
             };
@@ -357,7 +361,7 @@ impl CanvasEditor {
             let colour = if item.locked {
                 palette::TEXT_DIM
             } else {
-                palette::ACCENT
+                palette::accent()
             };
             outline(&painter, &item.transform, view, Stroke::new(1.5, colour));
             if !item.locked {

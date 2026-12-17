@@ -243,6 +243,21 @@ impl App {
                     menu.mode_clicked();
                 }
             }
+            MenuAction::SceneBar | MenuAction::PreviewsFit | MenuAction::PreviewsFill => {
+                if let Some(workspace) = &mut self.ui.workspace {
+                    match action {
+                        MenuAction::SceneBar => {
+                            workspace.prefs.scene_bar = !workspace.prefs.scene_bar;
+                        }
+                        MenuAction::PreviewsFit => workspace.prefs.previews_fill = false,
+                        _ => workspace.prefs.previews_fill = true,
+                    }
+                }
+                if let Some(menu) = &self.menu {
+                    menu.view_clicked();
+                }
+                self.schedule_repaint(Duration::ZERO);
+            }
             MenuAction::EngageOutputs | MenuAction::DisengageOutputs => {
                 if let Some(workspace) = &self.ui.workspace {
                     let command = if action == MenuAction::EngageOutputs {
@@ -402,10 +417,19 @@ impl App {
             let snap = workspace.engine().snapshot();
             if let Some(menu) = &self.menu {
                 menu.show_mode(snap.project.settings.mode);
+                menu.show_view(workspace.prefs.scene_bar, workspace.prefs.previews_fill);
             }
             let title = format!("{} — ProBS", Workspace::title(&snap));
             if w.window.title() != title {
                 w.window.set_title(&title);
+            }
+            // FB-53: the close button's dot shows unsaved changes.
+            #[cfg(target_os = "macos")]
+            {
+                use winit::platform::macos::WindowExtMacOS;
+                if w.window.is_document_edited() != snap.edited {
+                    w.window.set_document_edited(snap.edited);
+                }
             }
         }
 
@@ -860,16 +884,17 @@ fn start_api(
     };
     match ApiServer::start(engine.clone(), config) {
         Ok(api) => {
-            ui.api_status = Some(tf("api-listening", &[("port", &api.addr().port())]));
             ui.api.addr = Some(api.addr());
             ui.api.error = None;
             Some(api)
         }
         Err(e) => {
             tracing::warn!(%bind, error = %e, "the API could not start");
-            ui.api_status = Some(t("api-off").to_owned());
             ui.api.addr = None;
-            ui.api.error = Some(tf("api-failed", &[("port", &bind.port()), ("error", &e)]));
+            let args: [(&str, &dyn std::fmt::Display); 2] = [("port", &bind.port()), ("error", &e)];
+            // FB-55: no status bar to say "API off": a toast says why.
+            ui.app_notice = Some((tf("api-failed-toast", &args), std::time::Instant::now()));
+            ui.api.error = Some(tf("api-failed", &args));
             None
         }
     }

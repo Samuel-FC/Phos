@@ -111,8 +111,8 @@ impl Workspace {
                 painter.rect(
                     rect,
                     6.0,
-                    palette::ACCENT_BG,
-                    Stroke::new(1.0, palette::ACCENT_BORDER),
+                    palette::accent_bg(),
+                    Stroke::new(1.0, palette::accent_border()),
                     egui::StrokeKind::Inside,
                 );
             } else if response.hovered() {
@@ -196,11 +196,14 @@ impl Workspace {
                 let used = uses(&d.uuid);
                 let lit = used.iter().any(|(id, _)| *id == chosen);
                 let (fill, stroke) = if lit {
-                    (palette::ACCENT_BG, Stroke::new(1.5, palette::ACCENT))
+                    (palette::accent_bg(), Stroke::new(1.5, palette::accent()))
                 } else if used.is_empty() {
                     (palette::BG_PANEL, Stroke::new(1.0, palette::BORDER))
                 } else {
-                    (palette::ACCENT_BG, Stroke::new(1.0, palette::ACCENT_BORDER))
+                    (
+                        palette::accent_bg(),
+                        Stroke::new(1.0, palette::accent_border()),
+                    )
                 };
                 painter.rect(rect, 4.0, fill, stroke, egui::StrokeKind::Inside);
                 if d.hosts_control {
@@ -214,7 +217,11 @@ impl Workspace {
                     label.push_str(" · ");
                     label.push_str(name);
                 }
-                let colour = if lit { palette::ACCENT } else { palette::TEXT };
+                let colour = if lit {
+                    palette::accent()
+                } else {
+                    palette::TEXT
+                };
                 let galley = one_line(
                     ui,
                     &label,
@@ -798,9 +805,7 @@ fn output_row(
                         .clicked()
                     {
                         if stream {
-                            probs_platform_macos::keychain::forget_stream_key(
-                                &binding.id.to_string(),
-                            );
+                            crate::secrets::forget_stream_key(&binding.id.to_string());
                         }
                         commands.push(Command::OutputRemove { output: binding.id });
                     }
@@ -1083,7 +1088,7 @@ fn stream_key_field(ui: &mut egui::Ui, output: OutputId) {
     let saved = ui
         .data(|d| d.get_temp::<bool>(saved_id))
         .unwrap_or_else(|| {
-            let saved = probs_platform_macos::keychain::stream_key(&account).is_some();
+            let saved = crate::secrets::stream_key(&account).is_some();
             ui.data_mut(|d| d.insert_temp(saved_id, saved));
             saved
         });
@@ -1102,7 +1107,7 @@ fn stream_key_field(ui: &mut egui::Ui, output: OutputId) {
     );
     let enter = response.lost_focus();
     if enter && !text.trim().is_empty() {
-        match probs_platform_macos::keychain::set_stream_key(&account, &text) {
+        match crate::secrets::set_stream_key(&account, &text) {
             Ok(()) => {
                 ui.data_mut(|d| d.insert_temp(saved_id, true));
             }
@@ -1524,7 +1529,7 @@ fn segmented<T: PartialEq + Copy>(
             let right = if i == last { 6 } else { 0 };
             let button = egui::Button::new(text)
                 .fill(if on {
-                    palette::ACCENT_BORDER
+                    palette::accent_border()
                 } else {
                     palette::BG_RAISED
                 })

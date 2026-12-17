@@ -850,7 +850,6 @@ mod tests {
         ];
         let mut workspace = ui::UiState {
             workspace: Some(workspace),
-            api_status: Some("API on port 7070".into()),
             ..ui::UiState::default()
         };
         show(&mut workspace, &mut new_updates(), "workspace");
@@ -1237,6 +1236,16 @@ mod tests {
         .unwrap();
         h.execute(custom, probs_core::Origin::Ui).unwrap();
         show(&mut workspace, &mut new_updates(), "timer-format-custom");
+        // FB-55: a timer card opens the timer in the Inspector; Messages
+        // has a tab of its own.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_timer_for_test(walk_in);
+        }
+        show(&mut workspace, &mut new_updates(), "timer-inspector");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.show_tab_for_test(crate::workspace::Tab::Messages);
+        }
+        show(&mut workspace, &mut new_updates(), "messages");
 
         // FB-29: a trimmed video that fades to black, 3:45 long, 18 s in.
         let clip: probs_core::Command = serde_json::from_value(serde_json::json!({
@@ -1305,6 +1314,45 @@ mod tests {
             w.select_source_for_test(nursery);
         }
         show(&mut workspace, &mut new_updates(), "text-url");
+        // FB-52: a typeface of the family, underlined: the Font group's
+        // Family, Typeface and quick toggles.
+        for (key, value) in [
+            ("font_family", serde_json::json!({"text":"Helvetica Neue"})),
+            ("font_weight", serde_json::json!({"number":500.0})),
+            ("underline", serde_json::json!({"bool":true})),
+        ] {
+            let command: probs_core::Command = serde_json::from_value(serde_json::json!({
+                "type":"source.set_prop","source":nursery.to_string(),"key":key,"value":value}))
+            .unwrap();
+            h.execute(command, probs_core::Origin::Ui).unwrap();
+        }
+        show(&mut workspace, &mut new_updates(), "text-font");
+        // FB-50: an image whose file is not at its path: the sign by its
+        // file name.
+        let old_logo = h
+            .snapshot()
+            .project
+            .sources
+            .values()
+            .find(|s| s.name == "Old logo")
+            .map(|s| s.id)
+            .unwrap();
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.select_source_for_test(old_logo);
+        }
+        show(&mut workspace, &mut new_updates(), "image-missing");
+        // FB-53: View ▸ Scene Bar: one scene list left of the linked
+        // screens, Transition All on top; Fill previews.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.clear_selection_for_test();
+            w.prefs.scene_bar = true;
+            w.prefs.previews_fill = true;
+        }
+        show(&mut workspace, &mut new_updates(), "scene-bar");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.prefs.scene_bar = false;
+            w.prefs.previews_fill = false;
+        }
 
         // Themes (FB-20): two themes, the logo with a Sermon file, the
         // Worship scene setting Sermon and starting the walk-in countdown.
@@ -1975,10 +2023,21 @@ mod tests {
             );
         }
 
-        // The badge in the status bar after an automatic check found something.
+        // The update badge after an automatic check found something (FB-55:
+        // on the start screen here; in the toolbar with a project open).
         let mut updates = new_updates();
         updates.phase = Phase::Available;
         updates.offer = Some(sample_release(false));
         show(&mut ui::UiState::default(), &mut updates, "update-badge");
+
+        // FB-55: a notice is a toast at the bottom, not a status bar line.
+        let mut state = ui::UiState {
+            app_notice: Some((
+                "The remote API could not start: port 7070 is in use".into(),
+                std::time::Instant::now(),
+            )),
+            ..Default::default()
+        };
+        show(&mut state, &mut new_updates(), "toast");
     }
 }

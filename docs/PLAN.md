@@ -215,6 +215,15 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-47 | Simpler web remote | API & Control | S (v0.9.0-rc.10) | Stream icon instead of Start/Stop; Slideshows tab with slide pictures (`/api/v1/slideshows/{s}/slides/{slide}/thumbnail.jpg`) |
 | FB-48 | Vertical video upright | Inputs & Media | T (v0.9.0-rc.11) | Apply the video track's rotation (`Turn` from `preferredTransform`): upright size and frames |
 | FB-49 | Playlists from Voordienst and Vertaling | Lyrics, Bible, API & Control | U (v0.9.0-rc.12) | `playlist.import`; `integrations` (ureq clients, matching, 202 polling, `Job`); import windows; Settings → Integrations with Keychain keys (ADR-029) |
+| FB-50 | Keep the file path when a file moves | Inputs & Media | V (v0.10.0-rc.1) | The image loader drops a picture whose file left its path (250 ms grace), stat-checks shown files every 3 s; Inspector warning sign "File not found at <path>" |
+| FB-51 | Space as the Transition key | UI/UX | V (v0.10.0-rc.1) | Space = Transition All in Studio mode (no repeat), nothing in Direct; no longer steps slides |
+| FB-52 | Font options | Render Engine | V (v0.10.0-rc.1) | Typeface per family (`font_weight`), `underline`, `strikethrough`; Font group: Family, Typeface, B I U S + size, Colour |
+| FB-53 | Major UI overhaul | UI/UX | W (one release) | Decided 2026-12-17 (REQUIREMENTS, ADR-030): SF Pro, SF Symbols, Mac accent, shared macOS widgets; Inspector (lines, foldable, header, transform, align, scale pill, opacity, dot menu, Element section); one preview height; scene bar; toolbar, dock, column header, status bar, Settings sidebar, menu icons |
+| FB-54 | Keychain prompts while Claude works | Foundation | — (tests only) | The offscreen UI test read the real login Keychain (Voordienst/Vertaling keys, stream key) and each new test build is a new program to macOS, so it asked once per key; tests now use an in-memory key store (`secrets.rs`) |
+| FB-55 | Elements tab and dock feedback | UI/UX | X (one release) | No Media tab; one-line filter/search/new; one-line tiles with amber warning sign; unused elements greyed; Timers and Messages tabs; timer cards with controls and editable length/time, Inspector on click; no title rows above song/passage slides; arrangement in playlist right-click; no status bar (toast, toolbar update badge) |
+| FB-56 | Inspector feedback | UI/UX | X (one release) | PER THEME foldable, "Own file per theme" gate; slideshow icons, pencil, Transition pill, unnamed slides with number badge only, Duration and Transition pills per slide; Video, Live video, Slideshow and Timer panels tidied |
+| FB-57 | Canvas editor feedback | UI/UX | X (one release) | Screen ◀ ▶ and scene ▲ ▼ steppers under Edit Canvas, no size, no help line; Edit Slideshow from Edit Canvas returns to it |
+| FB-58 | Screen previews: bars and corners | UI/UX | X (one release) | Faint checker in the bars, picture clipped inside the rounded border |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

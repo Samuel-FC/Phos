@@ -10,6 +10,8 @@
 #![allow(unsafe_code)]
 
 #[cfg(target_os = "macos")]
+pub mod appearance;
+#[cfg(target_os = "macos")]
 pub mod audio;
 #[cfg(target_os = "macos")]
 pub mod camera;
