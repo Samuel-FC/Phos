@@ -298,3 +298,12 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - The import windows ask the apps only when opened. Nothing is fetched in the background, and nothing syncs later.
 - **Consequences:** The integration needs the network only while a window is open; a service runs fine offline once the playlists are filled. Voordienst's ProPresenter UUIDs aren't used, because ProBS songs don't keep them. An HTTP API in the core is avoided: `probs-core` still has no network or OS code.
 
+## ADR-030: The overhauled UI uses macOS's own font, icons and accent colour at runtime
+- **Date:** 2026-12-17 · **Status:** Accepted (Samuel's answers on FB-53, the major UI overhaul)
+- **Context:** Samuel wants ProBS to look and feel like a Mac app (macOS dark controls, clean icons, less text), closer to ProPresenter's layout. ADR-014 bundled Inter and JetBrains Mono to match the first mockups, and the few icons are painted by hand (FB-23).
+- **Decision:**
+  - **Font:** SF Pro for the UI and SF Mono for numbers and timecodes, loaded from macOS at runtime (`/System/Library/Fonts`), never bundled or redistributed. Inter and JetBrains Mono stay bundled as the fallback (and for Windows later). Supersedes the UI part of ADR-014.
+  - **Icons:** SF Symbols, drawn by AppKit at runtime (`NSImage(systemSymbolName:)` rendered to a bitmap in `probs-platform-macos`, cached as egui textures per symbol, size and colour), behind an icon trait so Windows can bring a lookalike set. Nothing is bundled, which keeps them within Apple's terms for use in apps on Apple platforms.
+  - **Accent:** the Mac's accent colour (`NSColor.controlAccentColor`), read at start and on change; Live red and Preview green stay fixed. **Dark only.**
+  - **Widgets:** one shared set of macOS-style widgets (filled rounded buttons, segmented pills, pop-up buttons, sliders with a filled track, number fields with right-aligned digits) used everywhere, so the look stays consistent.
+- **Consequences:** The app's look depends on the macOS version it runs on (fine: macOS 26+). The offscreen UI test still renders on CI (Linux has no SF fonts or symbols: it falls back to Inter and the painted icons). A Windows build will need its own icon set and font choice.

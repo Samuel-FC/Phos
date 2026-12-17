@@ -39,9 +39,19 @@ fn theme_name(project: &Project, id: ThemeId) -> String {
 
 impl Workspace {
     /// "Theme: Sermon ▾" in the toolbar: the theme on air, switched here.
-    pub(super) fn theme_picker(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+    pub(super) fn theme_picker(
+        &mut self,
+        ui: &mut egui::Ui,
+        snap: &Snapshot,
+        look: crate::kit::IconLook,
+    ) {
         let on_air = theme_name(&snap.project, snap.live.theme);
-        ui.menu_button(tf("theme-picker", &[("theme", &on_air)]), |ui| {
+        let hint = format!(
+            "{}\n{}",
+            tf("theme-picker", &[("theme", &on_air)]),
+            t("theme-picker-hint")
+        );
+        crate::kit::icon_menu(ui, crate::symbols::Sym::Theme, &hint, look, |ui| {
             for (id, name) in all_themes(&snap.project) {
                 if ui.radio(snap.live.theme == id, name).clicked() {
                     ui.close();
@@ -55,9 +65,7 @@ impl Workspace {
                 ui.close();
                 self.themes.open = true;
             }
-        })
-        .response
-        .on_hover_text(t("theme-picker-hint"));
+        });
     }
 
     /// The Themes tab: a button per theme, the one on air lit.
@@ -77,9 +85,9 @@ impl Workspace {
                 let on_air = snap.live.theme == id;
                 let text = RichText::new(name).size(15.0);
                 let button = if on_air {
-                    egui::Button::new(text.color(palette::ACCENT).strong())
-                        .fill(palette::ACCENT_BG)
-                        .stroke(egui::Stroke::new(1.5, palette::ACCENT))
+                    egui::Button::new(text.color(palette::accent()).strong())
+                        .fill(palette::accent_bg())
+                        .stroke(egui::Stroke::new(1.5, palette::accent()))
                 } else {
                     egui::Button::new(text).fill(palette::BG_RAISED)
                 }

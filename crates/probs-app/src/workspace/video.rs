@@ -11,6 +11,7 @@ use probs_core::model::{Playback, Project, Source, SourceKind, VideoEnd};
 
 use super::{PlayStatus, Workspace, clock_time};
 use crate::i18n::{t, tf};
+use crate::symbols::Sym;
 use crate::theme::palette;
 
 /// What a drag on the timeline moves.
@@ -88,25 +89,43 @@ impl Workspace {
                 self.trim_buttons(ui, source, playback, duration, at);
             }
         }
-        ui.horizontal(|ui| {
-            let (label, command) = if state.playing {
-                (t("video-pause"), Command::MediaPause { source: id.clone() })
-            } else {
-                (t("video-play"), Command::MediaPlay { source: id.clone() })
+        // FB-53: icons, the words as tooltips.
+        crate::kit::row(ui, None, t("video-playback"), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let look = crate::kit::IconLook {
+                filled: true,
+                size: vec2(28.0, crate::theme::CONTROL_HEIGHT),
+                ..crate::kit::IconLook::default()
             };
-            if ui.button(label).clicked() {
+            let (sym, label, command) = if state.playing {
+                (
+                    Sym::Pause,
+                    t("video-pause"),
+                    Command::MediaPause { source: id.clone() },
+                )
+            } else {
+                (
+                    Sym::Play,
+                    t("video-play"),
+                    Command::MediaPlay { source: id.clone() },
+                )
+            };
+            if crate::kit::icon_button_with(ui, sym, label, look).clicked() {
                 self.run(command);
             }
-            if ui.button(t("video-restart")).clicked() {
+            if crate::kit::icon_button_with(ui, Sym::Restart, t("video-restart"), look).clicked() {
                 self.run(Command::MediaRestart { source: id.clone() });
             }
-            let mut looped = looping;
-            if ui.checkbox(&mut looped, t("video-loop")).changed() {
+            let loop_look = crate::kit::IconLook {
+                colour: looping.then(palette::accent),
+                ..look
+            };
+            if crate::kit::icon_button_with(ui, Sym::Repeat, t("video-loop"), loop_look).clicked() {
                 let mut kind = source.kind.clone();
                 if let SourceKind::Video { looping, .. } | SourceKind::Audio { looping, .. } =
                     &mut kind
                 {
-                    *looping = looped;
+                    *looping = !*looping;
                 }
                 self.set_kind(source, kind);
             }
@@ -203,14 +222,14 @@ impl Workspace {
         let painter = ui.painter_at(rect);
         painter.rect_filled(track, 3.0, palette::BG_HOVER);
         let kept = Rect::from_x_y_ranges(x_of(start)..=x_of(end), track.y_range());
-        painter.rect_filled(kept, 3.0, palette::ACCENT_BORDER);
+        painter.rect_filled(kept, 3.0, palette::accent_border());
         if playback.is_some() {
             for ms in [start, end] {
                 let x = x_of(ms);
                 painter.rect_filled(
                     Rect::from_center_size(pos2(x, rect.center().y), vec2(4.0, 20.0)),
                     2.0,
-                    palette::ACCENT,
+                    palette::accent(),
                 );
             }
         }
@@ -287,8 +306,7 @@ impl Workspace {
             VideoEnd::FadeBlack => t("video-end-fade-black"),
         };
         let mut new = playback.clone();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t("video-end")).color(palette::TEXT_DIM));
+        crate::kit::row(ui, None, t("video-end"), |ui| {
             egui::ComboBox::from_id_salt(("video-end", source.id))
                 .selected_text(label(playback.end))
                 .show_ui(ui, |ui| {
@@ -297,18 +315,13 @@ impl Workspace {
                     }
                 });
             if playback.end != VideoEnd::Hold {
-                let mut seconds = playback.end_fade_ms as f64 / 1000.0;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut seconds)
-                            .range(0.0..=10.0)
-                            .speed(0.05)
-                            .fixed_decimals(1)
-                            .suffix(" s"),
-                    )
-                    .on_hover_text(t("video-end-fade-hint"))
-                    .changed()
-                {
+                let seconds = playback.end_fade_ms as f64 / 1000.0;
+                let num = crate::kit::Num::whole(0.0, 10.0)
+                    .decimals(1)
+                    .step(0.1)
+                    .suffix(" s");
+                let id = egui::Id::unique(("video-end-fade", source.id));
+                if let Some(seconds) = crate::kit::number(ui, id, seconds, &num, 60.0) {
                     new.end_fade_ms = (seconds * 1000.0).round() as u64;
                 }
             }

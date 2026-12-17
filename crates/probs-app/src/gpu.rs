@@ -1332,6 +1332,18 @@ mod tests {
             w.select_source_for_test(old_logo);
         }
         show(&mut workspace, &mut new_updates(), "image-missing");
+        // FB-53: View ▸ Scene Bar: one scene list left of the linked
+        // screens, Transition All on top; Fill previews.
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.clear_selection_for_test();
+            w.prefs.scene_bar = true;
+            w.prefs.previews_fill = true;
+        }
+        show(&mut workspace, &mut new_updates(), "scene-bar");
+        if let Some(w) = workspace.workspace.as_mut() {
+            w.prefs.scene_bar = false;
+            w.prefs.previews_fill = false;
+        }
 
         // Themes (FB-20): two themes, the logo with a Sermon file, the
         // Worship scene setting Sermon and starting the walk-in countdown.

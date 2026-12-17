@@ -1,6 +1,5 @@
 //! A screen column's header (FB-12): the on-air dot, the name, and the
-//! stream, link and settings icons. The icons are drawn as shapes, because
-//! the UI font has no such glyphs.
+//! stream, link and settings icons (SF Symbols, FB-53).
 //!
 //! L-03 (Samuel's feedback): a screen with a livestream shows a stream icon:
 //! grey when off (a click starts it), green while it streams well, orange on
@@ -9,10 +8,8 @@
 //! outputs and is green while it runs; turning it off while streaming asks
 //! first, then stops both.
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
-
 use egui::containers::{PopupCloseBehavior, SetOpenCommand};
-use egui::{Align, Color32, Layout, Painter, Pos2, RichText, Sense, Shape, Stroke, Vec2, vec2};
+use egui::{Align, Color32, Layout, RichText, Sense, Stroke, vec2};
 use probs_core::command::Ref;
 use probs_core::ids::ScreenId;
 use probs_core::model::Screen;
@@ -24,7 +21,8 @@ use super::{Workspace, screen_update};
 use crate::fonts;
 use crate::i18n::{t, tf};
 use crate::stream_out::{StreamHealth, StreamOutStatus};
-use crate::theme::palette;
+use crate::symbols::{self, Sym};
+use crate::theme::{CONTROL_RADIUS, palette};
 
 /// What a screen's outputs do, as its dot shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,14 +100,6 @@ impl Workspace {
                 }
                 if !streams.is_empty() {
                     self.stream_icon(ui, screen.id, &streams);
-                }
-                if state == OutputState::Missing {
-                    ui.label(
-                        RichText::new(t("output-not-connected"))
-                            .small()
-                            .color(palette::WARN),
-                    )
-                    .on_hover_text(t("output-missing-hint"));
                 }
                 // The name takes what is left, cut off if long.
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -392,37 +382,23 @@ fn stream_lines(ui: &mut egui::Ui, streams: &[StreamView]) {
 /// The stream icon's button: grey when off (`None`), else its health's
 /// colour on a tint of it.
 fn stream_button(ui: &mut egui::Ui, colour: Option<Color32>) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(crate::kit::ICON_BUTTON, Sense::click());
     let painter = ui.painter();
     let hovered = response.hovered();
     let icon = match colour {
         Some(colour) => {
             let tint = if hovered { 0.32 } else { 0.2 };
-            painter.rect_filled(rect, 4.0, colour.gamma_multiply(tint));
+            painter.rect_filled(rect, CONTROL_RADIUS, colour.gamma_multiply(tint));
             colour
         }
         None if hovered => {
-            painter.rect_filled(rect, 4.0, palette::BG_HOVER);
+            painter.rect_filled(rect, CONTROL_RADIUS, palette::BG_HOVER);
             palette::TEXT
         }
         None => palette::TEXT_DIM,
     };
-    broadcast(painter, rect.center(), icon);
+    symbols::paint(ui.ctx(), painter, rect, Sym::Stream, crate::kit::ICON, icon);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// A broadcast mark: a dot with two arcs on each side, "(( • ))".
-fn broadcast(painter: &Painter, c: Pos2, colour: Color32) {
-    painter.circle_filled(c, 2.0, colour);
-    let stroke = Stroke::new(1.5, colour);
-    for radius in [4.8, 8.0] {
-        for side in [0.0, PI] {
-            let points = (0..=8)
-                .map(|i| c + Vec2::angled(side - FRAC_PI_4 + FRAC_PI_2 * i as f32 / 8.0) * radius)
-                .collect();
-            painter.add(Shape::line(points, stroke));
-        }
-    }
 }
 
 /// Green when on air; a red ring with a black middle when off (placeholders
@@ -464,114 +440,26 @@ pub(super) enum Icon {
     Refresh,
 }
 
-/// A small square button with a drawn icon; `active` fills it with the accent.
+/// A borderless icon button (FB-53: SF Symbols); `active` lights it in the
+/// accent colour.
 pub(super) fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-    let painter = ui.painter();
-    let background = if active {
-        palette::ACCENT_BG
-    } else if response.hovered() {
-        palette::BG_HOVER
-    } else {
-        palette::BG_PANEL
+    let sym = match icon {
+        Icon::Link => Sym::Link,
+        Icon::Gear => Sym::Gear,
+        Icon::Refresh => Sym::Refresh,
     };
-    if background != palette::BG_PANEL {
-        painter.rect_filled(rect, 4.0, background);
-    }
-    let color = if active {
-        palette::ACCENT
-    } else if response.hovered() {
-        palette::TEXT
-    } else {
-        palette::TEXT_DIM
-    };
-    let c = rect.center();
-    match icon {
-        Icon::Link => {
-            // Two links of a chain, slanting up to the right.
-            let along = vec2(1.0, -1.0).normalized();
-            let stroke = Stroke::new(1.5, color);
-            for side in [-1.0, 1.0] {
-                let points = capsule(c + along * (2.6 * side), along, 2.0, 2.6);
-                painter.add(Shape::closed_line(points, stroke));
-            }
-        }
-        Icon::Gear => {
-            for k in 0..8 {
-                let angle = k as f32 * FRAC_PI_4;
-                let out = Vec2::angled(angle);
-                let across = vec2(-out.y, out.x) * 1.4;
-                painter.add(Shape::convex_polygon(
-                    vec![
-                        c + out * 4.0 - across,
-                        c + out * 7.0 - across,
-                        c + out * 7.0 + across,
-                        c + out * 4.0 + across,
-                    ],
-                    color,
-                    Stroke::NONE,
-                ));
-            }
-            painter.circle_filled(c, 5.2, color);
-            painter.circle_filled(c, 2.1, background);
-        }
-        Icon::Refresh => {
-            // Most of a circle, clockwise from the top right, with an arrow
-            // head where it ends.
-            let radius = 6.0;
-            let (from, to) = (-FRAC_PI_4, -FRAC_PI_4 + 1.6 * PI);
-            let points: Vec<Pos2> = (0..=24)
-                .map(|i| c + Vec2::angled(from + (to - from) * i as f32 / 24.0) * radius)
-                .collect();
-            painter.add(Shape::line(points, Stroke::new(1.6, color)));
-            let tip = c + Vec2::angled(to) * radius;
-            let along = Vec2::angled(to + FRAC_PI_2);
-            let out = Vec2::angled(to);
-            painter.add(Shape::convex_polygon(
-                vec![
-                    tip + along * 3.2,
-                    tip - along * 1.2 + out * 3.0,
-                    tip - along * 1.2 - out * 3.0,
-                ],
-                color,
-                Stroke::NONE,
-            ));
-        }
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// The outline of a stadium (a rectangle with round ends) around `center`,
-/// its straight part `2 × half` long along `along`.
-fn capsule(center: Pos2, along: Vec2, half: f32, radius: f32) -> Vec<Pos2> {
-    let across = vec2(-along.y, along.x);
-    let mut points = Vec::with_capacity(26);
-    for (end, sign) in [(center + along * half, 1.0), (center - along * half, -1.0)] {
-        for i in 0..=12 {
-            let angle = -FRAC_PI_2 + PI * i as f32 / 12.0;
-            let direction = (along * angle.cos() + across * angle.sin()) * sign;
-            points.push(end + direction * radius);
-        }
-    }
-    points
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_capsule_is_closed_and_round_at_the_ends() {
-        let c = Pos2::new(10.0, 10.0);
-        let points = capsule(c, vec2(1.0, 0.0), 2.0, 3.0);
-        // The far ends lie on the axis, `half + radius` from the middle.
-        let far = points.iter().map(|p| (p.x - c.x).abs()).fold(0.0, f32::max);
-        assert!((far - 5.0).abs() < 1e-4, "{far}");
-        // Every point is `radius` from the straight part.
-        for p in &points {
-            let x = (p.x - c.x).clamp(-2.0, 2.0) + c.x;
-            let d = p.distance(Pos2::new(x, c.y));
-            assert!((d - 3.0).abs() < 1e-3, "{p:?} is {d} away");
-        }
-    }
+    crate::kit::icon_button_with(
+        ui,
+        sym,
+        "",
+        crate::kit::IconLook {
+            colour: Some(if active {
+                palette::accent()
+            } else {
+                palette::TEXT_DIM
+            }),
+            ..crate::kit::IconLook::default()
+        },
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }

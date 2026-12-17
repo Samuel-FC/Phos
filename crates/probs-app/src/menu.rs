@@ -30,6 +30,11 @@ pub(crate) enum MenuAction {
     /// View → Studio / Direct: the project's mode (FB-12).
     ModeStudio,
     ModeDirect,
+    /// View → Scene Bar (FB-53): one scene list left of the screens.
+    SceneBar,
+    /// View → Previews → Fit / Fill (FB-53).
+    PreviewsFit,
+    PreviewsFill,
     EngageOutputs,
     DisengageOutputs,
     About,
@@ -43,7 +48,7 @@ pub(crate) enum MenuAction {
 }
 
 impl MenuAction {
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 19] = [
         Self::New,
         Self::Open,
         Self::Save,
@@ -51,6 +56,9 @@ impl MenuAction {
         Self::ReplacePaths,
         Self::ModeStudio,
         Self::ModeDirect,
+        Self::SceneBar,
+        Self::PreviewsFit,
+        Self::PreviewsFill,
         Self::EngageOutputs,
         Self::DisengageOutputs,
         Self::About,
@@ -72,6 +80,9 @@ impl MenuAction {
             Self::ReplacePaths => "probs.replace-paths",
             Self::ModeStudio => "probs.mode-studio",
             Self::ModeDirect => "probs.mode-direct",
+            Self::SceneBar => "probs.scene-bar",
+            Self::PreviewsFit => "probs.previews-fit",
+            Self::PreviewsFill => "probs.previews-fill",
             Self::EngageOutputs => "probs.engage-outputs",
             Self::DisengageOutputs => "probs.disengage-outputs",
             Self::About => "probs.about",
@@ -94,6 +105,30 @@ impl MenuAction {
     }
 }
 
+/// The SF Symbol before each of our menu items (FB-53), by title. macOS
+/// draws its own items (Hide, Minimize, …) with symbols already.
+#[cfg(target_os = "macos")]
+const MENU_SYMBOLS: &[(&str, &str)] = &[
+    ("About ProBS", "info.circle"),
+    ("Check for Updates…", "arrow.down.circle"),
+    ("Settings…", "gearshape"),
+    ("Quit ProBS", "power"),
+    ("New Project", "doc.badge.plus"),
+    ("Open…", "folder"),
+    ("Save", "square.and.arrow.down"),
+    ("Save As…", "square.and.arrow.down.on.square"),
+    ("Replace File Paths…", "arrow.triangle.2.circlepath"),
+    ("Studio", "rectangle.split.2x1"),
+    ("Direct", "rectangle"),
+    ("Scene Bar", "sidebar.left"),
+    ("Previews", "rectangle.on.rectangle"),
+    ("Engage All Outputs", "play.display"),
+    ("Disengage All Outputs", "display"),
+    ("ProBS Manual", "book"),
+    ("ProBS on GitHub", "globe"),
+    ("Reveal Logs in Finder", "doc.text.magnifyingglass"),
+];
+
 /// Owns the menu bar. It must stay alive as long as the app runs.
 pub(crate) struct AppMenu {
     // Kept only so the NSMenu is not released.
@@ -103,6 +138,12 @@ pub(crate) struct AppMenu {
     /// The mode the View menu shows; `None` after a click on it (AppKit
     /// toggles a check item by itself, so it is set again).
     shown: Cell<Option<Mode>>,
+    scene_bar: CheckMenuItem,
+    fit: CheckMenuItem,
+    fill: CheckMenuItem,
+    /// The view the View menu shows (scene bar, previews fill); `None`
+    /// after a click on one.
+    shown_view: Cell<Option<(bool, bool)>>,
 }
 
 impl AppMenu {
@@ -171,7 +212,16 @@ impl AppMenu {
             CheckMenuItem::with_id(MenuAction::ModeStudio.id(), "Studio", true, false, None);
         let direct =
             CheckMenuItem::with_id(MenuAction::ModeDirect.id(), "Direct", true, false, None);
-        let view_menu = Submenu::with_items("View", true, &[&studio, &direct])?;
+        let scene_bar =
+            CheckMenuItem::with_id(MenuAction::SceneBar.id(), "Scene Bar", true, false, None);
+        let fit = CheckMenuItem::with_id(MenuAction::PreviewsFit.id(), "Fit", true, true, None);
+        let fill = CheckMenuItem::with_id(MenuAction::PreviewsFill.id(), "Fill", true, false, None);
+        let previews = Submenu::with_items("Previews", true, &[&fit, &fill])?;
+        let view_menu = Submenu::with_items(
+            "View",
+            true,
+            &[&studio, &direct, &separator(), &scene_bar, &previews],
+        )?;
 
         // Also the way back when an output covers the control window.
         let outputs_menu = Submenu::with_items(
@@ -220,6 +270,7 @@ impl AppMenu {
             menu.init_for_nsapp();
             window_menu.set_as_windows_menu_for_nsapp();
             help_menu.set_as_help_menu_for_nsapp();
+            probs_platform_macos::appearance::menu_bar_symbols(MENU_SYMBOLS);
         }
 
         Ok(Self {
@@ -227,6 +278,10 @@ impl AppMenu {
             studio,
             direct,
             shown: Cell::new(None),
+            scene_bar,
+            fit,
+            fill,
+            shown_view: Cell::new(None),
         })
     }
 
@@ -238,6 +293,23 @@ impl AppMenu {
         self.studio.set_checked(mode == Mode::Studio);
         self.direct.set_checked(mode == Mode::Direct);
         self.shown.set(Some(mode));
+    }
+
+    /// Checks Scene Bar and Fit or Fill in the View menu (cheap when
+    /// unchanged).
+    pub(crate) fn show_view(&self, scene_bar: bool, fill: bool) {
+        if self.shown_view.get() == Some((scene_bar, fill)) {
+            return;
+        }
+        self.scene_bar.set_checked(scene_bar);
+        self.fit.set_checked(!fill);
+        self.fill.set_checked(fill);
+        self.shown_view.set(Some((scene_bar, fill)));
+    }
+
+    /// After a click on a view item: set the checks again next frame.
+    pub(crate) fn view_clicked(&self) {
+        self.shown_view.set(None);
     }
 
     /// After a click on Studio or Direct: set both checks again next frame.

@@ -563,7 +563,7 @@ impl Workspace {
             short: true,
             translation: false,
         };
-        let colour = palette::ACCENT_BG;
+        let colour = palette::accent_bg();
         egui::ScrollArea::vertical()
             .id_salt("verse-grid")
             .auto_shrink([false, false])

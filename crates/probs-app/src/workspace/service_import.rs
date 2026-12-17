@@ -845,7 +845,7 @@ fn import_buttons(ui: &mut egui::Ui, summary: &str, items: Vec<String>) -> Outco
                     .font(crate::fonts::semibold(13.0))
                     .color(egui::Color32::WHITE),
             )
-            .fill(palette::ACCENT_BORDER)
+            .fill(palette::accent_border())
             .min_size(vec2(0.0, 26.0));
             if ui
                 .add_enabled(any, replace)
