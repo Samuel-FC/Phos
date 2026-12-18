@@ -1,7 +1,7 @@
-ProBS — Additional permission under GNU GPL version 3 section 7
+Phos — Additional permission under GNU GPL version 3 section 7
 ================================================================
 
-ProBS is licensed under the GNU General Public License version 3 (see LICENSE).
+Phos is licensed under the GNU General Public License version 3 (see LICENSE).
 
 As an additional permission under section 7 of the GNU GPL version 3:
 
@@ -18,6 +18,6 @@ additional permission to convey the resulting work. Corresponding Source for a
 non-source form of such a combination shall not include the source code for
 the parts of those libraries used, as well as that of the covered work.
 
-ProBS does not redistribute the Desktop Video drivers or the NDI runtime; users
+Phos does not redistribute the Desktop Video drivers or the NDI runtime; users
 install them separately. NDI(R) is a registered trademark of Vizrt NDI AB.
 DeckLink and Desktop Video are trademarks of Blackmagic Design Pty. Ltd.

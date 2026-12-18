@@ -1,6 +1,6 @@
 # Setup guide
 
-This guide is for the person who sets up the church Mac: installing ProBS, connecting screens, cards, cameras and sound, and setting up remote control. For running a service, see the [Operator guide](operator-guide.md). If something doesn't work, see [Troubleshooting](troubleshooting.md).
+This guide is for the person who sets up the church Mac: installing Phos, connecting screens, cards, cameras and sound, and setting up remote control. For running a service, see the [Operator guide](operator-guide.md). If something doesn't work, see [Troubleshooting](troubleshooting.md).
 
 ## Before you start
 
@@ -13,56 +13,64 @@ Depending on what you use, you may also need:
 
 | For | Install |
 |---|---|
-| NDI in and out | The **NDI Runtime** (version 6). ProBS shows a **Download…** button when it is missing. |
-| DeckLink cards (SDI in and out) | Blackmagic **Desktop Video**, version 14 or newer. ProBS shows a **Download…** button when it is missing. |
+| NDI in and out | The **NDI Runtime** (version 6). Phos shows a **Download…** button when it is missing. |
+| DeckLink cards (SDI in and out) | Blackmagic **Desktop Video**, version 14 or newer. Phos shows a **Download…** button when it is missing. |
 | Dante audio | **Dante Virtual Soundcard**, so Dante shows up on the Mac as a sound device. |
-| Stream Deck buttons | **Bitfocus Companion** and the ProBS module (see [Bitfocus Companion](#bitfocus-companion)). |
+| Stream Deck buttons | **Bitfocus Companion** and the Phos module (see [Bitfocus Companion](#bitfocus-companion)). |
 
-## Install ProBS
+## Install Phos
 
-1. Go to the ProBS releases page on GitHub (`github.com/Samuel-FC/ProBS/releases`) and download the `.dmg` file of the newest release.
-2. Open the `.dmg` and drag **ProBS** into **Applications**.
-3. Open ProBS from Applications. macOS says it cannot verify the developer. Click **Done**.
-4. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to ProBS. Confirm.
+1. Go to the Phos releases page on GitHub (`github.com/Samuel-FC/Phos/releases`) and download the `.dmg` file of the newest release.
+2. Open the `.dmg` and drag **Phos** into **Applications**.
+3. Open Phos from Applications. macOS says it cannot verify the developer. Click **Done**.
+4. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Phos. Confirm.
 
-You only do steps 3 and 4 once. Updates installed from inside ProBS open without these questions.
+You only do steps 3 and 4 once. Updates installed from inside Phos open without these questions.
 
-> Always run ProBS from the **Applications** folder. A copy that runs from the disk image cannot update itself.
+> Always run Phos from the **Applications** folder. A copy that runs from the disk image cannot update itself.
+
+### Coming from ProBS
+
+Phos was called ProBS until version 2.0. ProBS does not offer Phos as an update, so install Phos once with the steps above. The first time Phos opens, it takes over everything ProBS had on that Mac: settings, the song and Bible libraries, the outputs, the window layout, and the stream key and integration keys. Then delete **ProBS** from Applications.
+
+- Your `.probs` project files open in Phos. When you save one, Phos writes a `.phos` file next to it and works on that from then on. The `.probs` file stays as it was.
+- NDI outputs you already had keep their name "ProBS – …", so the receivers still find them. New NDI outputs are called "Phos – …".
+- In Bitfocus Companion, import the Phos module (see "Bitfocus Companion" below). It takes over the ProBS connections and buttons.
 
 ## First launch
 
-The first time, ProBS opens a new project with one screen ("Screen 1", 1920×1080 at 50 fps) and one scene ("Scene 1").
+The first time, Phos opens a new project with one screen ("Screen 1", 1920×1080 at 50 fps) and one scene ("Scene 1").
 
-Later launches reopen the project you used last. If ProBS stopped without saving (for example after a crash), it restores your unsaved changes and says: "ProBS restored the unsaved changes from your last session. Save them to keep them."
+Later launches reopen the project you used last. If Phos stopped without saving (for example after a crash), it restores your unsaved changes and says: "Phos restored the unsaved changes from your last session. Save them to keep them."
 
-**Outputs always start off.** After every launch the screens show only on the monitors inside ProBS. Press **⌘1** (**Outputs → Engage All Outputs**) or click a screen's dot to put it on air. This way ProBS never surprises the room with a picture after a restart.
+**Outputs always start off.** After every launch the screens show only on the monitors inside Phos. Press **⌘1** (**Outputs → Engage All Outputs**) or click a screen's dot to put it on air. This way Phos never surprises the room with a picture after a restart.
 
-Save your project with **File → Save** (**⌘S**). A project is a `.probs` file that you can keep anywhere, also in Dropbox.
+Save your project with **File → Save** (**⌘S**). A project is a `.phos` file that you can keep anywhere, also in Dropbox.
 
 ## Permissions
 
-macOS asks for permission the first time ProBS needs something:
+macOS asks for permission the first time Phos needs something:
 
-| Permission | When ProBS asks |
+| Permission | When Phos asks |
 |---|---|
 | **Camera** | When a camera or capture card is first used in a scene. |
 | **Microphone** | When a camera's sound or a **Live sound** element (for example Dante) is first used. |
 | **Screen Recording** | When you capture a display or a window, or list the windows. |
-| **Local Network** | When ProBS first uses the local network: NDI, Companion and the web remote. |
+| **Local Network** | When Phos first uses the local network: NDI, Companion and the web remote. |
 
 **Settings → Permissions** (**⌘,**) lists Camera, Microphone and Screen Recording with their state: **Allowed**, **Not asked yet** (with **Ask**), **Not allowed** or **Blocked by a profile** (with **Open System Settings**). Local Network is in **System Settings → Privacy & Security → Local Network**.
 
-If you clicked "Don't Allow" by mistake, click **Open System Settings**, switch ProBS on, and if macOS asks, quit and reopen ProBS.
+If you clicked "Don't Allow" by mistake, click **Open System Settings**, switch Phos on, and if macOS asks, quit and reopen Phos.
 
 ## Updates
 
-ProBS checks GitHub for a new version about 30 seconds after it starts, and whenever you choose **ProBS → Check for Updates…**. When it finds one, the toolbar shows **Update available: X.Y.Z** (left of Undo and Redo). Click it to see **WHAT'S NEW** and the buttons:
+Phos checks GitHub for a new version about 30 seconds after it starts, and whenever you choose **Phos → Check for Updates…**. When it finds one, the toolbar shows **Update available: X.Y.Z** (left of Undo and Redo). Click it to see **WHAT'S NEW** and the buttons:
 
 - **Install & Restart**: installs now and opens the new version.
-- **Install on Quit**: installs the next time you quit ProBS.
+- **Install on Quit**: installs the next time you quit Phos.
 - **Later**, or **Skip This Version**.
 
-**ProBS never installs during a service.** While any output is engaged or a livestream runs, **Install & Restart** is greyed out ("Disengage outputs first") and a red banner explains why. **Install on Quit** still works. The automatic check is also skipped while outputs are engaged.
+**Phos never installs during a service.** While any output is engaged or a livestream runs, **Install & Restart** is greyed out ("Disengage outputs first") and a red banner explains why. **Install on Quit** still works. The automatic check is also skipped while outputs are engaged.
 
 **Channels.** In **Settings → Updates** pick a channel:
 
@@ -73,7 +81,7 @@ The same tab has **Check for updates automatically after launch**, **Check Now**
 
 ## Screens and canvases
 
-A **screen** is one picture ProBS makes. Make one for each different picture you need, for example "LED wall", "Side screens", "Stage" and "Livestream". Two projectors that show the same picture can share one screen (a screen can have several outputs).
+A **screen** is one picture Phos makes. Make one for each different picture you need, for example "LED wall", "Side screens", "Stage" and "Livestream". Two projectors that show the same picture can share one screen (a screen can have several outputs).
 
 - Add a screen with **+ Screen** after the last column, or in the Screens & Outputs window.
 - Each screen has a **Canvas**: the size in pixels you design its scenes at, such as 1920 × 1080, or 3072 × 1152 for a wide LED wall. Use the size of the display or LED processor input it goes to.
@@ -113,10 +121,10 @@ Livestreams are separate: engaging and disengaging leaves them alone (see [Strea
 ### Send a screen to a display
 
 1. Connect the display, projector or LED processor to the Mac.
-2. In Screens & Outputs, choose the screen and click **+ Display**. The menu lists the connected displays this screen doesn't use yet; the one with the ProBS window says "(this window's display)".
+2. In Screens & Outputs, choose the screen and click **+ Display**. The menu lists the connected displays this screen doesn't use yet; the one with the Phos window says "(this window's display)".
 3. Click **Engage** (or the screen's dot).
 
-The output fills the whole display, without a menu bar or pointer. If you engage the display the ProBS window is on, the output covers it: press **⌘.** to take every output off air.
+The output fills the whole display, without a menu bar or pointer. If you engage the display the Phos window is on, the output covers it: press **⌘.** to take every output off air.
 
 If a display is unplugged while on air, the screen's dot turns amber with **Not connected**. When you plug it back in, the picture comes back by itself.
 
@@ -126,7 +134,7 @@ If a display is unplugged while on air, the screen's dot turns amber with **Not 
 2. Choose the screen and click **+ NDI** (one per screen).
 3. Click **Engage**.
 
-The screen appears on the network under its own name: the screen "Stage" becomes **ProBS – Stage**. While on air, the row shows how many receivers are watching ("2 watching"). NDI carries the screen's sound too, after its level and mute.
+The screen appears on the network under its own name: the screen "Stage" becomes **Phos – Stage**. While on air, the row shows how many receivers are watching ("2 watching"). NDI carries the screen's sound too, after its level and mute.
 
 ### Send a screen to a DeckLink card
 
@@ -135,7 +143,7 @@ The screen appears on the network under its own name: the screen "Stage" becomes
 3. Choose the screen and click **+ DeckLink**. It lists the connectors that can play out and aren't used yet, such as "DeckLink 8K Pro (1)". Each connector can play one screen.
 4. Pick the **Mode** (the video format on the cable):
    - **Screen's (1080p50)** follows the screen's canvas and frame rate. This is the usual choice.
-   - Or any mode the connector offers. ProBS scales the screen into it.
+   - Or any mode the connector offers. Phos scales the screen into it.
 5. Pick the placement:
    - **Scaled to fit**: the whole screen, scaled into the mode.
    - **Top left, 1:1**: pixel for pixel from the top left corner, black to the right and below. Use this for an LED processor that takes its part of a standard signal. With the "Screen's" mode it picks the smallest mode that holds the whole screen (a 3072×1152 wall at 50 fps plays 2160p50). **Cut off** warns when the screen is bigger than the mode.
@@ -158,7 +166,7 @@ Set the level with the screen's **AUDIO** fader here or in the **Audio** tab of 
 
 ### Stream to YouTube
 
-ProBS can stream a screen and its sound straight to YouTube (or another RTMP or RTMPS server).
+Phos can stream a screen and its sound straight to YouTube (or another RTMP or RTMPS server).
 
 1. In **YouTube Studio → Go live**, copy the **Stream key**.
 2. In Screens & Outputs, choose the screen to stream (for example "Livestream") and click **+ Stream**. A **STREAM** row appears, named "YouTube", with YouTube's server filled in (`rtmps://a.rtmps.youtube.com:443/live2`).
@@ -177,7 +185,7 @@ Good to know:
 - A stream starts with **Start stream** here, the screen's **stream icon** or its **dot**, Companion or the API. It stops with **Stop stream** (here or in the stream icon's popup), the dot (after a question, together with the outputs), Companion or the API. The web remote only shows a stream icon in its colour. **Engage**, **⌘1** and **⌘.** don't touch it.
 - The server, size and bitrates can't change while it runs, and a running stream can't be removed ("Stop the stream before removing it.").
 - Removing the STREAM row also removes its key from the Keychain.
-- While a stream runs, ProBS won't install updates.
+- While a stream runs, Phos won't install updates.
 
 Operators start and stop the stream from the screen's stream icon: see [Go live on YouTube](operator-guide.md#go-live-on-youtube).
 
@@ -197,12 +205,12 @@ You can switch an element to another input at any time. It stays in its scenes w
 
 - Pick the camera under **CAMERAS**. Capture cards (USB or Thunderbolt) appear here too.
 - **Format**: **Device default**, or a size and frame rate such as "1920×1080 · 50 fps".
-- With **Play its sound** on, ProBS uses the Mac sound input with the same name as the camera (shown as **Matching:** and that name). Pick another sound input if needed. This needs the Microphone permission.
+- With **Play its sound** on, Phos uses the Mac sound input with the same name as the camera (shown as **Matching:** and that name). Pick another sound input if needed. This needs the Microphone permission.
 
 ### DeckLink inputs
 
 - Pick the connector under **DECKLINK**, such as "DeckLink 8K Pro (3)". Desktop Video Setup decides which connectors are inputs.
-- ProBS detects the incoming format by itself. **No signal** means nothing arrives on the cable.
+- Phos detects the incoming format by itself. **No signal** means nothing arrives on the cable.
 - **Play its sound** plays SDI channels 1 and 2.
 
 ### NDI sources
@@ -239,7 +247,7 @@ Songs and Bible translations are stored **on this Mac**, not in the project. The
 - **Song Files…**: pick ProPresenter 7 `.pro` files, OpenLyrics, ChordPro or text files.
 - **Folder (e.g. a ProPresenter library)…**: imports a whole folder. ProPresenter 7 usually keeps its libraries in `Documents/ProPresenter/Libraries`, where this dialog starts.
 
-ProBS reports "Imported N songs. M were already in the library, K could not be read". To copy a song to another Mac, right-click it and choose **Export as OpenLyrics…**, then import that file there.
+Phos reports "Imported N songs. M were already in the library, K could not be read". To copy a song to another Mac, right-click it and choose **Export as OpenLyrics…**, then import that file there.
 
 **Bibles.** The **Statenvertaling**, **KJV** and **WEB** are built in. To add a translation the church is allowed to use (for example a licensed HSV file), open the **Bible** tab, click the **gear** (Bible Settings) and then **Translations…**:
 
@@ -250,17 +258,17 @@ A form asks for the name, abbreviation and language before adding it. ProPresent
 
 ## Voordienst and Vertaling
 
-The **Lyrics** and **Bible** playlists can be filled from the church's own apps (see the [Operator guide](operator-guide.md#import-the-playlists-from-voordienst-and-vertaling)). Set them up once per Mac in **ProBS → Settings → Integrations**:
+The **Lyrics** and **Bible** playlists can be filled from the church's own apps (see the [Operator guide](operator-guide.md#import-the-playlists-from-voordienst-and-vertaling)). Set them up once per Mac in **Phos → Settings → Integrations**:
 
 1. **Voordienst** (song setlists). In Voordienst, a church admin makes a key under **Instellingen → API-sleutels**. Voordienst shows it once: copy it.
-2. In ProBS, paste it into **API key** next to Voordienst and press **Tab**. A **✓** means it is saved in this Mac's Keychain. Click **Test**: "Connected (N found)" means it works.
+2. In Phos, paste it into **API key** next to Voordienst and press **Tab**. A **✓** means it is saved in this Mac's Keychain. Click **Test**: "Connected (N found)" means it works.
 3. **Vertaling** (a sermon's Bible references). On Vertaling's admin page, make a token under **API tokens**, then paste and test it the same way.
 
 The **Address** fields hold `https://voordienst.samuelcoste.nl` and `https://vertaling.samuelcoste.nl`. Change them only to use a test server. **Remove** takes a key out of the Keychain. A key that was revoked shows "refused the API key": make a new one.
 
 ## The media folder and moving projects between Macs
 
-ProBS never copies your media. A project remembers where each image, video, sound file and slideshow folder is, and shows changes to those files at once. That's why the same files must be reachable on every Mac that opens the project.
+Phos never copies your media. A project remembers where each image, video, sound file and slideshow folder is, and shows changes to those files at once. That's why the same files must be reachable on every Mac that opens the project.
 
 **Set the media folder on every Mac:**
 
@@ -271,34 +279,34 @@ A project saved on one Mac then opens on another with every file under that fold
 
 **Missing files.** When a project opens with files that aren't on this Mac, the **Missing files** window lists the folders they were in, with "12 missing" for each:
 
-1. Click **Locate…** next to a folder and show ProBS where that folder is on this Mac.
-2. ProBS finds its files, and every other missing file in the same place under it ("16 files found"). The list updates.
+1. Click **Locate…** next to a folder and show Phos where that folder is on this Mac.
+2. Phos finds its files, and every other missing file in the same place under it ("16 files found"). The list updates.
 3. Close the window with **Not now**, or use **Replace File Paths…**.
 
 **File → Replace File Paths…** moves every file and folder of the project from one folder to another in one step:
 
 1. Type or choose the old folder in **From** and the new folder in **To** (whole folders, starting with `/`).
-2. ProBS shows "n paths will change".
+2. Phos shows "n paths will change".
 3. Click **Replace**. One **⌘Z** undoes it.
 
 ## Bitfocus Companion
 
-The Companion module puts ProBS on a Stream Deck: scenes, transitions, lyrics, Bible, slideshows, timers, messages, themes, panic and the livestream, with buttons that light up when what they control is on air.
+The Companion module puts Phos on a Stream Deck: scenes, transitions, lyrics, Bible, slideshows, timers, messages, themes, panic and the livestream, with buttons that light up when what they control is on air.
 
 **Install the module:**
 
-1. In ProBS open **Settings → Remote control (API)**. Next to **Companion:** it shows the package for this version (`companion-probs-<version>.tgz`). Click **Download**.
+1. In Phos open **Settings → Remote control (API)**. Next to **Companion:** it shows the package for this version (`companion-phos-<version>.tgz`). Click **Download**.
 2. In Companion, open the **Modules** page and import that file.
 
-Update the module whenever you update ProBS, so they stay in step.
+Update the module whenever you update Phos, so they stay in step.
 
 **Add the connection:**
 
-1. In Companion, add a **ProBS** connection.
-2. Pick the Mac under **ProBS on the network**, or leave it empty and type the **Address** and **Port** (7070 unless you changed it; `127.0.0.1` when Companion runs on the same Mac).
-3. If **Require token** is on in ProBS, paste the token in **Token (only when ProBS requires one)**.
+1. In Companion, add a **Phos** connection.
+2. Pick the Mac under **Phos on the network**, or leave it empty and type the **Address** and **Port** (7070 unless you changed it; `127.0.0.1` when Companion runs on the same Mac).
+3. If **Require token** is on in Phos, paste the token in **Token (only when Phos requires one)**.
 
-The connection turns green once it has the first status from ProBS. If ProBS quits or the network drops, it keeps trying to reconnect.
+The connection turns green once it has the first status from Phos. If Phos quits or the network drops, it keeps trying to reconnect.
 
 **Presets** are built from the open project and update when it changes. Drag them onto a page:
 
@@ -312,7 +320,7 @@ The connection turns green once it has the first status from ProBS. If ProBS qui
 - **Panic**: black, logo and restore.
 - **Livestream**: **GO LIVE** and **END STREAM** on separate buttons, so one press never ends a stream by mistake.
 
-**Actions** include: scene take and cue, Transition All, take a screen's cued scene, clear a screen, panic and restore; lyrics and Bible next, previous, clear and show a slide; select a song or passage from the playlist; timers start, stop, reset and add time; show or hide a stage message or a typed text; put a theme on air; slideshow next, previous, show a slide by name, play and pause; livestream start and stop. **Any ProBS command (JSON)** sends any command from the API docs.
+**Actions** include: scene take and cue, Transition All, take a screen's cued scene, clear a screen, panic and restore; lyrics and Bible next, previous, clear and show a slide; select a song or passage from the playlist; timers start, stop, reset and add time; show or hide a stage message or a typed text; put a theme on air; slideshow next, previous, show a slide by name, play and pause; livestream start and stop. **Any Phos command (JSON)** sends any command from the API docs.
 
 Buttons store scenes, screens, timers and messages by their id, so they keep working after a rename.
 
@@ -332,13 +340,13 @@ Names become lower case with underscores: the screen "LED Wall" gives `screen_le
 
 ## The web remote
 
-Any phone, tablet or computer on the same network can control ProBS from a web browser. Nothing to install.
+Any phone, tablet or computer on the same network can control Phos from a web browser. Nothing to install.
 
 1. Open **Settings → Remote control (API)**. Next to **Web remote:** it shows the address, such as `http://192.168.1.20:7070/remote/`.
 2. Click **Copy** and send the link to the phone, or **Open** to try it on the Mac. Typing just the Mac's address and port (`http://192.168.1.20:7070`) works too.
 3. On an iPhone or iPad, **Share → Add to Home Screen** keeps it one tap away.
 
-When **Require token** is on, the copied link carries the token, so it connects at once. Only send it to people who may control ProBS. Without the token in the link, the remote asks for it ("This ProBS requires a token").
+When **Require token** is on, the copied link carries the token, so it connects at once. Only send it to people who may control Phos. Without the token in the link, the remote asks for it ("This Phos requires a token").
 
 The remote shows, top right, **● Connected**, **● Connecting…**, **● Token needed** or **● Offline**, and reconnects by itself (at once when a phone wakes). Top left, before its name, each livestream has a small stream icon: green while live, orange while it connects, red while it reconnects, grey when off. Touch or hover it for its name and state. Streams start and stop on the Mac (or from Companion or the API), not from the remote. It has:
 
@@ -356,19 +364,19 @@ A phone shows one column; an iPad two.
 
 ## The HTTP API
 
-Everything you can do in ProBS can also be done over its API, for your own scripts or other systems.
+Everything you can do in Phos can also be done over its API, for your own scripts or other systems.
 
 - **Address:** `http://<Mac address>:7070` (change the port in **Settings → Remote control (API)**, then **Apply**).
 - **Docs:** `http://<Mac address>:7070/api/docs` lists every route and command, with buttons to try them. **Open the API docs** in Settings opens it. The OpenAPI description is at `/api/openapi.json`.
 - **Token:** off by default. With **Require token** on, every request needs the header `Authorization: Bearer <token>` (a WebSocket can pass `?token=` instead). The docs page and the web remote's files need no token.
 - **Main routes:** `GET /api/v1/status` and `/api/v1/state` (what is on air), `POST /api/v1/command` (any command as JSON, such as `{"type": "transition.all"}`), `GET /api/v1/ws` (live updates over a WebSocket), and short routes such as `POST /api/v1/scenes/<scene>/take` and `POST /api/v1/transition`. A scene, screen or element can be named by its id or its name.
 - **Text from other systems:** `PUT /api/v1/text/<element>` with plain text as the body sets what a text element shows.
-- ProBS announces itself on the network (Bonjour), which is how Companion finds it.
+- Phos announces itself on the network (Bonjour), which is how Companion finds it.
 - **AI assistants (MCP):** an AI assistant such as Claude can connect to `http://<Mac address>:7070/mcp` (shown in Settings with **Copy**). It can then read what the screens show and run every command, so treat it like any other remote control. With **Require token** on, it needs the token as a bearer token.
 
 ## The Settings window
 
-Open it with **ProBS → Settings…** (**⌘,**). It has five tabs:
+Open it with **Phos → Settings…** (**⌘,**). It has five tabs:
 
 | Tab | What's in it |
 |---|---|
@@ -384,10 +392,10 @@ Screens and outputs are not in Settings: they are in the [Screens & Outputs wind
 
 | What | Where |
 |---|---|
-| Screens, scenes, elements, playlists, timers, messages, themes | The project (`.probs` file), wherever you save it |
-| Which display, DeckLink connector, NDI, sound device or stream each screen uses | This Mac (`~/Library/Application Support/ProBS`) |
+| Screens, scenes, elements, playlists, timers, messages, themes | The project (`.phos` file), wherever you save it |
+| Which display, DeckLink connector, NDI, sound device or stream each screen uses | This Mac (`~/Library/Application Support/Phos`) |
 | Songs and Bible translations | This Mac, same folder |
 | Settings (update channel, API port and token, media folder, integration addresses) | This Mac, same folder |
 | Stream keys and the Voordienst and Vertaling API keys | This Mac's Keychain |
-| Logs and crash reports | `~/Library/Logs/ProBS` (**Help → Reveal Logs in Finder**) |
-| Images, videos, sound files and slideshow folders | Where they already are: ProBS never copies them |
+| Logs and crash reports | `~/Library/Logs/Phos` (**Help → Reveal Logs in Finder**) |
+| Images, videos, sound files and slideshow folders | Where they already are: Phos never copies them |

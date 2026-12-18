@@ -1,8 +1,8 @@
-//! `cargo xtask bundle`: builds `target/dist/ProBS.app` (ARCHITECTURE §13).
+//! `cargo xtask bundle`: builds `target/dist/Phos.app` (ARCHITECTURE §13).
 //!
 //! The bundle gets the binary, `Info.plist` from `packaging/Info.plist` with the
 //! version filled in, and the icon. It is then code-signed: with the identity
-//! in `PROBS_SIGN_IDENTITY` (the self-signed release certificate, ADR-003), or
+//! in `PHOS_SIGN_IDENTITY` (the self-signed release certificate, ADR-003), or
 //! ad hoc when that is not set, which is fine for local builds.
 
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::util::{self, Args};
 
-pub const APP_NAME: &str = "ProBS.app";
+pub const APP_NAME: &str = "Phos.app";
 pub const BUNDLE_ID: &str = "io.github.samuel-fc.probs";
 
 /// The version used when none is given: the Cargo placeholder version.
@@ -34,16 +34,16 @@ pub struct Signer {
 }
 
 impl Signer {
-    /// From `--sign-identity`/`--keychain`, else `PROBS_SIGN_IDENTITY`/`PROBS_SIGN_KEYCHAIN`.
+    /// From `--sign-identity`/`--keychain`, else `PHOS_SIGN_IDENTITY`/`PHOS_SIGN_KEYCHAIN`.
     pub fn from_args(args: &mut Args) -> Result<Self> {
         let from_env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         Ok(Self {
             identity: args
                 .value("--sign-identity")?
-                .or_else(|| from_env("PROBS_SIGN_IDENTITY")),
+                .or_else(|| from_env("PHOS_SIGN_IDENTITY")),
             keychain: args
                 .value("--keychain")?
-                .or_else(|| from_env("PROBS_SIGN_KEYCHAIN"))
+                .or_else(|| from_env("PHOS_SIGN_KEYCHAIN"))
                 .map(PathBuf::from),
         })
     }
@@ -83,21 +83,21 @@ pub fn run(mut args: Args) -> Result<()> {
     Ok(())
 }
 
-/// Builds and signs `target/dist/ProBS.app` and returns its path.
+/// Builds and signs `target/dist/Phos.app` and returns its path.
 pub fn build(version: Option<&str>, profile: Profile, signer: &Signer) -> Result<PathBuf> {
     let version_text = version.unwrap_or(LOCAL_VERSION);
     let parsed = semver::Version::parse(version_text)
         .with_context(|| format!("`{version_text}` is not a version like 1.2.3 or 1.2.3-rc.4"))?;
     if !parsed.build.is_empty() {
-        bail!("build metadata (`+…`) is not allowed in a ProBS version");
+        bail!("build metadata (`+…`) is not allowed in a Phos version");
     }
 
     // The web remote first: release builds of the API embed it.
     crate::remote::build()?;
 
-    // Compile, with the version baked into probs_core::VERSION.
+    // Compile, with the version baked into phos_core::VERSION.
     let mut cargo = util::cargo();
-    cargo.args(["build", "--package", "probs-app"]);
+    cargo.args(["build", "--package", "phos-app"]);
     if profile == Profile::Release {
         cargo.arg("--release");
     }
@@ -105,8 +105,8 @@ pub fn build(version: Option<&str>, profile: Profile, signer: &Signer) -> Result
         cargo.arg("--locked");
     }
     match version {
-        Some(v) => cargo.env("PROBS_VERSION", v),
-        None => cargo.env_remove("PROBS_VERSION"),
+        Some(v) => cargo.env("PHOS_VERSION", v),
+        None => cargo.env_remove("PHOS_VERSION"),
     };
     util::run(&mut cargo)?;
 
@@ -114,7 +114,7 @@ pub fn build(version: Option<&str>, profile: Profile, signer: &Signer) -> Result
         Profile::Debug => "debug",
         Profile::Release => "release",
     };
-    let binary = util::target_dir().join(profile_dir).join("ProBS");
+    let binary = util::target_dir().join(profile_dir).join("Phos");
 
     let dist = util::dist_dir();
     std::fs::create_dir_all(&dist)?;
@@ -126,7 +126,7 @@ pub fn build(version: Option<&str>, profile: Profile, signer: &Signer) -> Result
     std::fs::create_dir_all(&macos)?;
     std::fs::create_dir_all(&resources)?;
 
-    std::fs::copy(&binary, macos.join("ProBS"))
+    std::fs::copy(&binary, macos.join("Phos"))
         .with_context(|| format!("could not copy {}", binary.display()))?;
     std::fs::copy(
         util::root().join("packaging/AppIcon.icns"),
