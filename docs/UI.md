@@ -1,7 +1,7 @@
-# ProBS — UI Concept & Mockups
+# Phos — UI Concept & Mockups
 
 ## Sources of inspiration
-- **The original sketch:** `Mockup/ProBS - v0.jpeg`. It has four columns (LED wall, Side screen, Stage, Livestream). Each column has **Live** at the top, a **Transition** button, **Preview** below it, and a lower split with the **scene list** on the left and the **elements/layers** of the selected scene on the right. The livestream column shows a slideshow with child slides and background audio.
+- **The original sketch:** `Mockup/Phos - v0.jpeg`. It has four columns (LED wall, Side screen, Stage, Livestream). Each column has **Live** at the top, a **Transition** button, **Preview** below it, and a lower split with the **scene list** on the left and the **elements/layers** of the selected scene on the right. The livestream column shows a slideshow with child slides and background audio.
 - **OBS Studio:** Studio Mode (preview and program with a transition in between), the Scenes and Sources docks (source order = z-order), transform handles on the preview, dockable panels.
 - **ProPresenter:**
   - A slide grid coloured by group (Verse, Chorus, Bridge), clicked to go live.
@@ -15,7 +15,7 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 ## Main window anatomy
 ```
 ┌ Toolbar ─────────────────────────────────────────────────────────────────────────────┐
-│ ProBS ▸ project   [Studio | Direct]  Transition: Fade 0.5s  [TRANSITION ALL]  [Clear▾] │
+│ Phos ▸ project   [Studio | Direct]  Transition: Fade 0.5s  [TRANSITION ALL]  [Clear▾] │
 │                                                 outputs ● engaged   CPU 18%  ⟳ update │
 ├──────────────┬──────────────┬──────────────┬──────────────┬──────────────────────────┤
 │ LED wall  🔗 │ Side screen🔗│ Stage     🔗 │ Livestream 🔗│  Inspector (contextual)  │
@@ -46,10 +46,10 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 6. **Update:** a badge appears in the toolbar. The dialog shows the changelog, and Install is disabled while outputs are engaged.
 
 ## Implemented (M0: app shell, updates, licences)
-- **Theme:** `crates/probs-app/src/theme.rs` holds the mockup palette (backgrounds `#0f1115`/`#171a20`/`#1d2128`, border `#2f3540`, text `#e6e8eb`/`#a3abb7`, accent `#8ab4f8`, live `#c62a2f`, preview `#6fdc9f`, warning `#f2c94c`). Always dark (ADR-014).
-- **Menu bar:** ProBS (About, Check for Updates…, Settings… ⌘,, Services, Hide…, Quit ⌘Q), Window (Minimize, Zoom, Full Screen, Bring All to Front), Help (ProBS on GitHub, Reveal Logs in Finder).
+- **Theme:** `crates/phos-app/src/theme.rs` holds the mockup palette (backgrounds `#0f1115`/`#171a20`/`#1d2128`, border `#2f3540`, text `#e6e8eb`/`#a3abb7`, accent `#8ab4f8`, live `#c62a2f`, preview `#6fdc9f`, warning `#f2c94c`). Always dark (ADR-014).
+- **Menu bar:** Phos (About, Check for Updates…, Settings… ⌘,, Services, Hide…, Quit ⌘Q), Window (Minimize, Zoom, Full Screen, Bring All to Front), Help (Phos on GitHub, Reveal Logs in Finder).
 - **Window:** placeholder workspace with the name and version, and a status bar (status dot, "Update available: X" badge when a check found one, GPU, version).
-- **About ProBS:** icon, version, licence line, GitHub link, GPU, and **Licences…**: ProBS's GPL-3.0 and SDK exception, the NDI and DeckLink trademark notices, the font licences, and every Rust crate under its licence text (collapsed entries).
+- **About Phos:** icon, version, licence line, GitHub link, GPU, and **Licences…**: Phos's GPL-3.0 and SDK exception, the NDI and DeckLink trademark notices, the font licences, and every Rust crate under its licence text (collapsed entries).
 - **Update dialog** (mockup board 5, M0-13): title with LATEST or PRE-RELEASE chip, "You have X · channel · published date", Stable/Release Candidate channel cards (clicking one re-checks), WHAT'S NEW rows with NEW/FIX/PERF/MISC chips, the red live-guard banner while outputs are engaged, and the buttons Skip This Version, Later, Install on Quit and **Install & Restart** (blue; grey and disabled while engaged). It also has states for checking, up to date, downloading (progress bar, Hide) and errors (Try Again).
 - **Settings… (⌘,):** for now only Updates: the channel cards, "Check for updates automatically after launch", Check Now and a link to all releases. The full Settings board (screens, outputs) arrives with M2.
 - **Fonts:** Inter 4.1 for the UI (Regular, and SemiBold through `fonts::semibold()` for titles, because egui's `strong()` only changes the colour) and JetBrains Mono NL 2.304 for numbers, versions and timecodes (`fonts::mono()`). Text sizes: body and buttons 13 pt, small 11 pt, headings 18 pt semibold, monospace 12 pt.
@@ -123,7 +123,7 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Settings → Remote control:** the **web remote's address** on this Mac's network with Copy and Open (with the token on, both carry it, so the link connects at once), **Companion: Download** (the module package of this version, from its GitHub release), the port (Apply restarts the API) with a link to the API docs, and **Require token** (off by default) with the token, Copy, **Edit** (type your own, e.g. an easy password; 1–64 characters, no spaces) and New Token.
 - **API docs** at `http://<Mac>:7070/api/docs`: every route and command, with Send/Run buttons. A thumbnail shows as the picture.
 - **Web remote** at `http://<Mac>:7070/remote/` (or just `http://<Mac>:7070`), as in the mockup's Remote board: scenes (tap to put on air, also in Studio mode since FB-17; red LIVE, green PREVIEW for a scene cued at the desk), Transition All, lyrics Prev/Next/Clear and the selected song's slides to tap, Bible Prev/Next/Clear, timers Start/Stop/Reset, saved stage messages and a typed one. One column on a phone; two on an iPad (scenes, timers and messages left; lyrics and Bible right). It asks for the token when one is required, shows refusals at the bottom, and reconnects by itself (at once when a phone wakes).
-- **Companion module:** import `companion-probs-<version>.tgz` from the release on Companion's Modules page, add a ProBS connection, and drag the presets onto a page (`integrations/companion-module-probs/companion/HELP.md`).
+- **Companion module:** import `companion-phos-<version>.tgz` from the release on Companion's Modules page, add a Phos connection, and drag the presets onto a page (`integrations/companion-module-phos/companion/HELP.md`).
 
 ## Implemented (FB-12: UI simplifications)
 - **Column header:** a dot, the name, a chain-link icon and a gear. The dot is green while the screen's outputs are on air, and a red ring with a black middle when off (placeholders too); a click puts them on air or takes them off. On a placeholder the click opens the screen's settings, where a display is added. Amber with "Not connected" means it is on air but a display is unplugged. The chain is lit while the screen is linked; a click links or unlinks it. The gear opens the screen's settings.
@@ -148,16 +148,16 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 ## Implemented (M7, rc 1: cameras, screen capture, NDI)
 - **New elements:** the + of a scene's layers and **+ New Element** have **Camera ▸** (each connected camera or capture card), **Screen capture ▸** (each display, and **Window ▸** with the windows on screen, "App — Title") and **NDI source ▸** (the sources found on the network). Without the NDI Runtime the NDI menu says "NDI Runtime not installed" with **Download…**; without Screen Recording access the window list says so with **Open System Settings**. The Elements tab has an **Inputs** filter.
 - **Inspector → Input:** a camera's device and **format** ("Device default", or e.g. "1920×1080 · 50 fps"); a capture's display or window and **Show pointer**; an NDI input's source. Below it, the state: a green dot with the picture size when live, or Starting…, No signal, Not connected, Camera / Screen Recording access is off (with **Open System Settings**), NDI Runtime not installed (with **Download…**), Not in a scene (an input runs while it is placed in a scene). Choosing another device renames an element still named after the old one.
-- **NDI out:** a screen's settings have **Add NDI** (once per screen): the output is "NDI · ProBS – <screen>", engaged and disengaged like a display; on air it shows how many receivers watch.
+- **NDI out:** a screen's settings have **Add NDI** (once per screen): the output is "NDI · Phos – <screen>", engaged and disengaged like a display; on air it shows how many receivers watch.
 
 ## Implemented (L-01: MCP server, v0.9.0-rc.6)
 - **Settings → Remote control:** a row **AI assistants (MCP):** with the address (`http://<this Mac>:7070/mcp`) and **Copy**; hover explains what it is and that the token is needed when "Require token" is on.
-- An assistant connected there sees a tool per ProBS command (`scene_take`, `lyrics_next`, …) and `get_status`, and the resources `probs://status` and `probs://state`.
+- An assistant connected there sees a tool per Phos command (`scene_take`, `lyrics_next`, …) and `get_status`, and the resources `phos://status` and `phos://state`.
 
 ## Implemented (FB-46 arrow keys, FB-47 simpler remote, v0.9.0-rc.10)
 - **↓ / ↑ (FB-46):** the next or previous song or passage of the playlist of what is presented (lyrics or Bible), with its first slide on air at once (Samuel's choice). At the end of the playlist nothing changes. ← → (Page Up/Down) step slides. Companion's Next/Previous Song and Passage actions have "Show its first slide at once".
 - **Web remote (FB-47):**
-  - The LIVESTREAM card is gone. A small stream icon per stream sits top left before "ProBS Remote": green live, orange connecting, red reconnecting, grey off; name and state as its title.
+  - The LIVESTREAM card is gone. A small stream icon per stream sits top left before "Phos Remote": green live, orange connecting, red reconnecting, grey off; name and state as its title.
   - The SLIDESHOWS section is gone. A third tab, **Slideshows** (picture icon, red dot while one in a scene is on air), lists the slideshows used in scenes (scene, screen, layer order) as a playlist: on air in red, picked (per remote; default the one on air, else the first) in the accent colour.
   - Under it: ◀ Prev / Play–Pause / Next ▶ for the picked slideshow, then its slides top to bottom as rows with a picture (16:9 box, up to 200 px wide) and the name and number. The slide shown is marked (accent; red when the slideshow is on air), and a tap goes to it (`slideshow.go_to` by id).
 
@@ -210,7 +210,7 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 
 ## Implemented (feedback batch O, v0.9.0-rc.1)
 - **Empty text (FB-38):** a text element's text, and a layer's text override, can be cleared. Then nothing shows.
-- **Text from outside (FB-38):** a text element's properties have **From URL**, **Value** (a JSON path such as `number`; empty: the whole answer) and **Every** (5 s). ProBS fetches the URL in the background and shows the value; under the rows: "Now: 12", or why it can't read the URL (the last value stays up). Other systems can push text with `PUT /api/v1/text/<element>` (plain text body) or `text.feed`. The newest value shows; the element's own text shows until one arrives.
+- **Text from outside (FB-38):** a text element's properties have **From URL**, **Value** (a JSON path such as `number`; empty: the whole answer) and **Every** (5 s). Phos fetches the URL in the background and shows the value; under the rows: "Now: 12", or why it can't read the URL (the last value stays up). Other systems can push text with `PUT /api/v1/text/<element>` (plain text body) or `text.feed`. The newest value shows; the element's own text shows until one arrives.
 - **Padding (FB-38):** Text style ▸ Layout ▸ **Padding** (all sides) and **Each side**, which shows Left, Right, Top and Bottom. It works like the other style keys, on the element or overridden per layer, for every text kind.
 - **Return saves a rename (FB-39):** in the rename popup and Duplicate…, Return is OK (and Escape cancels). Renaming a theme in Manage Themes saves on Return too.
 
@@ -272,7 +272,7 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **Mini meter:** a thin meter on the right edge of each screen's LIVE monitor, when the screen has a sound output or NDI.
 - **NDI out** carries the screen's sound, after its fader and mute.
 - **Inspector → Input:** **Play its sound** for cameras, NDI sources and screen captures. For a camera, a picker of the Mac's sound inputs, "Matching: <name>" by default; it warns when no input has the camera's name, or when Microphone access is off (with **Open System Settings**). Settings → Permissions lists Microphone.
-- **Screens & Outputs** (the gear of a column): the screens on the left (state dot, name, outputs; click to choose; **+ Screen**), THIS MAC under them (the displays as macOS arranges them, numbered, the chosen screen's lit and ProBS's own marked; each with its size, rate and the screens it shows; the number of sound outputs; the NDI Runtime), and on the right the chosen screen's name, settings, outputs, details, Move Left/Right, Delete Screen and SCENES SKIPPED ON THIS SCREEN (click a scene to skip it or not).
+- **Screens & Outputs** (the gear of a column): the screens on the left (state dot, name, outputs; click to choose; **+ Screen**), THIS MAC under them (the displays as macOS arranges them, numbered, the chosen screen's lit and Phos's own marked; each with its size, rate and the screens it shows; the number of sound outputs; the NDI Runtime), and on the right the chosen screen's name, settings, outputs, details, Move Left/Right, Delete Screen and SCENES SKIPPED ON THIS SCREEN (click a scene to skip it or not).
 
 ## Implemented (FB-20: themes and scene actions)
 - **Theme on air:** the toolbar's **Theme: <name> ▾** lists Default and the project's themes (the one on air checked) and **Manage Themes…**. The **Themes** tab in the dock shows a big button per theme, the one on air lit, and **Manage Themes…**. Switching crossfades each screen with its own transition.

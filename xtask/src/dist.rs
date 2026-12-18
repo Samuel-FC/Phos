@@ -1,13 +1,13 @@
 //! `cargo xtask dist --version X.Y.Z[-rc.N]`: the release artefacts in
 //! `target/dist/` (RELEASING.md, Build artefacts):
 //!
-//! - `ProBS-<v>-macos-arm64.dmg`: first install, with an Applications link.
-//! - `ProBS-<v>-macos-arm64.zip`: the updater payload (`ditto -c -k --keepParent`).
-//! - `ProBS-<v>-macos-arm64.zip.minisig`: its minisign signature.
+//! - `Phos-<v>-macos-arm64.dmg`: first install, with an Applications link.
+//! - `Phos-<v>-macos-arm64.zip`: the updater payload (`ditto -c -k --keepParent`).
+//! - `Phos-<v>-macos-arm64.zip.minisig`: its minisign signature.
 //! - `SHA256SUMS.txt`
 //!
 //! Secrets come from the environment, never from arguments:
-//! - `PROBS_SIGN_IDENTITY` (and `PROBS_SIGN_KEYCHAIN` in CI): the code-signing identity.
+//! - `PHOS_SIGN_IDENTITY` (and `PHOS_SIGN_KEYCHAIN` in CI): the code-signing identity.
 //! - `UPDATE_SIGNING_KEY`: the minisign secret key file's contents.
 //! - `UPDATE_SIGNING_KEY_PASSWORD`: its password.
 //!
@@ -36,7 +36,7 @@ pub fn run(mut args: Args) -> Result<()> {
 
     if signer.identity.is_none() && !unsigned {
         bail!(
-            "no code-signing identity: set PROBS_SIGN_IDENTITY, or pass --unsigned for a local test build"
+            "no code-signing identity: set PHOS_SIGN_IDENTITY, or pass --unsigned for a local test build"
         );
     }
     let update_key = UpdateKey::from_env()?;
@@ -48,7 +48,7 @@ pub fn run(mut args: Args) -> Result<()> {
 
     let app = bundle::build(Some(&version), Profile::Release, &signer)?;
     let dist = util::dist_dir();
-    let stem = format!("ProBS-{version}-macos-arm64");
+    let stem = format!("Phos-{version}-macos-arm64");
 
     let zip = dist.join(format!("{stem}.zip"));
     util::remove(&zip)?;
@@ -139,7 +139,7 @@ impl UpdateKey {
             &self.secret,
             Cursor::new(&data),
             Some(&trusted),
-            Some(&format!("signature of {name} from the ProBS update key")),
+            Some(&format!("signature of {name} from the Phos update key")),
         )
         .context("could not sign the update zip")?;
 
@@ -182,7 +182,7 @@ fn make_dmg(app: &Path, dmg: &Path) -> Result<()> {
     let rw = work.join("rw.dmg");
     util::run(
         Command::new("hdiutil")
-            .args(["create", "-quiet", "-volname", "ProBS", "-fs", "HFS+"])
+            .args(["create", "-quiet", "-volname", "Phos", "-fs", "HFS+"])
             .args(["-format", "UDRW", "-ov", "-srcfolder"])
             .arg(&staging)
             .arg(&rw),
@@ -285,15 +285,15 @@ mod tests {
     #[test]
     fn update_zips_are_signed_and_checked_against_the_public_key() {
         let (secret, public) = keypair("hunter2");
-        let dir = std::env::temp_dir().join(format!("probs-sign-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("phos-sign-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let zip = dir.join("ProBS-1.2.3-macos-arm64.zip");
+        let zip = dir.join("Phos-1.2.3-macos-arm64.zip");
         std::fs::write(&zip, b"not really a zip").unwrap();
 
         let key = UpdateKey::from_text(&secret, Some("hunter2".into())).unwrap();
         let sig = key.sign(&zip, "1.2.3", &public).unwrap();
         let text = std::fs::read_to_string(&sig).unwrap();
-        assert!(text.contains("file:ProBS-1.2.3-macos-arm64.zip\tversion:1.2.3"));
+        assert!(text.contains("file:Phos-1.2.3-macos-arm64.zip\tversion:1.2.3"));
 
         // Another key pair's public key must fail the release.
         let (_, other_public) = keypair("other");
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn a_plain_folder_is_not_a_mount_point() {
-        let dir = std::env::temp_dir().join(format!("probs-mount-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("phos-mount-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(!is_mounted(&dir));
         std::fs::remove_dir(&dir).unwrap();

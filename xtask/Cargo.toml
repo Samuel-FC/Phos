@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Build automation for ProBS: `cargo xtask <task>`"
+description = "Build automation for Phos: `cargo xtask <task>`"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -3911,6 +3911,215 @@ dependencies = [
 ]
 
 [[package]]
+name = "phos-api"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "crossbeam-channel",
+ "futures-util",
+ "gethostname",
+ "mdns-sd",
+ "phos-core",
+ "rmcp",
+ "rust-embed",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "ureq",
+]
+
+[[package]]
+name = "phos-app"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "crossbeam-channel",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "egui_dock",
+ "if-addrs",
+ "jiff",
+ "jpeg-encoder",
+ "muda",
+ "phos-api",
+ "phos-bible",
+ "phos-core",
+ "phos-decklink-sys",
+ "phos-lyrics",
+ "phos-media",
+ "phos-ndi-sys",
+ "phos-platform-macos",
+ "phos-render",
+ "phos-stream",
+ "phos-updater",
+ "png",
+ "pollster",
+ "rfd",
+ "semver",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "ureq",
+ "uuid",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "phos-audio"
+version = "0.0.0"
+
+[[package]]
+name = "phos-bible"
+version = "0.0.0"
+dependencies = [
+ "phos-core",
+ "quick-xml 0.42.0",
+ "rusqlite",
+]
+
+[[package]]
+name = "phos-core"
+version = "0.0.0"
+dependencies = [
+ "arc-swap",
+ "crossbeam-channel",
+ "indexmap",
+ "jiff",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "phos-decklink-sys"
+version = "0.0.0"
+dependencies = [
+ "libloading",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "phos-lyrics"
+version = "0.0.0"
+dependencies = [
+ "phos-core",
+ "quick-xml 0.42.0",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
+name = "phos-media"
+version = "0.0.0"
+dependencies = [
+ "crossbeam-channel",
+ "notify",
+ "png",
+ "rtrb",
+ "tracing",
+]
+
+[[package]]
+name = "phos-ndi-sys"
+version = "0.0.0"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
+name = "phos-output"
+version = "0.0.0"
+
+[[package]]
+name = "phos-platform-macos"
+version = "0.0.0"
+dependencies = [
+ "block2 0.6.2",
+ "cpal",
+ "crossbeam-channel",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-av-foundation",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-image-io",
+ "objc2-screen-capture-kit",
+ "objc2-video-toolbox",
+ "phos-media",
+ "png",
+ "raw-window-handle",
+ "security-framework",
+ "tracing",
+]
+
+[[package]]
+name = "phos-render"
+version = "0.0.0"
+dependencies = [
+ "cosmic-text",
+ "crossbeam-channel",
+ "phos-core",
+ "png",
+ "pollster",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
+name = "phos-stream"
+version = "0.0.0"
+dependencies = [
+ "crossbeam-channel",
+ "rustls",
+ "rustls-platform-verifier",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "phos-updater"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "minisign",
+ "minisign-verify",
+ "semver",
+ "serde",
+ "serde_json",
+ "tracing",
+ "ureq",
+]
+
+[[package]]
+name = "phos-web-remote"
+version = "0.0.0"
+dependencies = [
+ "console_error_panic_hook",
+ "js-sys",
+ "leptos",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4049,215 +4258,6 @@ checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
 dependencies = [
  "proc-macro2",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "probs-api"
-version = "0.0.0"
-dependencies = [
- "axum",
- "crossbeam-channel",
- "futures-util",
- "gethostname",
- "mdns-sd",
- "probs-core",
- "rmcp",
- "rust-embed",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "ureq",
-]
-
-[[package]]
-name = "probs-app"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "crossbeam-channel",
- "egui",
- "egui-wgpu",
- "egui-winit",
- "egui_dock",
- "if-addrs",
- "jiff",
- "jpeg-encoder",
- "muda",
- "png",
- "pollster",
- "probs-api",
- "probs-bible",
- "probs-core",
- "probs-decklink-sys",
- "probs-lyrics",
- "probs-media",
- "probs-ndi-sys",
- "probs-platform-macos",
- "probs-render",
- "probs-stream",
- "probs-updater",
- "rfd",
- "semver",
- "serde",
- "serde_json",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "ureq",
- "uuid",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "probs-audio"
-version = "0.0.0"
-
-[[package]]
-name = "probs-bible"
-version = "0.0.0"
-dependencies = [
- "probs-core",
- "quick-xml 0.42.0",
- "rusqlite",
-]
-
-[[package]]
-name = "probs-core"
-version = "0.0.0"
-dependencies = [
- "arc-swap",
- "crossbeam-channel",
- "indexmap",
- "jiff",
- "schemars",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "probs-decklink-sys"
-version = "0.0.0"
-dependencies = [
- "libloading",
- "objc2-core-foundation",
-]
-
-[[package]]
-name = "probs-lyrics"
-version = "0.0.0"
-dependencies = [
- "probs-core",
- "quick-xml 0.42.0",
- "rusqlite",
- "serde_json",
-]
-
-[[package]]
-name = "probs-media"
-version = "0.0.0"
-dependencies = [
- "crossbeam-channel",
- "notify",
- "png",
- "rtrb",
- "tracing",
-]
-
-[[package]]
-name = "probs-ndi-sys"
-version = "0.0.0"
-dependencies = [
- "libloading",
-]
-
-[[package]]
-name = "probs-output"
-version = "0.0.0"
-
-[[package]]
-name = "probs-platform-macos"
-version = "0.0.0"
-dependencies = [
- "block2 0.6.2",
- "cpal",
- "crossbeam-channel",
- "dispatch2",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-audio-toolbox",
- "objc2-av-foundation",
- "objc2-core-audio-types",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-media",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "objc2-image-io",
- "objc2-screen-capture-kit",
- "objc2-video-toolbox",
- "png",
- "probs-media",
- "raw-window-handle",
- "security-framework",
- "tracing",
-]
-
-[[package]]
-name = "probs-render"
-version = "0.0.0"
-dependencies = [
- "cosmic-text",
- "crossbeam-channel",
- "png",
- "pollster",
- "probs-core",
- "serde_json",
- "wgpu",
-]
-
-[[package]]
-name = "probs-stream"
-version = "0.0.0"
-dependencies = [
- "crossbeam-channel",
- "rustls",
- "rustls-platform-verifier",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "probs-updater"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "minisign",
- "minisign-verify",
- "semver",
- "serde",
- "serde_json",
- "tracing",
- "ureq",
-]
-
-[[package]]
-name = "probs-web-remote"
-version = "0.0.0"
-dependencies = [
- "console_error_panic_hook",
- "js-sys",
- "leptos",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

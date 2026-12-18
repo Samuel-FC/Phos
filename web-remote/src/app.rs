@@ -61,7 +61,7 @@ fn Header() -> impl IntoView {
         <header>
             <div class="brand">
                 <StreamLights/>
-                <h1>"ProBS Remote"</h1>
+                <h1>"Phos Remote"</h1>
             </div>
             <span class=move || format!("link {}", state().0)>{move || state().1}</span>
         </header>
@@ -108,7 +108,7 @@ fn TokenPrompt() -> impl IntoView {
     };
     view! {
         <form class="card token" on:submit=submit>
-            <label for="token">"This ProBS requires a token. Copy it from Settings → Remote control."</label>
+            <label for="token">"This Phos requires a token. Copy it from Settings → Remote control."</label>
             <div class="row">
                 <input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
                     prop:value=move || token.get()

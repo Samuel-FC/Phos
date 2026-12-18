@@ -46,7 +46,7 @@ pub fn run(args: Args) -> Result<()> {
             .arg(&icns)
             .arg(&iconset),
     )?;
-    let png = root.join("crates/probs-app/assets/icon-256.png");
+    let png = root.join("crates/phos-app/assets/icon-256.png");
     render(&tree, 256, &png)?;
     eprintln!("wrote {} and {}", icns.display(), png.display());
     Ok(())

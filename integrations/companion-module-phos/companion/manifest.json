@@ -1,0 +1,33 @@
+{
+	"$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+	"type": "connection",
+	"id": "phos",
+	"name": "Phos",
+	"shortname": "phos",
+	"description": "Control Phos: scenes and transitions on every screen, lyrics, Bible, timers and stage messages, with live feedback.",
+	"version": "0.0.0",
+	"license": "MIT",
+	"repository": "git+https://github.com/Samuel-FC/Phos.git",
+	"bugs": "https://github.com/Samuel-FC/Phos/issues",
+	"maintainers": [
+		{
+			"name": "Samuel Coste"
+		}
+	],
+	"runtime": {
+		"type": "node22",
+		"api": "nodejs-ipc",
+		"apiVersion": "0.0.0",
+		"entrypoint": "../dist/main.js"
+	},
+	"legacyIds": ["probs"],
+	"manufacturer": "Phos",
+	"products": ["Phos"],
+	"keywords": ["church", "lyrics", "bible", "presentation", "scenes"],
+	"bonjourQueries": {
+		"bonjour_host": {
+			"type": "phos",
+			"protocol": "tcp"
+		}
+	}
+}

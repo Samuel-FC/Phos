@@ -1,0 +1,53 @@
+[package]
+name = "phos-app"
+description = "The Phos application: winit shell, egui UI, menus and subsystem wiring"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "Phos"
+path = "src/main.rs"
+
+[dependencies]
+crossbeam-channel.workspace = true
+phos-api.workspace = true
+phos-bible.workspace = true
+phos-core.workspace = true
+phos-lyrics.workspace = true
+phos-media.workspace = true
+phos-ndi-sys.workspace = true
+phos-decklink-sys.workspace = true
+phos-platform-macos.workspace = true
+phos-render.workspace = true
+phos-stream.workspace = true
+phos-updater.workspace = true
+anyhow.workspace = true
+egui.workspace = true
+egui_dock.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+if-addrs.workspace = true
+jpeg-encoder.workspace = true
+muda.workspace = true
+png.workspace = true
+pollster.workspace = true
+rfd.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+# Text from a URL (FB-38), as the updater fetches.
+ureq.workspace = true
+jiff.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true
