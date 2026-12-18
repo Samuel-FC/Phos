@@ -8,7 +8,7 @@
 # outside the checkout. Run setup.sh again after changing it.
 set -euo pipefail
 
-repo=Samuel-FC/ProBS
+repo=Samuel-FC/Phos
 refuse() {
   echo "::error::Samuel's Mac refuses this job: $1."
   exit 1

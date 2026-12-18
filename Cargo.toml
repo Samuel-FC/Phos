@@ -1,4 +1,4 @@
-# ProBS Cargo workspace. Layout and dependency rules: docs/ARCHITECTURE.md §3.
+# Phos Cargo workspace. Layout and dependency rules: docs/ARCHITECTURE.md §3.
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask", "web-remote"]
@@ -11,7 +11,7 @@ edition = "2024"
 rust-version = "1.100"
 # GPL-3.0 plus the section 7 permission in COPYING.EXCEPTION (ADR-006).
 license = "GPL-3.0-only"
-repository = "https://github.com/Samuel-FC/ProBS"
+repository = "https://github.com/Samuel-FC/Phos"
 publish = false
 
 [workspace.dependencies]
@@ -19,7 +19,7 @@ publish = false
 # used from member crates as `name.workspace = true`. Add an entry in the task
 # that first uses it: cargo warns about unused (workspace) dependencies, and CI
 # treats warnings as errors. Intended crate graph: docs/ARCHITECTURE.md §3.
-probs-core = { path = "crates/probs-core" }
+phos-core = { path = "crates/phos-core" }
 # Core model and engine (M1): ids, ordered maps, JSON Schema for the command
 # API, the lock-free snapshot and the engine's channel.
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
@@ -33,7 +33,7 @@ thiserror = "2.0.21"
 # The local time of day, for the clock and countdowns to a time (M3-01).
 jiff = "1.1.1"
 # The control API (M1-12).
-probs-api = { path = "crates/probs-api" }
+phos-api = { path = "crates/phos-api" }
 axum = { version = "0.8.9", features = ["ws"] }
 gethostname = "1.1.0"
 jpeg-encoder = "0.7.1"
@@ -60,17 +60,17 @@ tokio-tungstenite = "0.29"
 egui_dock = { version = "0.23.0", features = ["serde"] }
 rfd = { version = "0.18.0", default-features = false }
 # The render engine (M2): text shaping and rasterising with system fonts.
-probs-render = { path = "crates/probs-render" }
+phos-render = { path = "crates/phos-render" }
 cosmic-text = "0.19.0"
 # Media (M2-05): images reload live when their files change (FSEvents on macOS).
-probs-media = { path = "crates/probs-media" }
-probs-ndi-sys = { path = "crates/probs-ndi-sys" }
-probs-decklink-sys = { path = "crates/probs-decklink-sys" }
+phos-media = { path = "crates/phos-media" }
+phos-ndi-sys = { path = "crates/phos-ndi-sys" }
+phos-decklink-sys = { path = "crates/phos-decklink-sys" }
 notify = "9.0.0"
 # Songs (M4): the song library in SQLite (bundled, with FTS5 search) and the
 # OpenLyrics importer and exporter.
-probs-lyrics = { path = "crates/probs-lyrics" }
-probs-bible = { path = "crates/probs-bible" }
+phos-lyrics = { path = "crates/phos-lyrics" }
+phos-bible = { path = "crates/phos-bible" }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 quick-xml = "0.42.0"
 
@@ -92,14 +92,14 @@ pollster = "1.0.3"
 # Error type for startup and other app-level failures.
 anyhow = "1.0.105"
 
-# Logging (M0-04): daily log files in ~/Library/Logs/ProBS, written by a
+# Logging (M0-04): daily log files in ~/Library/Logs/Phos, written by a
 # background thread. tracing-subscriber's default `tracing-log` feature also
 # captures the `log` records of wgpu and winit.
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 tracing-appender = "0.2.5"
 
-# Versions and update signatures (xtask and probs-updater).
+# Versions and update signatures (xtask and phos-updater).
 semver = "1.0.28"
 minisign = "0.11.0"
 minisign-verify = "0.3.2"
@@ -107,17 +107,17 @@ minisign-verify = "0.3.2"
 # runtime), rustls with the macOS trust store through the platform verifier.
 ureq = { version = "3.6.0", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 # Livestreaming (L-03): RTMPS through the same rustls and macOS trust store.
-probs-stream = { path = "crates/probs-stream" }
+phos-stream = { path = "crates/phos-stream" }
 rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
-probs-updater = { path = "crates/probs-updater" }
+phos-updater = { path = "crates/phos-updater" }
 
 # macOS privacy permissions (Settings > Permissions, for the M0-16 exit test and
 # later the camera inputs). The objc2 0.6 family is already in the tree through
 # winit and muda; only the AVFoundation classes we call are enabled.
-probs-platform-macos = { path = "crates/probs-platform-macos" }
+phos-platform-macos = { path = "crates/phos-platform-macos" }
 objc2 = { version = "0.6.5", features = ["exception"] }
 # CoreAudio output devices (one stream per audio output, M2-13).
 cpal = { version = "0.18.2", default-features = false }
@@ -188,8 +188,8 @@ lto = true
 opt-level = 2
 # The NDI glue copies every received picture pixel by pixel; it rarely changes,
 # so it is optimised too, or a debug build spends a core on one NDI input.
-[profile.dev.package.probs-ndi-sys]
+[profile.dev.package.phos-ndi-sys]
 opt-level = 2
 # Likewise the DeckLink glue: it converts every picture it plays or captures.
-[profile.dev.package.probs-decklink-sys]
+[profile.dev.package.phos-decklink-sys]
 opt-level = 2

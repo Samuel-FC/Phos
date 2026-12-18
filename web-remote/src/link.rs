@@ -1,4 +1,4 @@
-//! The link to ProBS: the same server that served this page. It asks
+//! The link to Phos: the same server that served this page. It asks
 //! `GET /api/v1/status` first (a wrong token is a 401 there, while a refused
 //! WebSocket only says "closed"), then opens `/api/v1/ws`, subscribes to the
 //! status and sends commands as `{"id": n, "command": {…}}`. It reconnects by
@@ -17,7 +17,9 @@ use web_sys::{CloseEvent, Event, Headers, MessageEvent, RequestInit, Response, W
 
 use crate::status::Status;
 
-const TOKEN_KEY: &str = "probs-remote-token";
+const TOKEN_KEY: &str = "phos-remote-token";
+/// Where the token was kept while the app was called ProBS (FB-59).
+const LEGACY_TOKEN_KEY: &str = "probs-remote-token";
 const RETRY_MIN_MS: u32 = 1000;
 const RETRY_MAX_MS: u32 = 8000;
 const TOAST_MS: u64 = 3500;
@@ -26,7 +28,7 @@ const TOAST_MS: u64 = 3500;
 pub enum LinkState {
     Connecting,
     Connected,
-    /// ProBS requires a token and has none or a wrong one.
+    /// Phos requires a token and has none or a wrong one.
     Unauthorized,
     Offline(String),
 }
@@ -36,7 +38,7 @@ pub enum LinkState {
 pub struct Link {
     pub status: RwSignal<Status>,
     pub state: RwSignal<LinkState>,
-    /// A command ProBS refused, shown for a moment.
+    /// A command Phos refused, shown for a moment.
     pub toast: RwSignal<Option<String>>,
 }
 
@@ -100,13 +102,18 @@ pub fn send(command: Value) {
             .is_ok()
     });
     if !sent {
-        toast("Not connected to ProBS".to_owned());
+        toast("Not connected to Phos".to_owned());
     }
 }
 
 pub fn token() -> String {
     storage()
-        .and_then(|s| s.get_item(TOKEN_KEY).ok().flatten())
+        .and_then(|s| {
+            s.get_item(TOKEN_KEY)
+                .ok()
+                .flatten()
+                .or_else(|| s.get_item(LEGACY_TOKEN_KEY).ok().flatten())
+        })
         .unwrap_or_default()
 }
 
@@ -225,16 +232,16 @@ async fn first_status(token: &str) -> Result<Status, Problem> {
     init.set_headers(&headers);
     let answer = JsFuture::from(window.fetch_with_str_and_init("/api/v1/status", &init))
         .await
-        .map_err(|_| failed("ProBS cannot be reached"))?;
+        .map_err(|_| failed("Phos cannot be reached"))?;
     let response: Response = answer
         .dyn_into()
-        .map_err(|_| failed("ProBS gave no answer"))?;
+        .map_err(|_| failed("Phos gave no answer"))?;
     if response.status() == 401 {
         return Err(Problem::Unauthorized);
     }
     if !response.ok() {
         return Err(Problem::Failed(format!(
-            "ProBS answered {}",
+            "Phos answered {}",
             response.status()
         )));
     }
@@ -284,7 +291,7 @@ fn open_socket(link: Link, token: &str) {
         SOCKET.with(|s| s.borrow_mut().take());
         PENDING.with(|p| p.borrow_mut().clear());
         link.state.set(LinkState::Offline(
-            "the connection to ProBS closed".to_owned(),
+            "the connection to Phos closed".to_owned(),
         ));
         later();
     });

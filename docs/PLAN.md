@@ -1,4 +1,6 @@
-# ProBS — Master Plan & Roadmap
+# Phos — Master Plan & Roadmap
+
+> **ProBS is now called Phos** (FB-59, ADR-031, 2026-12-18): the crates are `phos-*` (`probs-core` is now `phos-core`, and so on), project files are `.phos`. Entries written before that keep the old names.
 
 **ProBS** is a native macOS app, written entirely in Rust, that combines OBS-style scenes and layers with ProPresenter-style lyrics, Bible, timers and multi-output control, built for the church's workflow.
 
@@ -224,6 +226,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-56 | Inspector feedback | UI/UX | X (one release) | PER THEME foldable, "Own file per theme" gate; slideshow icons, pencil, Transition pill, unnamed slides with number badge only, Duration and Transition pills per slide; Video, Live video, Slideshow and Timer panels tidied |
 | FB-57 | Canvas editor feedback | UI/UX | X (one release) | Screen ◀ ▶ and scene ▲ ▼ steppers under Edit Canvas, no size, no help line; Edit Slideshow from Edit Canvas returns to it |
 | FB-58 | Screen previews: bars and corners | UI/UX | X (one release) | Faint checker in the bars, picture clipped inside the rounded border |
+| FB-59 | Rename ProBS to Phos, with the new logo | Distribution & Updates | 2.0.0 | The app, icon, DMG, Companion module, Bonjour and API say Phos; settings, libraries, Keychain secrets and permissions carry over; `.probs` files open and save as `.phos`; existing unnamed NDI outputs keep their ProBS name (ADR-031) |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

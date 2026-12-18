@@ -4,7 +4,7 @@ This guide is for the volunteer who runs the screens during the service. It assu
 
 ## Sunday checklist
 
-1. Open ProBS. It opens the project used last.
+1. Open Phos. It opens the project used last.
 2. Check that every screen column shows what you expect.
 3. Press **⌘1** to put every screen on air (or click each screen's dot). A green dot means on air. **⌘1** doesn't start the livestream, but the livestream screen's dot does: leave that one for step 6 if the stream should start later.
 4. In the **Lyrics** and **Bible** tabs, check that the playlists hold today's songs and passages. To fetch them, click the **round arrow** next to each playlist ([from Voordienst and Vertaling](#import-the-playlists-from-voordienst-and-vertaling)).
@@ -98,13 +98,13 @@ An action runs when its scene really goes live: on the click in Direct mode, on 
 | **Themes** | Switch the theme on air. |
 | **Audio** | Set the sound level of each screen and each sound source. |
 
-Each tab has an icon before its name. You can drag the tabs to rearrange them; ProBS remembers the layout.
+Each tab has an icon before its name. You can drag the tabs to rearrange them; Phos remembers the layout.
 
 ### Inspector
 
 The Inspector opens on the right when you select a layer or an element, and shows its settings. Its title is **Inspector · name**: click the name to rename the element. Click **×** to close it, or press **⌥⌘I** (or **View ▸ Inspector**) to show or hide it. A click on an empty spot of the columns also closes it.
 
-The settings are in sections (**Transform**, **Font**, **Layout**, **Outline**, …). Click a section's title to fold it; ProBS remembers which are open. On a layer, the element's own settings are in the **Element** section, folded at first.
+The settings are in sections (**Transform**, **Font**, **Layout**, **Outline**, …). Click a section's title to fold it; Phos remembers which are open. On a layer, the element's own settings are in the **Element** section, folded at first.
 
 Many settings have a dot in front of them: a **filled dot** means "changed for this layer only", a **hollow dot** means "the same as the element everywhere". Click a filled dot for **Reset to Element** (back to the element's value) or **Use for Every Layer** (this layer's value becomes the element's value). On an element, a filled dot offers **Reset to Default**.
 
@@ -112,7 +112,7 @@ Number fields: type a value and press **Return** (or click elsewhere); **Esc** c
 
 ### Messages and updates
 
-When something is refused, a short message pops up at the bottom centre for a few seconds. When a new version is out, **Update available: X.Y.Z** shows in the toolbar, left of Undo and Redo. The API port is in **Settings → Remote**; the ProBS version and the graphics chip are in **ProBS ▸ About ProBS**.
+When something is refused, a short message pops up at the bottom centre for a few seconds. When a new version is out, **Update available: X.Y.Z** shows in the toolbar, left of Undo and Redo. The API port is in **Settings → Remote**; the Phos version and the graphics chip are in **Phos ▸ About Phos**.
 
 ## Put a scene on the screens
 
@@ -200,7 +200,7 @@ To show a passage:
 
 The arrow keys work on whatever you showed last: the lyrics or the Bible.
 
-**Add a passage:** click **+ Passage**. Type a reference such as `John 3:16-18`, `Ps 23` or `1 Kor 13` (English or Dutch book names). ProBS previews what it found, such as "John 3:16-18 · 3 verses". Press **Enter** or click **Add**. You can also search for words and click **+** next to a verse.
+**Add a passage:** click **+ Passage**. Type a reference such as `John 3:16-18`, `Ps 23` or `1 Kor 13` (English or Dutch book names). Phos previews what it found, such as "John 3:16-18 · 3 verses". Press **Enter** or click **Add**. You can also search for words and click **+** next to a verse.
 
 **Import the sermon's passages from Vertaling:** click the **round arrow** next to the gear. See [Import the playlists](#import-the-playlists-from-voordienst-and-vertaling).
 
@@ -212,12 +212,12 @@ The **Bible reference** element shows the book's full or short name (**Book name
 
 ## Import the playlists from Voordienst and Vertaling
 
-ProBS can fetch today's songs from **Voordienst** and the sermon's Bible passages from **Vertaling**. Each needs its API key in **ProBS → Settings → Integrations** (see the [Setup guide](setup-guide.md#voordienst-and-vertaling)).
+Phos can fetch today's songs from **Voordienst** and the sermon's Bible passages from **Vertaling**. Each needs its API key in **Phos → Settings → Integrations** (see the [Setup guide](setup-guide.md#voordienst-and-vertaling)).
 
 **Songs (Lyrics tab).** Click the **round arrow** next to **Playlist**. The window lists Voordienst's released setlists from today on, with date, time, kind of service and leader. Click one to see its songs:
 
-- A song found in this Mac's library shows in white. ProBS finds it by title (case, accents and punctuation don't matter), or else by Voordienst's original title.
-- A song shown in **amber with "closest match · Voordienst: …"** has no exact title in the library, so ProBS took the most similar title (for example "Tienduizend redenen" for "Opwekking 733 - Tienduizend redenen"). It is imported: check it.
+- A song found in this Mac's library shows in white. Phos finds it by title (case, accents and punctuation don't matter), or else by Voordienst's original title.
+- A song shown in **amber with "closest match · Voordienst: …"** has no exact title in the library, so Phos took the most similar title (for example "Tienduizend redenen" for "Opwekking 733 - Tienduizend redenen"). It is imported: check it.
 - A song shown in amber with **not in this Mac's library: skipped** has nothing similar and is not imported.
 - **Change…** (or **Choose…**) next to a song opens a search of the library: type, then click a song (or press **Enter** for the first). **Don't Import** leaves the song out; **Back to the Match** undoes your choice. A song picked by hand says "picked by hand · Voordienst: …".
 
@@ -322,7 +322,7 @@ The livestream is set up once in Screens & Outputs (see [Stream to YouTube](setu
 
 The stream carries the screen's picture and sound. **⌘.** never stops it. Turning the screen's dot off asks first and then stops both the outputs and the stream.
 
-If the icon turns **orange** while live, the network can't keep up and some of the stream is dropped; **red** means there is no connection and ProBS keeps trying. Click the icon to see what is wrong, and see [Troubleshooting](troubleshooting.md#livestream).
+If the icon turns **orange** while live, the network can't keep up and some of the stream is dropped; **red** means there is no connection and Phos keeps trying. Click the icon to see what is wrong, and see [Troubleshooting](troubleshooting.md#livestream).
 
 ## Build and edit scenes
 
@@ -340,11 +340,11 @@ Click **+** next to **LAYERS**. The new element is placed on this scene at once:
 You can also:
 
 - **Drag an element** from the Elements tab onto a scene's layers ("Drag elements here").
-- **Drag files from Finder** (images, videos, sound files or folders) onto a scene's row, its LAYERS or the canvas editor. They become new layers on top; a folder becomes a slideshow. Dropped on the Elements tab they become elements only. Files stay where they are: ProBS never copies them, and a changed file shows at once.
+- **Drag files from Finder** (images, videos, sound files or folders) onto a scene's row, its LAYERS or the canvas editor. They become new layers on top; a folder becomes a slideshow. Dropped on the Elements tab they become elements only. Files stay where they are: Phos never copies them, and a changed file shows at once.
 
 Supported files: images (PNG, JPEG, HEIC, GIF, TIFF, WebP, BMP), videos (MP4, MOV, M4V) and sound (MP3, M4A, AAC, WAV, AIFF, FLAC, CAF).
 
-A new image or video layer keeps the picture's own shape: as large as fits the screen (or the slide), centred and upright. It is never stretched. Pasted layers keep the layout they were copied with. If ProBS can't read the picture's shape, for example for a Dropbox file that is only in the cloud, the layer covers the screen and the picture is fitted inside it.
+A new image or video layer keeps the picture's own shape: as large as fits the screen (or the slide), centred and upright. It is never stretched. Pasted layers keep the layout they were copied with. If Phos can't read the picture's shape, for example for a Dropbox file that is only in the cloud, the layer covers the screen and the picture is fitted inside it.
 
 ### The Elements tab
 
@@ -405,7 +405,7 @@ Right-click a scene → **Duplicate…**. Type a name (left empty, the name ends
 
 ### Undo and save
 
-**⌘Z** undoes and **⇧⌘Z** redoes (also the arrow buttons at the right of the toolbar). **⌘S** saves the project. If ProBS ever stops unexpectedly, it restores your unsaved changes at the next launch.
+**⌘Z** undoes and **⇧⌘Z** redoes (also the arrow buttons at the right of the toolbar). **⌘S** saves the project. If Phos ever stops unexpectedly, it restores your unsaved changes at the next launch.
 
 ## Keyboard shortcuts
 
@@ -416,7 +416,7 @@ Right-click a scene → **Duplicate…**. Type a name (left empty, the name ends
 | **⌘S** | Save |
 | **⇧⌘S** | Save As… |
 | **⌘,** | Settings… |
-| **⌘Q** | Quit ProBS |
+| **⌘Q** | Quit Phos |
 | **⌘1** | Engage All Outputs |
 | **⌘.** | Disengage All Outputs |
 | **⌘Z** / **⇧⌘Z** | Undo / Redo (when no text field is active) |

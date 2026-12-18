@@ -1,4 +1,6 @@
-# ProBS — Architecture Decision Records (ADRs)
+# Phos — Architecture Decision Records (ADRs)
+
+> **ProBS is now called Phos** (FB-59, ADR-031, 2026-12-18): the crates are `phos-*` (`probs-core` is now `phos-core`, and so on), project files are `.phos`. Entries written before that keep the old names.
 
 Format: each ADR gives the date, the status, the context, the decision and its consequences. New decisions get the next number. Never delete an ADR; mark it *Superseded by ADR-xxx* instead.
 
@@ -307,3 +309,15 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - **Accent:** the Mac's accent colour (`NSColor.controlAccentColor`), read at start and on change; Live red and Preview green stay fixed. **Dark only.**
   - **Widgets:** one shared set of macOS-style widgets (filled rounded buttons, segmented pills, pop-up buttons, sliders with a filled track, number fields with right-aligned digits) used everywhere, so the look stays consistent.
 - **Consequences:** The app's look depends on the macOS version it runs on (fine: macOS 26+). The offscreen UI test still renders on CI (Linux has no SF fonts or symbols: it falls back to Inter and the painted icons). A Windows build will need its own icon set and font choice.
+
+## ADR-031: The app is renamed Phos; the bundle ID and the signing certificate stay
+- **Date:** 2026-12-18 · **Status:** Accepted (Samuel's answers on FB-59)
+- **Context:** Samuel renamed the app from ProBS to **Phos** (Greek for light), with a new logo. v1.0.0 is installed at church. Its updater pins the repository, the zip name `ProBS-<v>-macos-arm64.zip`, a zip holding exactly `ProBS.app`, the `ProBSVersion` key, the bundle ID and the signing certificate, so it can't take a Phos update. macOS ties permissions (Screen Recording, camera, microphone, local network) and Keychain access to the bundle ID and the certificate.
+- **Decision:**
+  - **Phos everywhere** a person or another program sees the name: the app (`Phos.app`, menus, windows, About, the DMG and zip names, `PhosVersion`), the crates (`phos-*`), environment variables (`PHOS_*`), Bonjour (`_phos._tcp`), MCP (`phos://`), the web remote, the API docs and the Companion module (id `phos`, with `legacyIds: ["probs"]` so Companion moves existing connections over). The GitHub repository becomes `Samuel-FC/Phos` and the Trello board Phos.
+  - **Unchanged:** the bundle ID `io.github.samuel-fc.probs`, the certificate "ProBS Self-Signed Code Signing" (renaming it would make a new certificate and break the update chain), the update signing key, and the self-hosted runner's label `probs-mac`. None of these is shown to users.
+  - **Carried over on first launch:** `~/Library/Application Support/ProBS` is copied to `…/Phos` when Phos has no folder yet (settings, Songs and Bibles libraries, outputs, workspace layout, recovery). NDI outputs without their own name keep going by "ProBS – <screen>" (`legacy_name`), so receivers at church still find them; new ones are "Phos – <screen>". Keychain secrets saved under "ProBS stream key" and "ProBS integration token" move to the Phos services when first read. The web remote and the API docs read their old saved token.
+  - **Project files** are saved as **`.phos`**; `.probs` files still open, and saving one writes a `.phos` file next to it (the old file stays). Bible TSV files accept the old `#probs-bible` header.
+  - **The logo:** the wordmark PHOS in Montserrat (SIL OFL) at weight 560, ivory on navy, with a two-tone gold beam shining from the centre of the O through a cut in the ring. The beam starts in a smooth round tip. The app icon is that O centred on a navy squircle, with the beam to the top-right corner (`packaging/icon/AppIcon.svg`). Sources, the wordmark files and the generator are in `Mockup/phos-logo/final/` (not in git).
+  - **Version 2.0.0** (`feat!:`): the 1.0.0 updater ignores Phos releases (their zip has another name), so Phos is installed once by hand from the DMG; ProBS.app is deleted after that.
+- **Consequences:** The first Phos install is manual on every Mac, and macOS asks for Open Anyway once more (a new app name). Permissions and Keychain access carry over because the bundle ID and the certificate are the same. ProBS's folder stays as a backup. Older docs entries keep the old name.

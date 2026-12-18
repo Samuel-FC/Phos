@@ -1,0 +1,19 @@
+[package]
+name = "phos-stream"
+description = "Livestreaming (L-03): an RTMP(S) publisher with FLV packaging, in plain Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+crossbeam-channel.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

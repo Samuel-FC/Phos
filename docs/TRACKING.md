@@ -1,7 +1,7 @@
-# ProBS — Project Tracking (Trello)
+# Phos — Project Tracking (Trello)
 
-- **Board:** "ProBS" in the **AVIOZ** workspace. It is private.
-- **Board URL:** https://trello.com/b/cGOZCpgv/probs
+- **Board:** "Phos" in the **AVIOZ** workspace. It is private.
+- **Board URL:** https://trello.com/b/cGOZCpgv/phos
 - **Board id (ARI):** `ari:cloud:trello::board/workspace/64f34bd9c99d62307e4314f1/6b1c890a26b4a59770d4ef9f`
 - **Workspace (AVIOZ) id:** `ari:cloud:trello::workspace/64f34bd9c99d62307e4314f1`
 
