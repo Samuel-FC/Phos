@@ -1,14 +1,14 @@
-# ProBS Manual
+# Phos Manual
 
-ProBS is a Mac app for church services. It shows scenes, song lyrics, Bible verses, slideshows, timers and stage messages on many screens at once: an LED wall, side screens, a stage monitor and a livestream, side by side. Each screen has its own column with a **LIVE** and a **PREVIEW** monitor, and its own layout of each scene, while one click can switch every screen together. Media files are used straight from their folder (for example the church Dropbox), so a changed image shows on the screens within moments.
+Phos is a Mac app for church services. It shows scenes, song lyrics, Bible verses, slideshows, timers and stage messages on many screens at once: an LED wall, side screens, a stage monitor and a livestream, side by side. Each screen has its own column with a **LIVE** and a **PREVIEW** monitor, and its own layout of each scene, while one click can switch every screen together. Media files are used straight from their folder (for example the church Dropbox), so a changed image shows on the screens within moments.
 
-You can open this manual from the app: **Help → ProBS Manual**.
+You can open this manual from the app: **Help → Phos Manual**.
 
 ## Which guide do you need?
 
 | You are… | Read |
 |---|---|
-| The person who installs ProBS and connects the screens, cards, cameras, sound and remote controls | [Setup guide](setup-guide.md) |
+| The person who installs Phos and connects the screens, cards, cameras, sound and remote controls | [Setup guide](setup-guide.md) |
 | The volunteer who runs the screens during the service | [Operator guide](operator-guide.md) |
 | Anyone, when something doesn't work | [Troubleshooting](troubleshooting.md) |
 
@@ -16,7 +16,7 @@ You can open this manual from the app: **Help → ProBS Manual**.
 
 **[Setup guide](setup-guide.md)**
 - [Before you start](setup-guide.md#before-you-start)
-- [Install ProBS](setup-guide.md#install-probs) and [first launch](setup-guide.md#first-launch)
+- [Install Phos](setup-guide.md#install-phos) and [first launch](setup-guide.md#first-launch)
 - [Permissions](setup-guide.md#permissions)
 - [Updates](setup-guide.md#updates)
 - [Screens and canvases](setup-guide.md#screens-and-canvases)
@@ -59,8 +59,8 @@ You can open this manual from the app: **Help → ProBS Manual**.
 
 | Word | Meaning |
 |---|---|
-| **Screen** | One picture ProBS makes, such as "LED wall" or "Stage". Each screen is a column in the main window. |
-| **Output** | Where a screen's picture or sound goes: a display, a DeckLink connector, NDI, a sound device or a livestream. A screen without outputs is a *placeholder*: it shows only on the monitors in ProBS. |
+| **Screen** | One picture Phos makes, such as "LED wall" or "Stage". Each screen is a column in the main window. |
+| **Output** | Where a screen's picture or sound goes: a display, a DeckLink connector, NDI, a sound device or a livestream. A screen without outputs is a *placeholder*: it shows only on the monitors in Phos. |
 | **Scene** | A layout, such as "Welcome", "Worship" or "Sermon". Every screen has every scene, each with its own layers. |
 | **Element** | A thing you can show: text, an image, a video, a camera, the lyrics, a Bible verse, a timer… It is made once and can be placed in many scenes. |
 | **Layer** | One element placed in one scene on one screen, with its own position, size and style. |

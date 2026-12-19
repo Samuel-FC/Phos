@@ -1,5 +1,5 @@
 //! `cargo xtask remote`: builds the web remote (`web-remote/`, Leptos) with
-//! trunk into `web-remote/dist`, which `probs-api` serves at `/remote` and
+//! trunk into `web-remote/dist`, which `phos-api` serves at `/remote` and
 //! embeds in release builds (M6-05). `bundle` runs it first, so every app it
 //! builds has the remote.
 

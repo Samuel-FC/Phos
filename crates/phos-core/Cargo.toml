@@ -1,0 +1,23 @@
+[package]
+name = "phos-core"
+description = "Domain model, command bus, engine actor, undo, persistence and property inheritance (no GPU or OS dependencies)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+crossbeam-channel.workspace = true
+indexmap.workspace = true
+jiff.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

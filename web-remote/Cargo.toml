@@ -1,6 +1,6 @@
 [package]
-name = "probs-web-remote"
-description = "The ProBS web remote for phones and iPads, served by the API at /remote"
+name = "phos-web-remote"
+description = "The Phos web remote for phones and iPads, served by the API at /remote"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

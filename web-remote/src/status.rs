@@ -1,7 +1,7 @@
-//! What ProBS reports on `GET /api/v1/status` and in `{"event": "status"}`
-//! (`probs_core::status::Status`). A copy, so the remote does not compile the
+//! What Phos reports on `GET /api/v1/status` and in `{"event": "status"}`
+//! (`phos_core::status::Status`). A copy, so the remote does not compile the
 //! engine to WebAssembly; every field has a default, so an older or newer
-//! ProBS still shows what both know.
+//! Phos still shows what both know.
 
 use serde::Deserialize;
 

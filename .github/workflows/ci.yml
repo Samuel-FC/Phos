@@ -36,13 +36,13 @@ jobs:
       - name: Clippy (platform-independent crates)
         run: >
           cargo clippy --locked --all-targets
-          -p probs-core -p probs-lyrics -p probs-bible -p probs-api -p probs-media -p probs-updater -p xtask
+          -p phos-core -p phos-lyrics -p phos-bible -p phos-api -p phos-media -p phos-updater -p xtask
           -- -D warnings
       - name: Test (platform-independent crates)
         run: >
           cargo test --locked
-          -p probs-core -p probs-lyrics -p probs-bible -p probs-api -p probs-media -p probs-updater -p xtask
-      # About ProBS > Licences must list every crate the app ships (M0-14).
+          -p phos-core -p phos-lyrics -p phos-bible -p phos-api -p phos-media -p phos-updater -p xtask
+      # About Phos > Licences must list every crate the app ships (M0-14).
       # Pinned: the version that generated the committed file.
       - uses: taiki-e/install-action@v2
         with:
@@ -56,14 +56,14 @@ jobs:
     timeout-minutes: 10
     defaults:
       run:
-        working-directory: integrations/companion-module-probs
+        working-directory: integrations/companion-module-phos
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: integrations/companion-module-probs/package-lock.json
+          cache-dependency-path: integrations/companion-module-phos/package-lock.json
       - run: npm ci
       - name: Type-check and test
         run: npm test
@@ -98,7 +98,7 @@ jobs:
       - name: Clippy (workspace)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Clippy (web remote, WebAssembly)
-        run: cargo clippy -p probs-web-remote --target wasm32-unknown-unknown --locked -- -D warnings
+        run: cargo clippy -p phos-web-remote --target wasm32-unknown-unknown --locked -- -D warnings
       - name: Test (workspace)
         run: cargo test --workspace --locked
       # The bundle builds the web remote first (M6-05). Pinned with
@@ -133,17 +133,20 @@ jobs:
         run: |
           version="0.0.0-ci.${GITHUB_RUN_NUMBER}"
           cargo xtask bundle --debug --version "$version"
-          app=target/dist/ProBS.app
-          test "$(plutil -extract ProBSVersion raw -o - "$app/Contents/Info.plist")" = "$version"
-          test "$("$app/Contents/MacOS/ProBS" --version)" = "ProBS $version"
+          app=target/dist/Phos.app
+          test "$(plutil -extract PhosVersion raw -o - "$app/Contents/Info.plist")" = "$version"
+          test "$("$app/Contents/MacOS/Phos" --version)" = "Phos $version"
           # Signed with the certificate, not ad hoc: the requirement pins its leaf.
           requirement="$(codesign -d -r- "$app" 2>&1)"
           echo "$requirement"
           grep -q 'certificate leaf' <<<"$requirement"
-          echo "ProBS.app $version: bundle, Info.plist, signature and binary OK"
+          echo "Phos.app $version: bundle, Info.plist, signature and binary OK"
+      - name: Remove the built app (Samuel's Mac, where Spotlight would list it)
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -rf target/dist
       - name: Remove the signing keychain
         if: always()
         run: |
-          if [ -n "${PROBS_SIGN_KEYCHAIN:-}" ]; then
-            security delete-keychain "$PROBS_SIGN_KEYCHAIN" || true
+          if [ -n "${PHOS_SIGN_KEYCHAIN:-}" ]; then
+            security delete-keychain "$PHOS_SIGN_KEYCHAIN" || true
           fi

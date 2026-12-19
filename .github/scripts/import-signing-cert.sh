@@ -3,9 +3,9 @@
 # so `cargo xtask dist` can sign with it (ADR-003, docs/RELEASING.md).
 #
 # In:  MACOS_SIGN_P12 (base64 of the .p12) and MACOS_SIGN_P12_PASSWORD.
-# Out: PROBS_SIGN_IDENTITY (the certificate's SHA-1) and PROBS_SIGN_KEYCHAIN,
+# Out: PHOS_SIGN_IDENTITY (the certificate's SHA-1) and PHOS_SIGN_KEYCHAIN,
 #      appended to $GITHUB_ENV. Delete the keychain afterwards with
-#      `security delete-keychain "$PROBS_SIGN_KEYCHAIN"`.
+#      `security delete-keychain "$PHOS_SIGN_KEYCHAIN"`.
 #
 # codesign gets the keychain with --keychain. On a dev Mac that is enough and
 # the user's keychain search list stays untouched; Samuel's Mac as a runner
@@ -23,8 +23,8 @@ set -euo pipefail
 
 identity_name="ProBS Self-Signed Code Signing"
 dir="${RUNNER_TEMP:-$(mktemp -d)}"
-keychain="$dir/probs-signing.keychain-db"
-p12="$dir/probs-sign.p12"
+keychain="$dir/phos-signing.keychain-db"
+p12="$dir/phos-sign.p12"
 keychain_password="$(openssl rand -hex 24)"
 
 printf '%s' "$MACOS_SIGN_P12" | base64 -d > "$p12"
@@ -52,6 +52,6 @@ if [ -z "$identity" ]; then
   exit 1
 fi
 
-echo "PROBS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-echo "PROBS_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+echo "PHOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+echo "PHOS_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 echo "Imported \"$identity_name\" ($identity) into a temporary keychain."

@@ -1,6 +1,6 @@
 //! `cargo xtask notices [--check]`: the third-party licences shown in About
-//! ProBS → Licences, generated with cargo-about from `about.toml` and
-//! `packaging/notices.hbs` into `crates/probs-app/assets/THIRD_PARTY_LICENSES.txt`.
+//! Phos → Licences, generated with cargo-about from `about.toml` and
+//! `packaging/notices.hbs` into `crates/phos-app/assets/THIRD_PARTY_LICENSES.txt`.
 //!
 //! `--check` fails when the committed file is stale (CI runs it), so a new or
 //! updated dependency cannot ship without its licence.
@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use crate::util::{Args, root};
 
 /// The generated file, relative to the repo root.
-pub const OUTPUT: &str = "crates/probs-app/assets/THIRD_PARTY_LICENSES.txt";
+pub const OUTPUT: &str = "crates/phos-app/assets/THIRD_PARTY_LICENSES.txt";
 
 pub fn run(mut args: Args) -> Result<()> {
     let check = args.flag("--check");
@@ -21,7 +21,7 @@ pub fn run(mut args: Args) -> Result<()> {
     // The app, then the web remote it serves to browsers (M6-05), which is
     // built for WebAssembly from its own crate.
     let root = root();
-    let app = generate("crates/probs-app/Cargo.toml", None, "packaging/notices.hbs")?;
+    let app = generate("crates/phos-app/Cargo.toml", None, "packaging/notices.hbs")?;
     let remote = generate(
         "web-remote/Cargo.toml",
         Some("wasm32-unknown-unknown"),
