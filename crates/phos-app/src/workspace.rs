@@ -61,6 +61,7 @@ mod service_import;
 mod slides;
 
 pub(crate) use bible::open_bibles;
+pub(crate) use paths::path_labels;
 mod text_style;
 mod themes;
 mod timers;
@@ -122,7 +123,8 @@ impl Tab {
     }
 }
 
-/// View preferences kept between launches (per Mac), next to settings.json.
+/// View preferences kept between launches (per Mac), next to settings.json,
+/// and the missing files not to warn about.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct WorkspacePrefs {
@@ -145,6 +147,10 @@ pub(crate) struct WorkspacePrefs {
     pub(crate) scene_bar: bool,
     /// The scene bar's width.
     pub(crate) scene_bar_width: f32,
+    /// Files (and folders) that are often missing on purpose, such as
+    /// files that rotate: the Missing files window doesn't list them, for
+    /// any project on this Mac (FB-60). Settings → Media lists them.
+    pub(crate) ignored_missing: std::collections::BTreeSet<PathBuf>,
 }
 
 impl Default for WorkspacePrefs {
@@ -159,6 +165,7 @@ impl Default for WorkspacePrefs {
             previews_fill: false,
             scene_bar: false,
             scene_bar_width: 220.0,
+            ignored_missing: std::collections::BTreeSet::new(),
             dock: DockState::new(vec![
                 Tab::Elements,
                 Tab::Lyrics,
@@ -316,9 +323,9 @@ pub(crate) struct Workspace {
     /// The Duplicate dialog of a scene (FB-14).
     duplicate: Option<DuplicateScene>,
     screen_settings: Option<ScreenId>,
-    /// The folders of the project's missing files (FB-42), while the
-    /// Missing files window is open.
-    missing_files: Option<Vec<phos_core::paths::MissingFolder>>,
+    /// The project's missing files that aren't ignored (FB-42, FB-60),
+    /// while the Missing files window is open.
+    missing_files: Option<Vec<phos_core::paths::MissingPath>>,
     /// File → Replace File Paths…, while open.
     replace_paths: Option<paths::ReplacePaths>,
     /// Opens the first column's + of LAYERS once, for the UI snapshot test.
@@ -5275,6 +5282,38 @@ mod tests {
         h.execute(Command::Undo, Origin::Ui).unwrap();
         assert_eq!(layers(), (vec!["Title".to_owned()], 1), "one undo");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// FB-60: a missing file ignored on this Mac doesn't open the Missing
+    /// files window; another missing file still does, listed alone.
+    #[test]
+    fn ignored_missing_files_keep_the_window_closed() {
+        let (engine, mut workspace, _) = workspace();
+        let h = engine.handle();
+        let weekly = std::path::PathBuf::from("/nowhere/phos-fb-60/Weekly/week-50.mp4");
+        let logo = std::path::PathBuf::from("/nowhere/phos-fb-60/Logos/logo.png");
+        let add = |name: &str, path: &std::path::Path| {
+            let command: Command = serde_json::from_value(serde_json::json!({
+                "type": "source.create", "name": name,
+                "kind": {"type": "image", "path": path}
+            }))
+            .unwrap();
+            h.execute(command, Origin::Ui).unwrap();
+        };
+        add("Weekly", &weekly);
+        workspace.check_missing_files();
+        let listed = |w: &Workspace| -> Option<Vec<std::path::PathBuf>> {
+            w.missing_files
+                .as_ref()
+                .map(|m| m.iter().map(|m| m.path.clone()).collect())
+        };
+        assert_eq!(listed(&workspace), Some(vec![weekly.clone()]));
+        workspace.prefs.ignored_missing.insert(weekly);
+        workspace.check_missing_files();
+        assert_eq!(listed(&workspace), None, "only an ignored file: no window");
+        add("Logo", &logo);
+        workspace.check_missing_files();
+        assert_eq!(listed(&workspace), Some(vec![logo]));
     }
 
     /// FB-55: a layout saved with the Media tab and Timers & Messages

@@ -227,6 +227,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-57 | Canvas editor feedback | UI/UX | X (one release) | Screen ◀ ▶ and scene ▲ ▼ steppers under Edit Canvas, no size, no help line; Edit Slideshow from Edit Canvas returns to it |
 | FB-58 | Screen previews: bars and corners | UI/UX | X (one release) | Faint checker in the bars, picture clipped inside the rounded border |
 | FB-59 | Rename ProBS to Phos, with the new logo | Distribution & Updates | 2.0.0 | The app, icon, DMG, Companion module, Bonjour and API say Phos; settings, libraries, Keychain secrets and permissions carry over; `.probs` files open and save as `.phos`; existing unnamed NDI outputs keep their ProBS name (ADR-031) |
+| FB-60 | Missing files: ignore a file, short names, one tooltip | UI/UX | 2.1.0 | One row per missing file (name, folder, full path in one tooltip); Replace… picks the file from its closest existing folder and fixes the rest found alike; Ignore is remembered on this Mac for every project; Settings → Media lists ignored files with Warn Again |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

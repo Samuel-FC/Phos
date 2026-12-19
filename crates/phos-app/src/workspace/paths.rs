@@ -1,13 +1,15 @@
 //! File paths between Macs (FB-42): the "Missing files" window that opens
 //! when a project's files aren't on this Mac, and File → Replace File
 //! Paths…. Both change paths with `project.replace_paths`, one undo step.
+//! A file that is often missing on purpose can be ignored on this Mac
+//! (FB-60).
 
 use std::path::{Path, PathBuf};
 
 use egui::{Align2, Margin, RichText};
 use phos_core::Snapshot;
 use phos_core::command::Command;
-use phos_core::paths::{MissingFolder, missing_folders, widen};
+use phos_core::paths::{MissingPath, closest_existing_folder, missing_paths, replacements};
 
 use super::Workspace;
 use crate::i18n::{t, tf};
@@ -20,12 +22,60 @@ pub(crate) struct ReplacePaths {
     to: String,
 }
 
+/// A missing path's name and the folder it was in, each cut off to its
+/// width, with the whole path once as the tooltip (FB-60). Used by the
+/// Missing files window and Settings → Media.
+pub(crate) fn path_labels(ui: &mut egui::Ui, path: &Path, name_width: f32, folder_width: f32) {
+    let whole = path.display().to_string();
+    let name = path
+        .file_name()
+        .map_or_else(|| whole.clone(), |n| n.to_string_lossy().into_owned());
+    let folder = path
+        .parent()
+        .and_then(Path::file_name)
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for (text, width) in [
+        (RichText::new(name), name_width),
+        (RichText::new(folder).color(palette::TEXT_DIM), folder_width),
+    ] {
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 20.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_width(width);
+                // The label's own tooltip when cut off would show the path
+                // a second time.
+                ui.add(
+                    egui::Label::new(text)
+                        .truncate()
+                        .show_tooltip_when_elided(false),
+                )
+                .on_hover_text(&whole);
+            },
+        );
+    }
+}
+
+/// What a click in the Missing files window asks for.
+enum Fix {
+    /// The missing path was found here.
+    Found(MissingPath, PathBuf),
+    /// Don't warn about it again on this Mac.
+    Ignore(PathBuf),
+}
+
 impl Workspace {
-    /// Looks for the project's missing files; when there are any, the
-    /// Missing files window opens. Called after a project opens.
+    /// Looks for the project's missing files; when there are any that
+    /// aren't ignored on this Mac, the Missing files window opens. Called
+    /// after a project opens.
     pub(crate) fn check_missing_files(&mut self) {
         let snap = self.engine().snapshot();
-        let missing = missing_folders(&snap.project, Path::exists);
+        let ignored = &self.prefs.ignored_missing;
+        let missing: Vec<MissingPath> = missing_paths(&snap.project, Path::exists)
+            .into_iter()
+            .filter(|m| !ignored.contains(&m.path))
+            .collect();
         self.missing_files = (!missing.is_empty()).then_some(missing);
     }
 
@@ -34,7 +84,14 @@ impl Workspace {
             .missing_files
             .as_ref()
             .and_then(|m| m.first())
-            .map(|m| m.folder.display().to_string())
+            .and_then(|m| {
+                if m.folder {
+                    Some(m.path.as_path())
+                } else {
+                    m.path.parent()
+                }
+            })
+            .map(|folder| folder.display().to_string())
             .unwrap_or_default();
         self.replace_paths = Some(ReplacePaths {
             from,
@@ -42,10 +99,10 @@ impl Workspace {
         });
     }
 
-    /// The Missing files window with these folders, for the UI snapshots.
+    /// The Missing files window with these files, for the UI snapshots.
     #[cfg(test)]
-    pub(crate) fn show_missing_for_test(&mut self, folders: Vec<MissingFolder>) {
-        self.missing_files = Some(folders);
+    pub(crate) fn show_missing_for_test(&mut self, missing: Vec<MissingPath>) {
+        self.missing_files = Some(missing);
     }
 
     /// Replace File Paths… filled in (the Missing files window closed), for
@@ -59,22 +116,30 @@ impl Workspace {
         });
     }
 
+    /// Replace File Paths… closed, for the UI snapshots.
+    #[cfg(test)]
+    pub(crate) fn close_replace_paths_for_test(&mut self) {
+        self.replace_paths = None;
+    }
+
     /// Both windows, while open.
     pub(super) fn paths_windows(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         self.missing_window(ctx);
         self.replace_window(ctx, snap);
     }
 
-    /// The folders of the files that aren't on this Mac, each with how many
-    /// are missing and Locate…: the folder's new place fixes it and, when
-    /// the old and new places end alike (".../Dropbox/Media/Logos"), every
-    /// other missing file found under the new place too.
+    /// The files that aren't on this Mac, a row each (FB-60): the name and
+    /// the folder it was in, Replace… and Ignore. Replace… opens Finder
+    /// where the file was (or as near as this Mac has); the file picked
+    /// fixes it and, when the old and new places end alike
+    /// (".../Dropbox/Media/Logos"), every other missing file found under
+    /// the new place too.
     fn missing_window(&mut self, ctx: &egui::Context) {
-        let Some(folders) = self.missing_files.clone() else {
+        let Some(missing) = self.missing_files.clone() else {
             return;
         };
         let mut open = true;
-        let mut located: Option<(PathBuf, PathBuf)> = None;
+        let mut fix: Option<Fix> = None;
         let mut replace_all = false;
         egui::Window::new(t("missing-title"))
             .id(egui::Id::unique("missing-files"))
@@ -89,46 +154,46 @@ impl Workspace {
                     .inner_margin(Margin::same(16)),
             )
             .show(ctx, |ui| {
-                ui.set_width(620.0);
-                let total: usize = folders.iter().map(|f| f.missing).sum();
-                ui.label(tf("missing-intro", &[("count", &total.to_string())]));
+                ui.set_width(600.0);
+                ui.label(if missing.len() == 1 {
+                    t("missing-intro-one").to_owned()
+                } else {
+                    tf("missing-intro", &[("count", &missing.len())])
+                });
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .show(ui, |ui| {
-                        for MissingFolder { folder, missing } in &folders {
+                        for each in &missing {
                             ui.horizontal(|ui| {
-                                let shown = folder.display().to_string();
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(430.0, 20.0),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.set_width(430.0);
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&shown).monospace().size(12.0),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&shown);
-                                    },
-                                );
-                                ui.label(
-                                    RichText::new(tf(
-                                        "missing-count",
-                                        &[("count", &missing.to_string())],
-                                    ))
-                                    .color(palette::WARN),
-                                );
-                                if ui.button(t("missing-locate")).clicked()
-                                    && let Some(found) = rfd::FileDialog::new()
-                                        .set_title(tf(
-                                            "missing-locate-title",
-                                            &[("folder", &shown)],
-                                        ))
-                                        .pick_folder()
+                                path_labels(ui, &each.path, 250.0, 150.0);
+                                if ui.button(t("missing-replace")).clicked() {
+                                    let name = each.path.file_name().map_or_else(
+                                        || each.path.display().to_string(),
+                                        |n| n.to_string_lossy().into_owned(),
+                                    );
+                                    let mut dialog = rfd::FileDialog::new()
+                                        .set_title(tf("missing-replace-title", &[("file", &name)]));
+                                    if let Some(start) =
+                                        closest_existing_folder(&each.path, Path::exists)
+                                    {
+                                        dialog = dialog.set_directory(start);
+                                    }
+                                    let picked = if each.folder {
+                                        dialog.pick_folder()
+                                    } else {
+                                        dialog.pick_file()
+                                    };
+                                    if let Some(found) = picked {
+                                        fix = Some(Fix::Found(each.clone(), found));
+                                    }
+                                }
+                                if ui
+                                    .button(t("missing-ignore"))
+                                    .on_hover_text(t("missing-ignore-hint"))
+                                    .clicked()
                                 {
-                                    located = Some((folder.clone(), found));
+                                    fix = Some(Fix::Ignore(each.path.clone()));
                                 }
                             });
                         }
@@ -145,27 +210,34 @@ impl Workspace {
                     }
                 });
             });
-        if let Some((from, to)) = located {
-            // The folder itself, then widened to its neighbours: only files
-            // that are missing and found at the new place change. One undo
-            // step.
-            let (wide_from, wide_to) = widen(&from, &to);
-            let commands = [(from, to), (wide_from, wide_to)]
-                .into_iter()
-                .map(|(from, to)| Command::ProjectReplacePaths {
-                    from,
-                    to,
-                    only_found: true,
-                })
-                .collect();
-            if let Some(reply) = self.run(Command::Batch { commands }) {
-                let found: usize = reply.replies.iter().filter_map(|r| r.changed).sum();
-                self.notice = Some((
-                    tf("missing-found", &[("count", &found.to_string())]),
-                    std::time::Instant::now(),
-                ));
+        match fix {
+            Some(Fix::Found(missing, found)) => {
+                // The file itself, its folder, then widened to its
+                // neighbours: only paths that are missing and found at the
+                // new place change. One undo step.
+                let commands = replacements(&missing, &found)
+                    .into_iter()
+                    .map(|(from, to)| Command::ProjectReplacePaths {
+                        from,
+                        to,
+                        only_found: true,
+                    })
+                    .collect();
+                if let Some(reply) = self.run(Command::Batch { commands }) {
+                    let found: usize = reply.replies.iter().filter_map(|r| r.changed).sum();
+                    let text = if found == 1 {
+                        t("missing-found-one").to_owned()
+                    } else {
+                        tf("missing-found", &[("count", &found)])
+                    };
+                    self.notice = Some((text, std::time::Instant::now()));
+                }
+                self.check_missing_files();
             }
-            self.check_missing_files();
+            Some(Fix::Ignore(path)) => {
+                self.ignore_missing(path);
+            }
+            None => {}
         }
         if replace_all {
             self.open_replace_paths();
@@ -173,6 +245,19 @@ impl Workspace {
         if !open {
             self.missing_files = None;
         }
+    }
+
+    /// Doesn't warn about `path` again on this Mac, for any project
+    /// (FB-60): remembered at once, and its row goes.
+    fn ignore_missing(&mut self, path: PathBuf) {
+        if let Some(missing) = &mut self.missing_files {
+            missing.retain(|m| m.path != path);
+            if missing.is_empty() {
+                self.missing_files = None;
+            }
+        }
+        self.prefs.ignored_missing.insert(path);
+        self.prefs.save();
     }
 
     /// From and to (typed or chosen), how many paths would change, and

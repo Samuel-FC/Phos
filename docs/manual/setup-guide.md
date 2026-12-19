@@ -277,11 +277,13 @@ Phos never copies your media. A project remembers where each image, video, sound
 
 A project saved on one Mac then opens on another with every file under that folder found, wherever each Mac keeps it. **Clear** removes the setting.
 
-**Missing files.** When a project opens with files that aren't on this Mac, the **Missing files** window lists the folders they were in, with "12 missing" for each:
+**Missing files.** When a project opens with files that aren't on this Mac, the **Missing files** window lists them, one row per file: its name and the folder it was in. Hover over a row to see the whole path.
 
-1. Click **Locate…** next to a folder and show Phos where that folder is on this Mac.
-2. Phos finds its files, and every other missing file in the same place under it ("16 files found"). The list updates.
+1. Click **Replace…** next to a file. Finder opens in the folder where the file was (or the closest folder this Mac still has). Pick the file; it may have another name.
+2. Phos uses it, and finds every other missing file in the same place next to it ("16 files found"). The list updates. One **⌘Z** undoes it.
 3. Close the window with **Not now**, or use **Replace File Paths…**.
+
+**Files that are often missing on purpose**, such as a file that rotates every week: click **Ignore** next to it. Phos doesn't list it again on this Mac, for any project. **Settings → Media → Ignored missing files** lists them; **Warn Again** brings a file back.
 
 **File → Replace File Paths…** moves every file and folder of the project from one folder to another in one step:
 

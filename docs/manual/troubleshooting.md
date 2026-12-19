@@ -82,7 +82,7 @@ Phos shows these messages on the element's tile in the Elements tab and in the I
 
 ## Projects from another Mac
 
-**The Missing files window opens.** The project uses files that aren't at the same place on this Mac. Click **Locate…** next to a folder and show where it is here: Phos finds its files and the other missing files under the same place. To avoid this, set the same media folder (for example the church Dropbox) on every Mac in **Settings → Media**. See [The media folder](setup-guide.md#the-media-folder-and-moving-projects-between-macs).
+**The Missing files window opens.** The project uses files that aren't at the same place on this Mac. Click **Replace…** next to a file and pick it: Phos uses it and finds the other missing files in the same place next to it. A file that is often missing on purpose: click **Ignore** (undo in **Settings → Media**). To avoid this, set the same media folder (for example the church Dropbox) on every Mac in **Settings → Media**. See [The media folder](setup-guide.md#the-media-folder-and-moving-projects-between-macs).
 
 **A song in the playlist is amber.** "This song is not in this Mac's library." Songs are stored per Mac. On the other Mac, right-click the song in the Song Library → **Export as OpenLyrics…**, then import that file here with **Import… → Song Files…**. Phos finds the song again by its title.
 
