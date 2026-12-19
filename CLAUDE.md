@@ -36,6 +36,7 @@ Phos is a native **macOS 26+ app written entirely in Rust** that combines OBS (s
 - **Conventional Commits** are required (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `refactor:`, `perf:`, `test:`), because versions and changelogs are derived from them.
 - A push to `test` creates the pre-release `vX.Y.Z-rc.N`. A push to `main` creates the release `vX.Y.Z`. See `docs/RELEASING.md`.
 - Commit or push only when Samuel asks, or when the agreed plan says so.
+- **When a batch of features is done, release it to `test` without asking** (feature PR into `dev`, then the `dev` → `test` PR, once CI is green), and move its cards to Testing with how to test. A single request from Samuel is a whole batch. `test` → `main` still waits for his OK (Samuel, 2026-12-19).
 
 ## Build and run
 ```bash

@@ -8,14 +8,14 @@
 //!   one ([`crate::persist::load_on_this_mac`]).
 //! - **Replacing paths.** `project.replace_paths {from, to}` changes every
 //!   path under `from` to the same place under `to`, in one undo step. The
-//!   "Missing files" dialog lists the folders of files that aren't there
-//!   ([`missing_folders`]) and, once one is found, widens the change
+//!   "Missing files" dialog lists the files that aren't there
+//!   ([`missing_paths`], FB-60) and, once one is found, widens the change
 //!   ([`widen`]) to fix its neighbours too, but only for files that are
 //!   then found (`only_found`).
 //!
 //! Paths stay absolute in the model. Media is never copied.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -78,6 +78,23 @@ impl Project {
         paths
     }
 
+    /// The folders among [`Self::media_paths`]: the folders slideshows
+    /// follow and folder slides. The rest are files.
+    fn folder_paths(&self) -> Vec<&Path> {
+        let mut folders: Vec<&Path> = Vec::new();
+        for source in self.sources.values() {
+            if let SourceKind::Slideshow(show) = &source.kind {
+                folders.extend(show.follows.iter().map(|f| f.folder.as_path()));
+                for slide in &show.slides {
+                    if let SlideContent::Folder { folder } = &slide.content {
+                        folders.push(folder);
+                    }
+                }
+            }
+        }
+        folders
+    }
+
     /// How many paths lie under `from` (counting it).
     pub fn count_paths_under(&self, from: &Path) -> usize {
         self.media_paths()
@@ -132,29 +149,68 @@ pub fn replace_prefix(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     })
 }
 
-/// A folder whose files are missing on this Mac.
+/// A file or folder of the project that is missing on this Mac (FB-60).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct MissingFolder {
-    pub folder: PathBuf,
-    /// How many of the project's paths in it are missing.
-    pub missing: usize,
+pub struct MissingPath {
+    pub path: PathBuf,
+    /// A folder (a slideshow's), not a file.
+    pub folder: bool,
 }
 
-/// The folders of the project's missing files and folders (by `exists`),
-/// with how many are missing in each, in path order.
-pub fn missing_folders(project: &Project, exists: impl Fn(&Path) -> bool) -> Vec<MissingFolder> {
-    let mut folders: BTreeMap<PathBuf, usize> = BTreeMap::new();
-    for path in project.media_paths() {
-        if path.as_os_str().is_empty() || exists(path) {
-            continue;
-        }
-        let folder = path.parent().unwrap_or(path).to_path_buf();
-        *folders.entry(folder).or_default() += 1;
-    }
-    folders
+/// The project's missing files and folders (by `exists`), each once, in
+/// path order.
+pub fn missing_paths(project: &Project, exists: impl Fn(&Path) -> bool) -> Vec<MissingPath> {
+    let folders: BTreeSet<&Path> = project.folder_paths().into_iter().collect();
+    let missing: BTreeSet<&Path> = project
+        .media_paths()
         .into_iter()
-        .map(|(folder, missing)| MissingFolder { folder, missing })
+        .filter(|path| !path.as_os_str().is_empty() && !exists(path))
+        .collect();
+    missing
+        .into_iter()
+        .map(|path| MissingPath {
+            path: path.to_path_buf(),
+            folder: folders.contains(path),
+        })
         .collect()
+}
+
+/// The closest folder above `path` that `exists`, for a file dialog to
+/// start in (FB-60): where a missing file was last, or as near as this Mac
+/// has. `None` when none does (not even `/`).
+pub fn closest_existing_folder(path: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    path.ancestors()
+        .skip(1)
+        .find(|folder| !folder.as_os_str().is_empty() && exists(folder))
+        .map(Path::to_path_buf)
+}
+
+/// The replacements that fix a missing file (or folder) found at `found`
+/// (FB-60), in order: the path itself (the new file may have another
+/// name), its folder, and the folder widened ([`widen`]) so the other
+/// missing files in the same place relative to it are fixed too. Sent with
+/// `only_found`, so only missing paths found at the new place change.
+pub fn replacements(missing: &MissingPath, found: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut pairs = vec![(missing.path.clone(), found.to_path_buf())];
+    let (from, to) = if missing.folder {
+        (missing.path.clone(), found.to_path_buf())
+    } else {
+        match (missing.path.parent(), found.parent()) {
+            (Some(from), Some(to)) => (from.to_path_buf(), to.to_path_buf()),
+            _ => return pairs,
+        }
+    };
+    // Never the whole disk: a file right under `/` fixes only itself.
+    if from == to || from.parent().is_none() {
+        return pairs;
+    }
+    let wide = widen(&from, &to);
+    for pair in [(from, to), wide] {
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    pairs
 }
 
 /// Where a folder moved, widened to the part that differs: the folders the
@@ -250,20 +306,30 @@ mod tests {
     }
 
     #[test]
-    fn missing_files_are_listed_by_folder_and_a_found_folder_widens() {
-        let project = project();
+    fn missing_files_are_listed_once_each_and_a_found_folder_widens() {
+        let mut project = project();
+        // A second element on the same file: listed once.
+        let again = Source::new(
+            "Logo again",
+            SourceKind::Image {
+                path: "/Users/a/Dropbox/Media/Logos/logo.png".into(),
+            },
+        );
+        project.sources.insert(again.id, again);
         let here = |p: &Path| p.starts_with("/Users/a/Desktop");
-        let missing = missing_folders(&project, here);
-        let folders: Vec<(String, usize)> = missing
-            .iter()
-            .map(|m| (m.folder.display().to_string(), m.missing))
+        let missing: Vec<(String, bool)> = missing_paths(&project, here)
+            .into_iter()
+            .map(|m| (m.path.display().to_string(), m.folder))
             .collect();
         assert_eq!(
-            folders,
+            missing,
             [
-                ("/Users/a/Dropbox/Media".to_owned(), 1),
-                ("/Users/a/Dropbox/Media/Logos".to_owned(), 1),
-                ("/Users/a/Dropbox/Media/Videos".to_owned(), 1),
+                ("/Users/a/Dropbox/Media/Logos/logo.png".to_owned(), false),
+                ("/Users/a/Dropbox/Media/Photos".to_owned(), true),
+                (
+                    "/Users/a/Dropbox/Media/Videos/walk-in.mp4".to_owned(),
+                    false
+                ),
             ]
         );
         let (from, to) = widen(
@@ -284,6 +350,85 @@ mod tests {
             widen(Path::new("/Media/Logos"), Path::new("/Users/b/Media/Logos")),
             (PathBuf::from("/Media"), PathBuf::from("/Users/b/Media"))
         );
+    }
+
+    /// FB-60: a file found elsewhere fixes itself, then its folder, then
+    /// the folder widened; a renamed file in the same folder only itself.
+    #[test]
+    fn a_found_file_fixes_itself_its_folder_and_its_neighbours() {
+        let file = |path: &str| MissingPath {
+            path: path.into(),
+            folder: false,
+        };
+        let pairs = |missing: MissingPath, found: &str| -> Vec<(String, String)> {
+            replacements(&missing, Path::new(found))
+                .into_iter()
+                .map(|(a, b)| (a.display().to_string(), b.display().to_string()))
+                .collect()
+        };
+        assert_eq!(
+            pairs(
+                file("/Users/a/Dropbox/Media/Logos/logo.png"),
+                "/Users/b/CloudStorage/Dropbox/Media/Logos/logo.png"
+            ),
+            [
+                (
+                    "/Users/a/Dropbox/Media/Logos/logo.png".to_owned(),
+                    "/Users/b/CloudStorage/Dropbox/Media/Logos/logo.png".to_owned()
+                ),
+                (
+                    "/Users/a/Dropbox/Media/Logos".to_owned(),
+                    "/Users/b/CloudStorage/Dropbox/Media/Logos".to_owned()
+                ),
+                ("/Users/a".to_owned(), "/Users/b/CloudStorage".to_owned()),
+            ]
+        );
+        // A file that rotates: this week's file in the same folder.
+        assert_eq!(
+            pairs(
+                file("/Users/a/Dropbox/Weekly/week-50.mp4"),
+                "/Users/a/Dropbox/Weekly/week-51.mp4"
+            ),
+            [(
+                "/Users/a/Dropbox/Weekly/week-50.mp4".to_owned(),
+                "/Users/a/Dropbox/Weekly/week-51.mp4".to_owned()
+            )]
+        );
+        // A slideshow's folder: the folder, then widened.
+        let folder = MissingPath {
+            path: "/Users/a/Dropbox/Photos".into(),
+            folder: true,
+        };
+        assert_eq!(
+            pairs(folder, "/Users/b/Dropbox/Photos"),
+            [
+                (
+                    "/Users/a/Dropbox/Photos".to_owned(),
+                    "/Users/b/Dropbox/Photos".to_owned()
+                ),
+                ("/Users/a".to_owned(), "/Users/b".to_owned()),
+            ]
+        );
+        // Right under the root: only itself.
+        assert_eq!(pairs(file("/logo.png"), "/Users/b/logo.png").len(), 1);
+    }
+
+    /// FB-60: Replace… opens Finder where the file was, or as near as this
+    /// Mac has.
+    #[test]
+    fn the_closest_existing_folder_is_where_a_file_was_or_above() {
+        let here = |p: &Path| p == Path::new("/") || p.starts_with("/Users/a/Dropbox");
+        let file = Path::new("/Users/a/Dropbox/Media/Weekly/week-51.mp4");
+        assert_eq!(
+            closest_existing_folder(file, here),
+            Some(PathBuf::from("/Users/a/Dropbox/Media/Weekly"))
+        );
+        let elsewhere = Path::new("/Users/b/Dropbox/Media/logo.png");
+        assert_eq!(
+            closest_existing_folder(elsewhere, here),
+            Some(PathBuf::from("/"))
+        );
+        assert_eq!(closest_existing_folder(file, |_| false), None);
     }
 
     /// FB-42's acceptance: saved with media folder `/Users/a/Dropbox`,
