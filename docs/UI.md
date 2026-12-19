@@ -189,7 +189,7 @@ We take *patterns* from these apps, never their branding, artwork or exact layou
 - **File → Replace File Paths…:** From and To (typed or Choose…), "n paths will change", Replace (one undo step).
 
 ## Implemented (FB-60: Missing files per file, 2026-12-19)
-- **Missing files** lists **one row per file**: the name, the folder it was in (dimmed), **Replace…** and **Ignore**; the whole path once, as the tooltip (the label's own cut-off tooltip is off). Replaces the folder rows and Locate… of FB-42.
+- **Missing files** lists **one row per file**: the name, the folder it was in (dimmed), **Replace…** and **Ignore**; the whole path once, as the tooltip (the label's own cut-off tooltip is off). Replaces the folder rows and Locate… of FB-42. No hint text under the list (Samuel removed it after rc.1).
 - **Replace…** opens Finder in the closest folder that still exists of where the file was (`paths::closest_existing_folder`); a slideshow folder picks a folder. The pick fixes the file, its folder and the widened folder (`paths::replacements`), all `only_found`, one undo step.
 - **Ignore** remembers the path on this Mac for every project (`WorkspacePrefs.ignored_missing` in `workspace.json`); an ignored file never opens the window. **Settings → Media → Ignored missing files** lists them with **Warn Again**.
 

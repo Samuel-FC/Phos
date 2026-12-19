@@ -911,7 +911,6 @@ missing-replace = Replace…
 missing-replace-title = Where is { $file } on this Mac?
 missing-ignore = Ignore
 missing-ignore-hint = Ignore warning for this file: Phos won't list it here again on this Mac, for any project. Settings → Media lists the ignored files.
-missing-hint = Replace… a file: the other missing files in the same place next to it (the rest of the same Dropbox) are found at once. Ignore a file that is often missing on purpose, such as one that rotates.
 missing-later = Not now
 missing-found = { $count } files found
 missing-found-one = 1 file found

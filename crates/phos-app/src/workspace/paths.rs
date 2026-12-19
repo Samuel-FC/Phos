@@ -199,8 +199,6 @@ impl Workspace {
                         }
                     });
                 ui.add_space(10.0);
-                ui.label(RichText::new(t("missing-hint")).color(palette::TEXT_DIM));
-                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button(t("replace-paths-menu")).clicked() {
                         replace_all = true;
