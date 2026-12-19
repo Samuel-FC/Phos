@@ -1918,22 +1918,23 @@ mod tests {
         }
         show(&mut workspace, &mut new_updates(), "audio");
 
-        // FB-42: a project from another Mac, its files missing here; then
+        // FB-42, FB-60: a project from another Mac, its files missing here
+        // (a row per file: name and folder, Replace…, Ignore); then
         // File → Replace File Paths….
         if let Some(w) = &mut workspace.workspace {
+            let file = |path: &str| phos_core::paths::MissingPath {
+                path: path.into(),
+                folder: false,
+            };
             w.show_missing_for_test(vec![
-                phos_core::paths::MissingFolder {
-                    folder: "/Users/samuel/Dropbox/Kerk/Media/Achtergronden".into(),
-                    missing: 12,
+                file("/Users/samuel/Dropbox/Kerk/Media/Achtergronden/Kerst blauw met sterren en lichtjes 4K.mp4"),
+                file("/Users/samuel/Dropbox/Kerk/Media/Achtergronden/Pasen.png"),
+                phos_core::paths::MissingPath {
+                    path: "/Users/samuel/Dropbox/Kerk/Media/Foto's gemeentedag".into(),
+                    folder: true,
                 },
-                phos_core::paths::MissingFolder {
-                    folder: "/Users/samuel/Dropbox/Kerk/Media/Videos".into(),
-                    missing: 3,
-                },
-                phos_core::paths::MissingFolder {
-                    folder: "/Users/samuel/Pictures/Logos".into(),
-                    missing: 1,
-                },
+                file("/Users/samuel/Dropbox/Kerk/Media/Weekly/mededelingen-week-51.mp4"),
+                file("/Users/samuel/Pictures/Logos/logo.png"),
             ]);
         }
         show(&mut workspace, &mut new_updates(), "missing-files");
@@ -1944,6 +1945,23 @@ mod tests {
             );
         }
         show(&mut workspace, &mut new_updates(), "replace-paths");
+
+        // FB-60: Settings → Media lists the missing files ignored on this
+        // Mac, each with Warn Again.
+        if let Some(w) = &mut workspace.workspace {
+            w.close_replace_paths_for_test();
+            w.prefs.ignored_missing = [
+                "/Users/samuel/Dropbox/Kerk/Media/Weekly/mededelingen-week-50.mp4",
+                "/Users/samuel/Dropbox/Kerk/Media/Weekly/collecte-doel.png",
+            ]
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        }
+        workspace.settings_open = true;
+        workspace.settings_tab = ui::SettingsTab::Media;
+        show(&mut workspace, &mut new_updates(), "settings-media-ignored");
+        workspace.settings_open = false;
 
         let mut settings = ui::UiState {
             settings_open: true,
