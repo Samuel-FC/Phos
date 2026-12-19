@@ -214,6 +214,7 @@ pub(crate) fn show(
             &mut state.settings_tab,
             &state.media_folder,
             &state.addresses,
+            state.workspace.as_mut().map(|w| &mut w.prefs),
         );
         if !state.settings_open {
             state.api.closed();
@@ -231,6 +232,7 @@ fn settings_dialog(
     tab: &mut SettingsTab,
     media_folder: &phos_core::engine::MediaFolder,
     addresses: &crate::integrations::SharedAddresses,
+    prefs: Option<&mut crate::workspace::WorkspacePrefs>,
 ) -> bool {
     let mut keep_open = true;
     let response = egui::Modal::new(egui::Id::unique("phos.settings")).show(ctx, |ui| {
@@ -264,7 +266,12 @@ fn settings_dialog(
                 ui.add_space(8.0);
                 match *tab {
                     SettingsTab::RemoteControl => crate::api_ui::section(ui, updates, api),
-                    SettingsTab::Media => media_section(ui, updates, media_folder),
+                    SettingsTab::Media => {
+                        media_section(ui, updates, media_folder);
+                        if let Some(prefs) = prefs {
+                            ignored_missing_section(ui, prefs);
+                        }
+                    }
                     SettingsTab::Integrations => {
                         crate::integrations_ui::section(ui, updates, addresses);
                     }
@@ -330,6 +337,37 @@ fn media_section(
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = folder.clone();
         updates.set_media_folder(folder);
+    }
+}
+
+/// Settings → Media (FB-60): the missing files this Mac doesn't warn about,
+/// each with Warn Again.
+fn ignored_missing_section(ui: &mut egui::Ui, prefs: &mut crate::workspace::WorkspacePrefs) {
+    ui.add_space(16.0);
+    ui.label(RichText::new(t("missing-ignored")).strong());
+    let mut warn_again: Option<std::path::PathBuf> = None;
+    if prefs.ignored_missing.is_empty() {
+        ui.label(RichText::new(t("missing-ignored-none")).color(palette::TEXT_DIM));
+    } else {
+        egui::ScrollArea::vertical()
+            .id_salt("ignored-missing")
+            .max_height(110.0)
+            .show(ui, |ui| {
+                for path in &prefs.ignored_missing {
+                    ui.horizontal(|ui| {
+                        crate::workspace::path_labels(ui, path, 230.0, 130.0);
+                        if ui.button(t("missing-warn-again")).clicked() {
+                            warn_again = Some(path.clone());
+                        }
+                    });
+                }
+            });
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new(t("missing-ignored-hint")).color(palette::TEXT_DIM));
+    if let Some(path) = warn_again {
+        prefs.ignored_missing.remove(&path);
+        prefs.save();
     }
 }
 
