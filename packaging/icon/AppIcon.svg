@@ -1,42 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <!--
-    ProBS app icon (placeholder branding, M0-15). Source of packaging/AppIcon.icns
-    and crates/probs-app/assets/icon-256.png: edit this file, then run
-    `cargo xtask icon`. Shapes only (no text), so it renders without fonts.
+    Phos app icon (FB-59, ADR-031). Source of packaging/AppIcon.icns and
+    crates/phos-app/assets/icon-256.png: run `cargo xtask icon` after a change.
+    Shapes only (no text), so it renders without fonts.
 
-    The mark: a Preview screen (green) behind a Live screen (red) with two lines
-    of lyrics, on the macOS icon grid (824 px rounded square, 100 px margin).
-  -->
-  <defs>
-    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2a303b"/>
-      <stop offset="1" stop-color="#0f1115"/>
-    </linearGradient>
-    <linearGradient id="live" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#f0565b"/>
-      <stop offset="1" stop-color="#c62a2f"/>
-    </linearGradient>
-    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1d2128"/>
-      <stop offset="1" stop-color="#121419"/>
-    </linearGradient>
-    <filter id="drop" x="-10%" y="-10%" width="120%" height="125%">
-      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.5"/>
-    </filter>
-  </defs>
+    The mark: the O of the Phos wordmark, centred on the macOS icon grid,
+    with a two-tone beam of light from its centre to the top-right corner, as
+    if looking into a projector. Drawn by Mockup/phos-logo/final.py (not in
+    git), which also makes the wordmark.
 
-  <!-- Ground -->
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#ground)" filter="url(#drop)"/>
-  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
-
-  <!-- Preview screen, behind -->
-  <rect x="300" y="268" width="520" height="292" rx="30" fill="url(#screen)" stroke="#30a46c" stroke-width="24"/>
-
-  <!-- Live screen, in front -->
-  <g filter="url(#drop)">
-    <rect x="204" y="414" width="540" height="304" rx="32" fill="url(#screen)" stroke="url(#live)" stroke-width="28"/>
-  </g>
-  <!-- Lyrics on the live screen -->
-  <rect x="304" y="514" width="340" height="40" rx="20" fill="#e6e8eb"/>
-  <rect x="344" y="580" width="260" height="40" rx="20" fill="#e6e8eb" fill-opacity="0.7"/>
+    The outline must be Apple's own: the continuous-corner rounded square of
+    the icon grid (824 px at 100, corner radius 185.4), as SwiftUI's
+    RoundedRectangle(cornerRadius: 185.4, style: .continuous) draws it. macOS
+    26 puts an icon with any other outline (a superellipse is a few pixels
+    off) in a grey frame at the 1024 px size Finder's preview uses (FB-59).
+  --><defs>
+<linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#17243F"/>
+<stop offset="1" stop-color="#070B15"/>
+</linearGradient>
+<clipPath id="clip">
+<path d="M924.000,512.000 L924.000,640.586 C924.000,722.194 924.000,762.997 910.111,806.921 C892.656,854.878 854.878,892.656 806.921,910.111 C762.997,924.000 722.194,924.000 640.586,924.000 L383.414,924.000 C301.806,924.000 261.003,924.000 217.079,910.111 C169.122,892.656 131.344,854.878 113.889,806.921 C100.000,762.997 100.000,722.194 100.000,640.586 L100.000,383.414 C100.000,301.806 100.000,261.003 113.889,217.079 C131.344,169.122 169.122,131.344 217.079,113.889 C261.003,100.000 301.806,100.000 383.414,100.000 L640.586,100.000 C722.194,100.000 762.997,100.000 806.921,113.889 C854.878,131.344 892.656,169.122 910.111,217.079 C924.000,261.003 924.000,301.806 924.000,383.414 Z"/>
+</clipPath>
+<filter id="drop" x="-10%" y="-10%" width="120%" height="125%">
+<feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.45"/>
+</filter>
+<linearGradient id="i-beam" gradientUnits="userSpaceOnUse" x1="492.2" y1="531.8" x2="1148.4" y2="-124.4">
+<stop offset="0" stop-color="#FFE9B8"/>
+<stop offset="0.3" stop-color="#F7B547" stop-opacity="0.9"/>
+<stop offset="0.7" stop-color="#F0A63A" stop-opacity="0.3"/>
+<stop offset="1" stop-color="#F0A63A" stop-opacity="0"/>
+</linearGradient>
+<mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+<rect width="1024" height="1024" fill="#fff"/>
+<path d="M491.5,491.5 L2435.5,-2875.6 L3899.6,-1411.5 L532.5,532.5 Z" fill="#000"/>
+</mask>
+</defs>
+<path d="M924.000,512.000 L924.000,640.586 C924.000,722.194 924.000,762.997 910.111,806.921 C892.656,854.878 854.878,892.656 806.921,910.111 C762.997,924.000 722.194,924.000 640.586,924.000 L383.414,924.000 C301.806,924.000 261.003,924.000 217.079,910.111 C169.122,892.656 131.344,854.878 113.889,806.921 C100.000,762.997 100.000,722.194 100.000,640.586 L100.000,383.414 C100.000,301.806 100.000,261.003 113.889,217.079 C131.344,169.122 169.122,131.344 217.079,113.889 C261.003,100.000 301.806,100.000 383.414,100.000 L640.586,100.000 C722.194,100.000 762.997,100.000 806.921,113.889 C854.878,131.344 892.656,169.122 910.111,217.079 C924.000,261.003 924.000,301.806 924.000,383.414 Z" fill="url(#ground)" filter="url(#drop)"/>
+<g clip-path="url(#clip)">
+<path d="M492.2,531.8 L491.2,530.7 L490.2,529.5 L489.2,528.3 L488.4,527.0 L487.6,525.7 L486.9,524.4 L486.2,523.0 L485.7,521.6 L485.2,520.1 L484.8,518.7 L484.5,517.2 L484.2,515.7 L484.1,514.1 L484.0,512.6 L484.0,511.1 L484.1,509.6 L484.3,508.0 L484.5,506.5 L484.9,505.0 L485.3,503.6 L485.8,502.1 L486.4,500.7 L487.0,499.3 L487.8,498.0 L937.8,-281.4 L1126.7,-102.7 Z" fill="url(#i-beam)"/>
+<path d="M492.2,531.8 L1126.7,-102.7 L1305.4,86.2 L526.0,536.2 L524.7,537.0 L523.3,537.6 L521.9,538.2 L520.4,538.7 L519.0,539.1 L517.5,539.5 L516.0,539.7 L514.4,539.9 L512.9,540.0 L511.4,540.0 L509.9,539.9 L508.3,539.8 L506.8,539.5 L505.3,539.2 L503.9,538.8 L502.4,538.3 L501.0,537.8 L499.6,537.1 L498.3,536.4 L497.0,535.6 L495.7,534.8 L494.5,533.8 L493.3,532.8 Z" fill="url(#i-beam)" opacity="0.55"/>
+<circle cx="512" cy="512" r="186.0" fill="none" stroke="#F6F1E7" stroke-width="80" mask="url(#cut)"/>
+</g>
+<path d="M924.000,512.000 L924.000,640.586 C924.000,722.194 924.000,762.997 910.111,806.921 C892.656,854.878 854.878,892.656 806.921,910.111 C762.997,924.000 722.194,924.000 640.586,924.000 L383.414,924.000 C301.806,924.000 261.003,924.000 217.079,910.111 C169.122,892.656 131.344,854.878 113.889,806.921 C100.000,762.997 100.000,722.194 100.000,640.586 L100.000,383.414 C100.000,301.806 100.000,261.003 113.889,217.079 C131.344,169.122 169.122,131.344 217.079,113.889 C261.003,100.000 301.806,100.000 383.414,100.000 L640.586,100.000 C722.194,100.000 762.997,100.000 806.921,113.889 C854.878,131.344 892.656,169.122 910.111,217.079 C924.000,261.003 924.000,301.806 924.000,383.414 Z" fill="none" stroke="#fff" stroke-opacity="0.08" stroke-width="3"/>
 </svg>

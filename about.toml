@@ -1,4 +1,4 @@
-# cargo-about: the third-party notices shown in About ProBS -> Licences (M0-14).
+# cargo-about: the third-party notices shown in About Phos -> Licences (M0-14).
 # Regenerate with `cargo xtask notices`; CI fails when the committed file is stale.
 #
 # Only licences compatible with GPL-3.0 are accepted.

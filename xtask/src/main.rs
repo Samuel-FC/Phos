@@ -1,4 +1,4 @@
-//! Build automation for ProBS, run as `cargo xtask <task>` (alias in
+//! Build automation for Phos, run as `cargo xtask <task>` (alias in
 //! `.cargo/config.toml`). Packaging steps live here instead of in shell scripts
 //! so they run the same on the dev Mac and in CI. See `docs/RELEASING.md`.
 
@@ -19,7 +19,7 @@ const HELP: &str = "\
 Usage: cargo xtask <task> [options]
 
 Tasks:
-  bundle [--version V] [--debug]   Build the web remote, then build and sign target/dist/ProBS.app
+  bundle [--version V] [--debug]   Build the web remote, then build and sign target/dist/Phos.app
   dist --version V [--unsigned]    Release artefacts: dmg, updater zip, .minisig, SHA256SUMS
   icon                             Render packaging/icon/AppIcon.svg into AppIcon.icns
   notices [--check]                Regenerate the third-party licences (needs cargo-about)
@@ -27,12 +27,12 @@ Tasks:
   remote                           Build the web remote into web-remote/dist (needs trunk)
   release-notes                    Print the release notes since the last stable tag
   setup-signing [--dry-run]        One-time: make the signing secrets, upload them to GitHub
-                                   and leave a backup folder (default ~/Desktop/ProBS-signing-backup)
+                                   and leave a backup folder (default ~/Desktop/Phos-signing-backup)
   help                             Show this message
 
 Signing (bundle, dist):
-  --sign-identity NAME             Code-signing identity (else $PROBS_SIGN_IDENTITY; ad hoc if unset)
-  --keychain PATH                  Keychain holding it (else $PROBS_SIGN_KEYCHAIN)
+  --sign-identity NAME             Code-signing identity (else $PHOS_SIGN_IDENTITY; ad hoc if unset)
+  --keychain PATH                  Keychain holding it (else $PHOS_SIGN_KEYCHAIN)
   dist reads the update-signing key from $UPDATE_SIGNING_KEY and $UPDATE_SIGNING_KEY_PASSWORD.
 
 Details: docs/RELEASING.md";

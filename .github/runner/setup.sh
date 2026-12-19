@@ -11,7 +11,7 @@
 # repository's own pushes and pull requests.
 set -euo pipefail
 
-repo=Samuel-FC/ProBS
+repo=Samuel-FC/Phos
 name=probs-mac
 dir="$HOME/actions-runner"
 here="$(cd "$(dirname "$0")" && pwd)"

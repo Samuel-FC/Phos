@@ -1,5 +1,5 @@
-# `cargo xtask remote` runs `trunk build --release` here; ProBS serves dist/
-# at /remote (crates/probs-api/src/remote.rs).
+# `cargo xtask remote` runs `trunk build --release` here; Phos serves dist/
+# at /remote (crates/phos-api/src/remote.rs).
 [build]
 target = "index.html"
 dist = "dist"

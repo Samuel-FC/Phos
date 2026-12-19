@@ -26,7 +26,7 @@ use crate::dist::UPDATE_PUBLIC_KEY;
 use crate::util::{self, Args};
 
 pub const IDENTITY: &str = "ProBS Self-Signed Code Signing";
-const REPO: &str = "Samuel-FC/ProBS";
+const REPO: &str = "Samuel-FC/Phos";
 const SECRETS: [&str; 4] = [
     "MACOS_SIGN_P12",
     "MACOS_SIGN_P12_PASSWORD",
@@ -42,7 +42,7 @@ pub fn run(mut args: Args) -> Result<()> {
         Some(dir) => PathBuf::from(dir),
         None => std::env::home_dir()
             .context("no home folder")?
-            .join("Desktop/ProBS-signing-backup"),
+            .join("Desktop/Phos-signing-backup"),
     };
     args.finish()?;
 
@@ -83,9 +83,9 @@ pub fn run(mut args: Args) -> Result<()> {
     // 1. Code-signing certificate. macOS's own LibreSSL writes a .p12 that
     //    `security import` reads (OpenSSL 3+ needs -legacy for that).
     let p12_password = random_password()?;
-    let key = backup.join("probs-sign.key");
-    let crt = backup.join("probs-sign.crt");
-    let p12 = backup.join("probs-sign.p12");
+    let key = backup.join("phos-sign.key");
+    let crt = backup.join("phos-sign.crt");
+    let p12 = backup.join("phos-sign.p12");
     util::run(
         Command::new("/usr/bin/openssl")
             .args([
@@ -109,8 +109,8 @@ pub fn run(mut args: Args) -> Result<()> {
             .arg(&crt)
             .args(["-name", IDENTITY, "-out"])
             .arg(&p12)
-            .args(["-passout", "env:PROBS_P12_PASSWORD"])
-            .env("PROBS_P12_PASSWORD", &p12_password),
+            .args(["-passout", "env:PHOS_P12_PASSWORD"])
+            .env("PHOS_P12_PASSWORD", &p12_password),
     )?;
     // The .p12 holds the private key; no loose copy stays behind.
     std::fs::remove_file(&key)?;
@@ -129,10 +129,10 @@ pub fn run(mut args: Args) -> Result<()> {
     .context("could not generate the update key")?;
     let secret_text = pair
         .sk
-        .to_box(Some("ProBS update-signing key"))?
+        .to_box(Some("Phos update-signing key"))?
         .into_string();
     let public_text = pair.pk.to_box()?.into_string();
-    write_private(&backup.join("probs-update.key"), secret_text.as_bytes())?;
+    write_private(&backup.join("phos-update.key"), secret_text.as_bytes())?;
     if !dry_run {
         std::fs::write(&public_key_path, &public_text)?;
     }
@@ -142,8 +142,8 @@ pub fn run(mut args: Args) -> Result<()> {
     write_private(
         &backup.join("passwords.txt"),
         format!(
-            "MACOS_SIGN_P12_PASSWORD (for probs-sign.p12): {p12_password}\n\
-             UPDATE_SIGNING_KEY_PASSWORD (for probs-update.key): {update_password}\n"
+            "MACOS_SIGN_P12_PASSWORD (for phos-sign.p12): {p12_password}\n\
+             UPDATE_SIGNING_KEY_PASSWORD (for phos-update.key): {update_password}\n"
         )
         .as_bytes(),
     )?;
@@ -237,15 +237,15 @@ fn base64(bytes: &[u8]) -> String {
 
 fn readme(fingerprint: &str) -> String {
     format!(
-        "ProBS release signing secrets: backup made by `cargo xtask setup-signing`.\n\
+        "Phos release signing secrets: backup made by `cargo xtask setup-signing`.\n\
          \n\
          Store everything in this folder in the password manager, then delete the folder.\n\
          The same values are in the GitHub Secrets of {REPO}; GitHub never shows them again.\n\
          \n\
-         probs-sign.p12      Code-signing certificate and private key ({IDENTITY}).\n\
+         phos-sign.p12      Code-signing certificate and private key ({IDENTITY}).\n\
          \x20                   GitHub secret MACOS_SIGN_P12 holds it base64-encoded.\n\
-         probs-sign.crt      The certificate alone (public). {fingerprint}\n\
-         probs-update.key    minisign secret key for update zips (secret UPDATE_SIGNING_KEY).\n\
+         phos-sign.crt      The certificate alone (public). {fingerprint}\n\
+         phos-update.key    minisign secret key for update zips (secret UPDATE_SIGNING_KEY).\n\
          update-signing.pub  Its public key, also committed as packaging/update-signing.pub.\n\
          passwords.txt       The passwords of the .p12 and the .key.\n\
          \n\

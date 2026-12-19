@@ -1,6 +1,6 @@
-# ProBS — Developer Setup (macOS)
+# Phos — Developer Setup (macOS)
 
-How to set up a Mac to build ProBS. The steps were run on the dev MacBook (M1 Pro, macOS 27) on 2026-12-12 (card M0-01).
+How to set up a Mac to build Phos. The steps were run on the dev MacBook (M1 Pro, macOS 27) on 2026-12-12 (card M0-01).
 
 ## Requirements
 - An **Apple Silicon** Mac with **macOS 26 or later**. Builds are arm64 only (ADR-010).
@@ -39,7 +39,7 @@ What the installer changes:
 `rust-toolchain.toml` in the repo root pins the exact Rust version, currently **1.100.1**, with `rustfmt` and `clippy` (ADR-012). The first `cargo`/`rustc` command run inside the repo installs that toolchain automatically. Outside the repo, your default `stable` toolchain is used.
 
 ```bash
-cd ProBS
+cd Phos
 rustup show active-toolchain   # 1.100.1-aarch64-apple-darwin (overridden by .../rust-toolchain.toml)
 ```
 
@@ -86,13 +86,13 @@ The versions shown are the ones installed on 2026-12-12; newer versions are fine
 ## 6. Everyday commands
 They match `CLAUDE.md`.
 ```bash
-cargo run -p probs-app                                # run the app (debug)
+cargo run -p phos-app                                # run the app (debug)
 cargo nextest run --workspace                         # tests
 cargo clippy --workspace --all-targets -- -D warnings # lints, as CI runs them
 cargo fmt --all                                       # format
 cargo xtask                                           # list the build tasks
 cargo xtask remote                                    # build the web remote into web-remote/dist
-cargo xtask bundle                                    # web remote, then build and sign target/dist/ProBS.app
+cargo xtask bundle                                    # web remote, then build and sign target/dist/Phos.app
 cargo xtask dist --version 0.1.0-rc.1 --unsigned      # dmg, zip, SHA256SUMS (CI signs)
 cargo xtask notices                                   # regenerate the third-party licences
 cargo xtask icon                                      # re-render the app icon from its SVG
@@ -101,29 +101,29 @@ cargo xtask icon                                      # re-render the app icon f
 
 The first debug build compiles dependencies with optimisations (ARCHITECTURE §3, Profiles), so it is slower than later builds.
 
-**Web remote:** run `cargo xtask remote` once before `cargo run`, and again after changing `web-remote/`; a debug app reads `web-remote/dist` from disk on every request, so reloading the page shows the new build without restarting ProBS. Without it, `/remote` says how to build it. Open it at `http://127.0.0.1:7070/remote/` (or the address in Settings → Remote control). **Companion module:** `cd integrations/companion-module-probs && npm ci && npm test`; see its README.
+**Web remote:** run `cargo xtask remote` once before `cargo run`, and again after changing `web-remote/`; a debug app reads `web-remote/dist` from disk on every request, so reloading the page shows the new build without restarting Phos. Without it, `/remote` says how to build it. Open it at `http://127.0.0.1:7070/remote/` (or the address in Settings → Remote control). **Companion module:** `cd integrations/companion-module-phos && npm ci && npm test`; see its README.
 
 ### Seeing the UI without a screen
-A test renders the real UI offscreen on the GPU. Set `PROBS_UI_SNAPSHOT_DIR` to also save each state as an image (main window, About, Licences, Settings, every state of the update dialog, the update badge):
+A test renders the real UI offscreen on the GPU. Set `PHOS_UI_SNAPSHOT_DIR` to also save each state as an image (main window, About, Licences, Settings, every state of the update dialog, the update badge):
 ```bash
-mkdir -p /tmp/probs-ui
-PROBS_UI_SNAPSHOT_DIR=/tmp/probs-ui cargo test -p probs-app renders_the_ui -- --nocapture
-cd /tmp/probs-ui && for f in *.bmp; do sips -s format png "$f" --out "${f%.bmp}.png"; done
+mkdir -p /tmp/phos-ui
+PHOS_UI_SNAPSHOT_DIR=/tmp/phos-ui cargo test -p phos-app renders_the_ui -- --nocapture
+cd /tmp/phos-ui && for f in *.bmp; do sips -s format png "$f" --out "${f%.bmp}.png"; done
 ```
 This is how a Claude session checks the UI: a terminal cannot take screenshots without the Screen Recording permission. The native menu bar and window frame are not in these images; check those in the running app.
 
 ### Checking the app from a Linux cloud session (no Mac attached)
-`probs-app` only builds on macOS. A cloud Claude session can still type-check it, run clippy and render the UI snapshots on a software Vulkan driver, with a throwaway copy that is never committed:
+`phos-app` only builds on macOS. A cloud Claude session can still type-check it, run clippy and render the UI snapshots on a software Vulkan driver, with a throwaway copy that is never committed:
 1. `apt-get install -y libgtk-3-dev libxdo-dev mesa-vulkan-drivers libvulkan1`.
-2. Copy the repo without `target/` and `.git/` to a scratch folder. In the copy: add `features = ["gtk3"]` to `rfd` in the root `Cargo.toml`; add stub `audio`, `displays`, `image` (returns a solid picture) and `video` modules under `#[cfg(not(target_os = "macos"))]` to `probs-platform-macos`, plus a non-macOS dependency on `probs-media` and `raw-window-handle`; and replace `MonitorHandleExtMacOS::native_id` in `outputs.rs` with a stub.
-3. In the copy, run `CARGO_TARGET_DIR=<repo>/target cargo test -p probs-app` (with `PROBS_UI_SNAPSHOT_DIR` for images) and `cargo clippy -p probs-app --all-targets -- -D warnings`.
+2. Copy the repo without `target/` and `.git/` to a scratch folder. In the copy: add `features = ["gtk3"]` to `rfd` in the root `Cargo.toml`; add stub `audio`, `displays`, `image` (returns a solid picture) and `video` modules under `#[cfg(not(target_os = "macos"))]` to `phos-platform-macos`, plus a non-macOS dependency on `phos-media` and `raw-window-handle`; and replace `MonitorHandleExtMacOS::native_id` in `outputs.rs` with a stub.
+3. In the copy, run `CARGO_TARGET_DIR=<repo>/target cargo test -p phos-app` (with `PHOS_UI_SNAPSHOT_DIR` for images) and `cargo clippy -p phos-app --all-targets -- -D warnings`.
 CI's macOS job remains the real check.
 
-### Running a second copy next to an installed ProBS
-An installed ProBS holds the API port 7070, and both would share `~/Library/Application Support/ProBS`. A dev copy can use its own port and a throwaway home folder (settings, recovery, `outputs.json` and logs all go there):
+### Running a second copy next to an installed Phos
+An installed Phos holds the API port 7070, and both would share `~/Library/Application Support/Phos`. A dev copy can use its own port and a throwaway home folder (settings, recovery, `outputs.json` and logs all go there):
 ```bash
-mkdir -p /tmp/probs-home
-HOME=/tmp/probs-home PROBS_API_BIND=127.0.0.1:7071 cargo run -p probs-app
+mkdir -p /tmp/phos-home
+HOME=/tmp/phos-home PHOS_API_BIND=127.0.0.1:7071 cargo run -p phos-app
 curl -s -X POST 127.0.0.1:7071/api/v1/command -H 'content-type: application/json' \
   -d '{"type":"output.disengage"}'   # e.g. take outputs off air from a script
 ```
@@ -143,7 +143,7 @@ brew upgrade cargo-nextest minisign cargo-about actionlint
 ```
 
 ## Troubleshooting
-- **Logs and crash reports:** `~/Library/Logs/ProBS/` (Help → Reveal Logs in Finder). More detail: `PROBS_LOG=debug cargo run -p probs-app`. Debug builds also print the log to the terminal.
+- **Logs and crash reports:** `~/Library/Logs/Phos/` (Help → Reveal Logs in Finder). More detail: `PHOS_LOG=debug cargo run -p phos-app`. Debug builds also print the log to the terminal.
 - **`cargo: command not found`:** open a new terminal, or run `. "$HOME/.cargo/env"`.
 - **`linker 'cc' not found` or SDK errors:** reinstall the Command Line Tools with `xcode-select --install`. After a macOS update, `sudo xcode-select --reset` can help.
 - **Two Rusts on `PATH`:** `which -a cargo` should list only `~/.cargo/bin/cargo`. If `/opt/homebrew/bin/cargo` appears, run `brew uninstall rust`.
