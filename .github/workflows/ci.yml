@@ -141,6 +141,9 @@ jobs:
           echo "$requirement"
           grep -q 'certificate leaf' <<<"$requirement"
           echo "Phos.app $version: bundle, Info.plist, signature and binary OK"
+      - name: Remove the built app (Samuel's Mac, where Spotlight would list it)
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -rf target/dist
       - name: Remove the signing keychain
         if: always()
         run: |
