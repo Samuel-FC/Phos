@@ -643,9 +643,14 @@ mod tests {
     /// The status once a late file event has been dealt with (it may set
     /// Loading for a moment).
     fn settled(loader: &ImageLoader, path: &Path) -> Option<MediaStatus> {
+        settled_as(loader, path, MediaStatus::Ready)
+    }
+
+    /// The status once it is `want`, or whatever it is after 2 s: the status
+    /// can change a moment after the picture's message arrives.
+    fn settled_as(loader: &ImageLoader, path: &Path, want: MediaStatus) -> Option<MediaStatus> {
         let deadline = Instant::now() + Duration::from_secs(2);
-        while loader.statuses().get(path) != Some(&MediaStatus::Ready) && Instant::now() < deadline
-        {
+        while loader.statuses().get(path) != Some(&want) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         loader.statuses().get(path).cloned()
@@ -738,7 +743,10 @@ mod tests {
             dropped(&rx, &path, Duration::from_secs(8)),
             "the picture of a moved file stays"
         );
-        assert_eq!(loader.statuses().get(&path), Some(&MediaStatus::Missing));
+        assert_eq!(
+            settled_as(&loader, &path, MediaStatus::Missing),
+            Some(MediaStatus::Missing)
+        );
 
         std::fs::write(&path, png_bytes([0, 255, 0, 255])).expect("write");
         assert_eq!(
