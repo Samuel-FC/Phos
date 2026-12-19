@@ -142,6 +142,9 @@ jobs:
             "$stem.dmg" "$stem.zip" "$stem.zip.minisig" target/dist/SHA256SUMS.txt \
             "target/dist/companion-phos-$VERSION.tgz"
 
+      - name: Remove the built app (Samuel's Mac, where Spotlight would list it)
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -rf target/dist
       - name: Remove the signing keychain
         if: always()
         run: |

@@ -129,6 +129,11 @@ See `REQUIREMENTS.md` §4.
 
 ## Session log
 
+### Session 17 (2026-12-19): FB-59 follow-ups (icon frame, Spotlight duplicates)
+- Samuel saw Phos framed in grey in Finder's preview. macOS 26 checks an icon's outline and frames icons that don't match Apple's: our superellipse (n=5) was a few pixels off near the corners, which failed at the 1024 px size only (128 and 512 passed). Tested on throwaway bundles registered with `lsregister` and rendered through `NSWorkspace.icon(forFile:)`: Apple's continuous-corner shape (SwiftUI `RoundedRectangle(cornerRadius: 185.4, style: .continuous)` at 100/824) passes with or without the shadow; the superellipse fails with or without it. `AppIcon.svg` now uses Apple's outline (path data from SwiftUI); `Mockup/phos-logo/final.py` too (with `glyphs560.json` next to it to rerun).
+- Spotlight showed four Phos.app: /Applications, the local `target/dist`, and the last CI build in each of the runner's workspaces (`_work/ProBS`, stale since the repo rename, 18 GB, deleted). ci.yml and release.yml now remove `target/dist` at the end of jobs on the Mac.
+- The runner had quit at 04:52 UTC (token expired while the Mac slept; "Runner session is invalid"); `launchctl kickstart` brought it back (RELEASING).
+
 ### Session 16 (2026-12-18): FB-59 rename to Phos, new logo
 - Logo: three rounds on the "Phos logo concepts" canvas (artifact b97e5037-…, now holding only the definitive board). Samuel kept only the font of `Mockup/Phos old.jpeg` (Montserrat, made bolder: 560), rejected the glow, rays and sparkle, the lens dot and the separate bars, and picked the wide two-tone beam from the centre of the O, a round start that runs smoothly into the beam's edges (circle tangent to both edges, its centre in the O's centre), no gap, the O centred in the icon. Generator and files: `Mockup/phos-logo/final.py` and `final/` (untracked).
 - Rename: `git mv` of the crates and the Companion folder, then ProBS/PROBS/Probs/probs → Phos/PHOS/Phos/phos in every tracked text file except the history docs (PROGRESS, REQUIREMENTS, DECISIONS, PLAN, release notes) and the mockups, then the kept names put back. CI secrets have no app name in them. `web-remote/dist` is untracked and was rebuilt (`cargo xtask remote`) because a test reads its title.
