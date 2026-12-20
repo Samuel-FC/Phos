@@ -272,17 +272,26 @@ pub struct FontFamily {
 }
 
 /// One typeface of a family: Regular, SemiBold, Bold Italic…
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FontFace {
     pub weight: u16,
     pub italic: bool,
+    /// The font's own name for the face ("ExtraLight", "Book", "W3"), when
+    /// it has one (FB-61); otherwise it is named after its weight.
+    pub style: Option<String>,
 }
 
 impl FontFace {
-    pub const REGULAR: Self = Self {
-        weight: 400,
-        italic: false,
-    };
+    pub const REGULAR: Self = Self::new(400, false);
+
+    /// A face named after its weight.
+    pub const fn new(weight: u16, italic: bool) -> Self {
+        Self {
+            weight,
+            italic,
+            style: None,
+        }
+    }
 
     /// The usual name of a weight, as macOS and type designers use them.
     pub fn weight_name(weight: u16) -> &'static str {
@@ -299,8 +308,12 @@ impl FontFace {
         }
     }
 
-    /// "Regular", "Italic", "SemiBold", "Bold Italic"…
+    /// "Regular", "Italic", "SemiBold", "Bold Italic"…: the font's own name
+    /// for the face, or else the usual name of its weight.
     pub fn name(&self) -> String {
+        if let Some(style) = &self.style {
+            return style.clone();
+        }
         match (Self::weight_name(self.weight), self.italic) {
             ("Regular", true) => "Italic".into(),
             (weight, true) => format!("{weight} Italic"),
@@ -309,45 +322,166 @@ impl FontFace {
     }
 }
 
+/// One face as a font file offers it, before grouping into families.
+struct ListedFace<'a> {
+    /// The family it names first.
+    family: &'a str,
+    face: FontFace,
+    /// Not Condensed or Expanded.
+    normal_width: bool,
+}
+
 /// Groups font faces into families: the family each face names first
 /// (fontdb takes the typographic family, so a SemiBold face belongs to its
-/// family), hidden system fonts (".SF…") left out. Faces of one family that
-/// differ only in width (Condensed) are listed once.
-fn families_of<'a>(faces: impl Iterator<Item = (&'a str, u16, bool)>) -> Vec<FontFamily> {
-    let mut families: std::collections::BTreeMap<String, (String, Vec<FontFace>)> =
+/// family), hidden system fonts (".SF…") left out. Text is drawn at normal
+/// width, so a family's Condensed and Expanded faces are left out when it
+/// has normal-width ones (they would never be drawn). A weight and slant is
+/// listed once, and so is a name (FB-61: two faces called "Light" can't be
+/// told apart).
+fn families_of<'a>(faces: impl IntoIterator<Item = ListedFace<'a>>) -> Vec<FontFamily> {
+    let mut families: std::collections::BTreeMap<String, (String, Vec<(FontFace, bool)>)> =
         std::collections::BTreeMap::new();
-    for (name, weight, italic) in faces {
-        if name.starts_with('.') {
+    for listed in faces {
+        if listed.family.starts_with('.') {
             continue;
         }
         let (_, list) = families
-            .entry(name.to_lowercase())
-            .or_insert_with(|| (name.to_owned(), Vec::new()));
-        list.push(FontFace { weight, italic });
+            .entry(listed.family.to_lowercase())
+            .or_insert_with(|| (listed.family.to_owned(), Vec::new()));
+        list.push((listed.face, listed.normal_width));
     }
     families
         .into_values()
         .map(|(name, mut faces)| {
-            faces.sort_by_key(|f| (f.weight, f.italic));
-            faces.dedup();
+            if faces.iter().any(|(_, normal_width)| *normal_width) {
+                faces.retain(|(_, normal_width)| *normal_width);
+            }
+            faces.sort_by_key(|(face, _)| (face.weight, face.italic));
+            faces.dedup_by_key(|(face, _)| (face.weight, face.italic));
+            let mut names = std::collections::HashSet::new();
+            let faces = faces
+                .into_iter()
+                .map(|(face, _)| face)
+                .filter(|face| names.insert(face.name().to_lowercase()))
+                .collect();
             FontFamily { name, faces }
         })
+        .collect()
+}
+
+const WGHT: skrifa::Tag = skrifa::Tag::new(b"wght");
+
+/// A weight-axis position as a font weight.
+fn to_weight(value: f32) -> u16 {
+    value.round().clamp(1.0, 1000.0) as u16
+}
+
+/// The standard weights (100, 200 … 900) a weight axis reaches, or its
+/// default when it reaches none.
+fn standard_weights(min: f32, max: f32, default: f32) -> Vec<u16> {
+    let weights: Vec<u16> = (1..=9)
+        .map(|n| n * 100)
+        .filter(|&weight| (min..=max).contains(&f32::from(weight)))
+        .collect();
+    if weights.is_empty() {
+        vec![to_weight(default)]
+    } else {
+        weights
+    }
+}
+
+/// The faces one font offers, with the font's own names for them
+/// (FB-61). A variable font offers its named instances along its weight
+/// axis, or the standard weights in its range when it names none: the
+/// renderer draws it at any weight. Other fonts offer themselves at
+/// `weight`, their own weight, named by their subfamily name.
+fn typefaces(data: &[u8], index: u32, weight: u16) -> Vec<(u16, Option<String>)> {
+    use skrifa::MetadataProvider;
+    use skrifa::string::StringId;
+
+    let Ok(font) = skrifa::FontRef::from_index(data, index) else {
+        return vec![(weight, None)];
+    };
+    let text = |id: StringId| {
+        let text = font.localized_strings(id).english_or_first()?.to_string();
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    };
+    let axes = font.axes();
+    // Apple's old variable fonts (Skia) count weight from about 0.5 to 3,
+    // not 1 to 1000: they stay one face.
+    let Some(wght) = axes
+        .get_by_tag(WGHT)
+        .filter(|axis| axis.min_value() >= 1.0 && axis.max_value() <= 1000.0)
+    else {
+        let style =
+            text(StringId::TYPOGRAPHIC_SUBFAMILY_NAME).or_else(|| text(StringId::SUBFAMILY_NAME));
+        return vec![(weight, style)];
+    };
+    // Text is drawn with the other axes at their defaults (width, slant,
+    // optical size…), so only instances that change the weight alone are
+    // offered.
+    let named: Vec<(u16, Option<String>)> = font
+        .named_instances()
+        .iter()
+        .filter_map(|instance| {
+            let mut at = None;
+            for (axis, value) in axes.iter().zip(instance.user_coords()) {
+                if axis.tag() == WGHT {
+                    at = Some(value);
+                } else if (value - axis.default_value()).abs() > 0.001 {
+                    return None;
+                }
+            }
+            Some((to_weight(at?), text(instance.subfamily_name_id())))
+        })
+        .collect();
+    if !named.is_empty() {
+        return named;
+    }
+    standard_weights(wght.min_value(), wght.max_value(), wght.default_value())
+        .into_iter()
+        .map(|weight| (weight, None))
         .collect()
 }
 
 /// The font families text layers can use, sorted, with their typefaces
 /// (takes a moment: call it off the UI thread).
 pub fn font_families() -> Vec<FontFamily> {
-    let mut db = cosmic_text::fontdb::Database::new();
+    use cosmic_text::fontdb;
+
+    let mut db = fontdb::Database::new();
     db.load_system_fonts();
     for source in bundled() {
         db.load_font_source(source);
     }
-    families_of(db.faces().filter_map(|f| {
-        let (name, _) = f.families.first()?;
-        let italic = f.style != cosmic_text::fontdb::Style::Normal;
-        Some((name.as_str(), f.weight.0, italic))
-    }))
+    let mut faces = Vec::new();
+    for info in db.faces() {
+        let Some((family, _)) = info.families.first() else {
+            continue;
+        };
+        if family.starts_with('.') {
+            continue;
+        }
+        let italic = info.style != fontdb::Style::Normal;
+        let normal_width = info.stretch == fontdb::Stretch::Normal;
+        // fontdb lists a variable font once, at its default weight.
+        let offered = db
+            .with_face_data(info.id, |data, index| typefaces(data, index, info.weight.0))
+            .unwrap_or_else(|| vec![(info.weight.0, None)]);
+        for (weight, style) in offered {
+            faces.push(ListedFace {
+                family,
+                face: FontFace {
+                    weight,
+                    italic,
+                    style,
+                },
+                normal_width,
+            });
+        }
+    }
+    families_of(faces)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -923,30 +1057,93 @@ mod tests {
         assert_eq!(rounded_rect_cover(rect, 10.0, 120.0, 25.0), 0.0);
     }
 
+    fn listed(family: &str, weight: u16, italic: bool) -> ListedFace<'_> {
+        ListedFace {
+            family,
+            face: FontFace::new(weight, italic),
+            normal_width: true,
+        }
+    }
+
     #[test]
     fn faces_are_grouped_by_family_with_their_weights() {
         let faces = [
-            ("Montserrat", 600, false),
-            ("Montserrat", 400, false),
-            ("Montserrat", 400, true),
-            ("montserrat", 700, false),
-            ("Montserrat", 600, false), // a Condensed SemiBold: once
-            (".SF NS", 400, false),
-            ("Arial", 400, false),
+            listed("Montserrat", 600, false),
+            listed("Montserrat", 400, false),
+            listed("Montserrat", 400, true),
+            listed("montserrat", 700, false),
+            listed("Montserrat", 600, false), // a second SemiBold: once
+            listed(".SF NS", 400, false),
+            listed("Arial", 400, false),
         ];
-        let families = families_of(faces.into_iter());
+        let families = families_of(faces);
         let names: Vec<&str> = families.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["Arial", "Montserrat"], "hidden fonts left out");
         let montserrat: Vec<String> = families[1].faces.iter().map(FontFace::name).collect();
         assert_eq!(montserrat, ["Regular", "Italic", "SemiBold", "Bold"]);
+        assert_eq!(FontFace::new(300, true).name(), "Light Italic");
+    }
+
+    #[test]
+    fn faces_keep_their_own_names_and_none_is_listed_twice() {
+        let named = |weight, style: &str, normal_width| ListedFace {
+            family: "Manrope",
+            face: FontFace {
+                weight,
+                italic: false,
+                style: Some(style.into()),
+            },
+            normal_width,
+        };
+        let faces = [
+            // FB-61: Manrope's ExtraLight file says weight 250, which is
+            // "Light" by number.
+            named(250, "ExtraLight", true),
+            named(300, "Light", true),
+            // Text is drawn at normal width: no Condensed faces, not even
+            // for a weight only they have.
+            named(700, "Condensed Bold", false),
+            named(700, "Bold", true),
+            named(900, "Condensed Black", false),
+            // The same name at another weight (static and variable files of
+            // one family): once.
+            named(200, "ExtraLight", true),
+            listed("Manrope", 400, false),
+        ];
+        let families = families_of(faces);
+        let faces: Vec<(u16, String)> = families[0]
+            .faces
+            .iter()
+            .map(|f| (f.weight, f.name()))
+            .collect();
         assert_eq!(
-            FontFace {
-                weight: 300,
-                italic: true
-            }
-            .name(),
-            "Light Italic"
+            faces,
+            [
+                (200, "ExtraLight".into()),
+                (300, "Light".into()),
+                (400, "Regular".into()),
+                (700, "Bold".into()),
+            ]
         );
+        // A family with only Condensed faces keeps them.
+        let condensed = families_of([ListedFace {
+            normal_width: false,
+            ..listed("Futura Condensed", 500, false)
+        }]);
+        assert_eq!(condensed[0].faces, [FontFace::new(500, false)]);
+    }
+
+    #[test]
+    fn a_weight_axis_offers_the_standard_weights_in_its_range() {
+        assert_eq!(
+            standard_weights(200.0, 800.0, 200.0),
+            [200, 300, 400, 500, 600, 700, 800]
+        );
+        assert_eq!(standard_weights(1.0, 1000.0, 400.0).len(), 9);
+        // A narrow axis between two steps: its default.
+        assert_eq!(standard_weights(420.0, 480.0, 450.4), [450]);
+        // Not a font: the face as fontdb listed it.
+        assert_eq!(typefaces(b"not a font", 0, 300), [(300, None)]);
     }
 
     #[test]

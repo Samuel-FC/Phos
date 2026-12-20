@@ -62,6 +62,9 @@ rfd = { version = "0.18.0", default-features = false }
 # The render engine (M2): text shaping and rasterising with system fonts.
 phos-render = { path = "crates/phos-render" }
 cosmic-text = "0.19.0"
+# The typefaces a font offers, a variable font's weights included (FB-61);
+# the version cosmic-text uses.
+skrifa = { version = "0.40.0", default-features = false, features = ["std"] }
 # Media (M2-05): images reload live when their files change (FSEvents on macOS).
 phos-media = { path = "crates/phos-media" }
 phos-ndi-sys = { path = "crates/phos-ndi-sys" }
