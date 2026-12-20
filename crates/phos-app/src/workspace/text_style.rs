@@ -400,11 +400,11 @@ fn faces_of(family: &str) -> &'static [FontFace] {
 
 /// The face of `faces` the text is drawn with: the same slant if there is
 /// one, then the nearest weight (as the renderer picks it).
-fn nearest(faces: &[FontFace], wanted: FontFace) -> Option<FontFace> {
+fn nearest(faces: &[FontFace], wanted: &FontFace) -> Option<FontFace> {
     faces
         .iter()
-        .copied()
         .min_by_key(|f| (f.italic != wanted.italic, f.weight.abs_diff(wanted.weight)))
+        .cloned()
 }
 
 /// Typing in an open list jumps to the first entry that starts with what
@@ -847,12 +847,9 @@ fn typeface_editor(
     };
     let (bold, italic) = (flag(value_of, keys::BOLD), flag(value_of, keys::ITALIC));
     let weight = weight.clamp(1.0, 1000.0).round() as u16;
-    let wanted = FontFace {
-        weight: if bold { weight.max(700) } else { weight },
-        italic,
-    };
+    let wanted = FontFace::new(if bold { weight.max(700) } else { weight }, italic);
     let faces = faces_of(&family);
-    let current = nearest(faces, wanted).unwrap_or(wanted);
+    let current = nearest(faces, &wanted).unwrap_or(wanted);
     let mut edits = Vec::new();
     egui::ComboBox::from_id_salt(id)
         .selected_text(current.name())
@@ -1003,7 +1000,7 @@ mod tests {
 
     #[test]
     fn the_typeface_shown_is_the_face_the_text_is_drawn_with() {
-        let face = |weight, italic| FontFace { weight, italic };
+        let face = FontFace::new;
         let faces = [
             face(300, false),
             face(400, false),
@@ -1011,10 +1008,10 @@ mod tests {
             face(700, false),
         ];
         // A SemiBold the family lacks: the nearest weight.
-        assert_eq!(nearest(&faces, face(600, false)), Some(face(700, false)));
+        assert_eq!(nearest(&faces, &face(600, false)), Some(face(700, false)));
         // Italic wins over weight when the family has an italic.
-        assert_eq!(nearest(&faces, face(700, true)), Some(face(400, true)));
-        assert_eq!(nearest(&[], face(400, false)), None);
+        assert_eq!(nearest(&faces, &face(700, true)), Some(face(400, true)));
+        assert_eq!(nearest(&[], &face(400, false)), None);
     }
 
     #[test]
