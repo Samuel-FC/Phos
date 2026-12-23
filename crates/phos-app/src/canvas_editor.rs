@@ -481,7 +481,7 @@ fn contains(t: &Transform, p: Pos2) -> bool {
 }
 
 /// The axis-aligned box around a (possibly rotated) layer.
-fn bounds(t: &Transform) -> Rect {
+pub(crate) fn bounds(t: &Transform) -> Rect {
     Rect::from_points(&corners(t))
 }
 
