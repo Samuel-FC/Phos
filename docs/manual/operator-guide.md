@@ -75,7 +75,7 @@ The layers of the selected scene on this screen. The top of the list is the fron
 - The **eye** shows or hides it; the **lock** stops it from moving in the canvas editor (amber when locked).
 - A layer in grey italics is hidden right now: either its element doesn't show in the theme on air, or it has faded out on air (see **Hide after** under [Change an element](#change-an-element)). Hover it to see why.
 - **Backspace** removes the selected layer.
-- Right-click a layer for **Rename…**, **Copy**, **Paste**, **Paste as Copy**, **Copy Format**, **Paste Format**, **Reset to Original** (images and videos), **Bring Forward**, **Send Backward**, **Lock**, **Copy Layers to Screen** (copies all of this scene's layers onto another screen, on top of what is there) and **Remove Layer**.
+- Right-click a layer for **Rename…**, **Copy**, **Paste**, **Paste as Copy**, **Copy Format**, **Paste Format**, **Full Screen**, **Center on Screen**, **Reset to Original** (images and videos), **Bring Forward**, **Send Backward**, **Lock**, **Copy Layers to Screen** (copies all of this scene's layers onto another screen, on top of what is there) and **Remove Layer**.
 
 ### Actions
 
@@ -387,17 +387,26 @@ Above the layers are the **screen** and the **scene** you edit. **◀ ▶** go t
 
 ### Select several items
 
-In a column's scenes, a scene's layers, the playlists and the Elements tab, **⌘-click** adds or removes a row and **⇧-click** selects a range. Right-click a selected row for actions on all of them, such as **Delete n Scenes**, **Show**, **Hide**, **Lock**, **Unlock**, **Remove n Layers** or **Remove n from Playlist**. Dragging moves them together. Selected text elements share one style editor in the Inspector. Each batch action is one undo step.
+In a column's scenes, a scene's or a slide's layers, the playlists and the Elements tab, **⌘-click** adds or removes a row and **⇧-click** selects a range. Right-click a selected row for actions on all of them, such as **Delete n Scenes**, **Show**, **Hide**, **Lock**, **Unlock**, **Remove n Layers** or **Remove n from Playlist**. Dragging moves them together. Selected text elements share one style editor in the Inspector. Each batch action is one undo step.
 
 ### Copy and paste layers
 
 - **⌘C** copies the selected layer (or all selected layers).
-- **⌘V** pastes them into the scene you worked in last, at the same position and style, as the **same elements**: changing the element changes both.
+- **⌘V** pastes them into the scene you worked in last (in the slideshow editor: onto the slide you are editing), at the same position and style, as the **same elements**: changing the element changes both.
 - **⇧⌘V** pastes them as **independent copies** (their names end in "copy").
 
-The **+** menu and the layer's right-click menu have the same commands.
+The **+** menu and the layer's right-click menu have the same commands. Layers go from scenes to slides and back, scaled to the new size. A slideshow can't go on a slide.
 
 **Copy Format** (**⌥⌘C**) and **Paste Format** (**⌥⌘V**) copy the look of a layer (font, colours, outline, size, position…) onto other layers or elements of the same type, without changing their text or file. All text kinds share their style.
+
+### Full screen and center
+
+Select one or more layers, on the main screen, in the canvas editor or in the slideshow editor:
+
+- **⌘F** (**Full Screen**) makes each layer exactly as large as the screen, without rotation or crop. A picture's **Scale** still decides how it sits in there: **Fit** shows all of it, **Fill** covers the screen.
+- **⌘D** (**Center on Screen**) moves the layer to the middle of the screen. Several layers move together and keep their places relative to each other.
+
+Both are in the right-click menu too. Locked layers stay where they are.
 
 ### Duplicate a scene
 
@@ -430,6 +439,8 @@ Right-click a scene → **Duplicate…**. Type a name (left empty, the name ends
 | **⌘V** | Paste them as the same elements |
 | **⇧⌘V** | Paste them as independent copies |
 | **⌥⌘C** / **⌥⌘V** | Copy Format / Paste Format |
+| **⌘F** | Full Screen: the selected layers fill the screen |
+| **⌘D** | Center the selected layers on the screen |
 | **Backspace** or **Delete** | Remove the selected layer |
 | **⌘-click** / **⇧-click** | Add a row to the selection / select a range |
 | In the canvas editor: **arrow keys** | Nudge 1 pixel (**⇧** 10 pixels) |

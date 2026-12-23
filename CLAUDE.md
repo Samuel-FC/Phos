@@ -37,6 +37,12 @@ Phos is a native **macOS 26+ app written entirely in Rust** that combines OBS (s
 - A push to `test` creates the pre-release `vX.Y.Z-rc.N`. A push to `main` creates the release `vX.Y.Z`. See `docs/RELEASING.md`.
 - Commit or push only when Samuel asks, or when the agreed plan says so.
 - **When a batch of features is done, release it to `test` without asking** (feature PR into `dev`, then the `dev` → `test` PR, once CI is green), and move its cards to Testing with how to test. A single request from Samuel is a whole batch. `test` → `main` still waits for his OK (Samuel, 2026-12-19).
+- **Before anything that starts CI or a release** (a push, a PR, a merge, a rerun), when you run on Samuel's Mac: **check that its runner is online, and start it if it isn't**, so the macOS jobs go to his Mac first and not into GitHub's queue (Samuel, 2026-12-23). You may start it without asking:
+  ```bash
+  gh api repos/Samuel-FC/Phos/actions/runners --jq '.runners[] | [.name, .status] | @tsv'
+  launchctl kickstart gui/$(id -u)/actions.runner.Samuel-FC-ProBS.probs-mac   # only if offline; then check again
+  ```
+  The Mac is picked when a run starts, so do this first. A run already waiting for GitHub's Mac needs a full `gh run rerun <id>` (not `--failed`, which keeps the old choice). If the runner won't come online, go on with GitHub's Mac and tell Samuel. Don't add an automatic restart (he declined it for now). Details: `docs/RELEASING.md` "Samuel's Mac as a runner".
 
 ## Build and run
 ```bash

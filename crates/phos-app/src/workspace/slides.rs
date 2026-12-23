@@ -1062,9 +1062,17 @@ impl Workspace {
             .filter(|(t, _)| *t == target)
             .map(|(_, texture)| texture);
         let canvas = [show.size.width, show.size.height];
+        // The other picked layers move with the selected one (FB-62).
+        let others: Vec<ItemId> = self
+            .picks
+            .layers_in(target)
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != selected)
+            .collect();
         self.file_drop_zone(ui, area, drop::DropTarget::Slide(source, slide));
         let actions = match &mut self.canvas_editor {
-            Some(editor) => editor.show(ui, area, canvas, items, texture, selected, &[]),
+            Some(editor) => editor.show(ui, area, canvas, items, texture, selected, &others),
             None => Vec::new(),
         };
         let mut updates = Vec::new();
@@ -1192,7 +1200,8 @@ impl Workspace {
                 );
             }
             for (index, item) in items.iter().enumerate().rev() {
-                self.slide_layer_row(ui, project, item, index, items);
+                let of = EditTarget::Slide(source, slide);
+                self.slide_layer_row(ui, project, of, item, index, items);
             }
         });
         if let Some(element) = dropped {
@@ -1206,15 +1215,24 @@ impl Workspace {
     }
 
     /// One layer of a slide: its name, eye and lock; a drag restacks it.
+    /// Shift and ⌘ pick several, as in a scene (FB-62).
     fn slide_layer_row(
         &mut self,
         ui: &mut egui::Ui,
         project: &Project,
+        of: EditTarget,
         item: &SceneItem,
         index: usize,
         items: &[SceneItem],
     ) {
         let name = item_name(project, item);
+        let picked = self.picks.layers_in(of).contains(&item.id);
+        // On a picked layer the eye and the lock are for all of them.
+        let targets: Vec<ItemId> = if picked {
+            self.picks.layers_in(of).to_vec()
+        } else {
+            vec![item.id]
+        };
         ui.horizontal(|ui| {
             let name_width = (ui.available_width() - LAYER_ICONS).max(24.0);
             let mut text = RichText::new(&name);
@@ -1227,8 +1245,11 @@ impl Workspace {
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.add(
-                            egui::Button::selectable(self.selected_item == Some(item.id), text)
-                                .truncate(),
+                            egui::Button::selectable(
+                                self.selected_item == Some(item.id) || picked,
+                                text,
+                            )
+                            .truncate(),
                         )
                     },
                 )
@@ -1260,17 +1281,23 @@ impl Workspace {
                 }
             });
             if let Some((visible, locked)) = toggled {
-                self.run(item_update(item.id, |u| {
-                    if let Command::ItemUpdate {
-                        visible: v,
-                        locked: l,
-                        ..
-                    } = u
-                    {
-                        *v = visible;
-                        *l = locked;
-                    }
-                }));
+                let commands = targets
+                    .into_iter()
+                    .map(|id| {
+                        item_update(id, |u| {
+                            if let Command::ItemUpdate {
+                                visible: v,
+                                locked: l,
+                                ..
+                            } = u
+                            {
+                                *v = visible;
+                                *l = locked;
+                            }
+                        })
+                    })
+                    .collect();
+                self.run_batch(commands);
             }
             response.dnd_set_drag_payload(SlideLayerDrag(item.id));
             if let Some(below) = drop_target::<SlideLayerDrag>(ui, &response)
@@ -1286,8 +1313,18 @@ impl Workspace {
                 }
             }
             if response.clicked() {
-                self.selected_item = Some(item.id);
-                self.picks.layers.clear();
+                let order: Vec<ItemId> = items.iter().map(|i| i.id).collect();
+                let modifiers = ui.input(|i| i.modifiers);
+                self.picks.click_layer(of, item.id, &order, modifiers);
+                self.selected_item = if self.picks.layers.contains(item.id) {
+                    Some(item.id)
+                } else {
+                    self.picks.layers.ids.last().copied()
+                };
+            }
+            if picked {
+                response.context_menu(|ui| self.layers_menu(ui, items));
+                return;
             }
             response.context_menu(|ui| {
                 if let Some(element) = project.sources.get(&item.source)
@@ -1299,7 +1336,20 @@ impl Workspace {
                     });
                     ui.close();
                 }
+                if ui
+                    .add(egui::Button::new(t("copy-layer")).shortcut_text("⌘C"))
+                    .clicked()
+                {
+                    self.copy_layers(ui.ctx(), project, vec![item.id]);
+                    ui.close();
+                }
+                if self.copied.is_some() {
+                    let snap = self.engine().snapshot();
+                    self.paste_buttons(ui, &snap, of);
+                }
+                ui.separator();
                 self.layer_format_menu(ui, project, item.id);
+                self.arrange_menu(ui, project, &[item.id]);
                 self.reset_original_button(ui, project, item);
                 ui.separator();
                 if ui

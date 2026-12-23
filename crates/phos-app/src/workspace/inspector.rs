@@ -15,6 +15,7 @@ use phos_core::live::LiveState;
 use phos_core::model::{Project, SceneItem, Source, SourceKind, Transform};
 use phos_core::props::{Origin, PropValue, effective, keys};
 
+use super::arrange::{layers_of, placed};
 use super::{
     FEED_KEYS, FileKind, MediaStatus, Workspace, item_name, item_update, pick_media,
     prop_editor_wide, shows_picture, status_warning, text_style,
@@ -444,41 +445,26 @@ impl Workspace {
         ))
     }
 
-    /// Lines up the picked layers of this layer's scene with each other, or
+    /// Lines up the picked layers of this layer's scene or slide with each other, or
     /// this layer alone with its screen (or slide).
     fn align_layers(&mut self, project: &Project, item: &SceneItem, how: AlignTo) {
-        let (boxes, canvas) = if let Some((screen, scene, _)) = project.item(item.id) {
-            let Some(screen_def) = project.screen(screen) else {
-                return;
-            };
-            let picked = self.picks.layers_in((screen, scene));
-            let items = screen_def
-                .instances
-                .get(&scene)
-                .map_or(&[][..], |i| i.items.as_slice());
-            let boxes: Vec<(ItemId, Transform)> = if picked.contains(&item.id) {
-                items
-                    .iter()
-                    .filter(|i| picked.contains(&i.id))
-                    .map(|i| (i.id, i.transform))
-                    .collect()
-            } else {
-                vec![(item.id, item.transform)]
-            };
-            let canvas = screen_def.canvas;
-            (boxes, (canvas.width as f32, canvas.height as f32))
-        } else if let Some((show, _, _)) = project.slide_item(item.id) {
-            let Some(SourceKind::Slideshow(show)) = project.sources.get(&show).map(|s| &s.kind)
-            else {
-                return;
-            };
-            (
-                vec![(item.id, item.transform)],
-                (show.size.width as f32, show.size.height as f32),
-            )
-        } else {
+        let Some(of) = placed(project, item.id).map(|p| p.of) else {
             return;
         };
+        let Some((size, items)) = layers_of(project, of) else {
+            return;
+        };
+        let picked = self.picks.layers_in(of);
+        let boxes: Vec<(ItemId, Transform)> = if picked.contains(&item.id) {
+            items
+                .iter()
+                .filter(|i| picked.contains(&i.id))
+                .map(|i| (i.id, i.transform))
+                .collect()
+        } else {
+            vec![(item.id, item.transform)]
+        };
+        let canvas = (size.width as f32, size.height as f32);
         let commands: Vec<Command> = aligned(&boxes, canvas, how)
             .into_iter()
             .map(|(id, transform)| {

@@ -8,6 +8,7 @@ use phos_core::Snapshot;
 use phos_core::command::{Command, Ref};
 use phos_core::ids::{EntryId, ItemId, SceneId, ScreenId, SectionId, SourceId};
 use phos_core::model::{Project, SceneItem};
+use phos_render::thread::EditTarget;
 
 use super::{Workspace, item_update, text_style};
 use crate::i18n::{t, tf};
@@ -108,9 +109,9 @@ pub(crate) struct Picks {
     /// Scenes, in one column.
     pub(crate) scenes: Picked<SceneId>,
     pub(crate) scenes_on: Option<ScreenId>,
-    /// Layers, of one scene on one screen.
+    /// Layers, of one scene on one screen or of one slide (FB-62).
     pub(crate) layers: Picked<ItemId>,
-    pub(crate) layers_of: Option<(ScreenId, SceneId)>,
+    pub(crate) layers_of: Option<EditTarget>,
     pub(crate) songs: Picked<EntryId>,
     pub(crate) passages: Picked<EntryId>,
     pub(crate) elements: Picked<SourceId>,
@@ -157,10 +158,10 @@ impl Picks {
         self.scenes_on == Some(screen) && self.scenes.many() && self.scenes.contains(scene)
     }
 
-    /// A click on a layer of `scene` on `screen`; true for a plain click.
+    /// A click on a layer of `of`; true for a plain click.
     pub(crate) fn click_layer(
         &mut self,
-        of: (ScreenId, SceneId),
+        of: EditTarget,
         item: ItemId,
         order: &[ItemId],
         modifiers: Modifiers,
@@ -173,15 +174,15 @@ impl Picks {
         self.layers.click(item, order, modifiers)
     }
 
-    /// Picks these layers of `scene` on `screen` (the pasted ones).
-    pub(crate) fn pick_layers(&mut self, of: (ScreenId, SceneId), items: Vec<ItemId>) {
+    /// Picks these layers of `of` (the pasted ones).
+    pub(crate) fn pick_layers(&mut self, of: EditTarget, items: Vec<ItemId>) {
         self.only(List::Layers);
         self.layers_of = Some(of);
         self.layers.set(items);
     }
 
-    /// The picked layers of `scene` on `screen`, when there are several.
-    pub(crate) fn layers_in(&self, of: (ScreenId, SceneId)) -> &[ItemId] {
+    /// The picked layers of `of`, when there are several.
+    pub(crate) fn layers_in(&self, of: EditTarget) -> &[ItemId] {
         if self.layers_of == Some(of) && self.layers.many() {
             &self.layers.ids
         } else {
@@ -387,6 +388,8 @@ impl Workspace {
         }
         let ids: Vec<ItemId> = picked.iter().map(|i| i.id).collect();
         self.picked_format_menu(ui, &ids);
+        let snap = self.engine().snapshot();
+        self.arrange_menu(ui, &snap.project, &ids);
         ui.separator();
         type Set = fn(&mut Command, bool);
         type Applies = fn(&SceneItem) -> bool;
