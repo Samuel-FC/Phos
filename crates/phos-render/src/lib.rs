@@ -16,6 +16,7 @@
 //! Design: `docs/ARCHITECTURE.md` §6.
 
 pub mod compositor;
+pub mod surface;
 pub mod text;
 pub mod thread;
 

@@ -4077,6 +4077,8 @@ dependencies = [
  "png",
  "pollster",
  "serde_json",
+ "skrifa 0.40.0",
+ "tracing",
  "wgpu",
 ]
 

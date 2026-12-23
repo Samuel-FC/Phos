@@ -924,6 +924,44 @@ fn the_font_list_has_each_familys_faces() {
     );
 }
 
+#[test]
+fn variable_fonts_list_and_draw_every_weight() {
+    use phos_render::text::{FontFace, TextStyle};
+    // FB-61: STIX Two Text ships with macOS as two variable fonts, upright
+    // and italic, Regular to Bold. fontdb sees each file as one face.
+    let families = phos_render::text::font_families();
+    let Some(stix) = families.iter().find(|f| f.name == "STIX Two Text") else {
+        eprintln!("skipped: no STIX Two Text");
+        return;
+    };
+    let faces: Vec<(u16, bool)> = stix.faces.iter().map(|f| (f.weight, f.italic)).collect();
+    for weight in [400, 500, 600, 700] {
+        for italic in [false, true] {
+            assert!(faces.contains(&(weight, italic)), "{weight} in {faces:?}");
+        }
+    }
+    let names: Vec<String> = stix.faces.iter().map(FontFace::name).collect();
+    assert!(names.iter().any(|n| n == "SemiBold Italic"), "{names:?}");
+
+    // Each face is drawn at its weight, from the one file.
+    let (w, h) = (400u32, 120u32);
+    let ink = |p: &[u8]| p.chunks(4).filter(|c| c[3] > 128).count();
+    let style = |weight: u16| TextStyle {
+        family: "STIX Two Text".into(),
+        size: 40.0,
+        weight,
+        auto_fit: false,
+        ..Default::default()
+    };
+    let Some(regular) = styled("Hallelujah", &style(400), w, h) else {
+        return;
+    };
+    let semibold = styled("Hallelujah", &style(600), w, h).unwrap();
+    let bold = styled("Hallelujah", &style(700), w, h).unwrap();
+    let (r, s, b) = (ink(&regular), ink(&semibold), ink(&bold));
+    assert!(r < s && s < b, "regular {r}, semibold {s}, bold {b}");
+}
+
 /// Rasterises with system fonts, or `None` (skip) when there are none.
 fn styled(text: &str, style: &phos_render::text::TextStyle, w: u32, h: u32) -> Option<Vec<u8>> {
     let mut renderer = phos_render::text::TextRenderer::new();

@@ -45,6 +45,7 @@ use crate::symbols::Sym;
 use crate::theme::palette;
 use phos_platform_macos::audio::AudioDevice;
 
+mod arrange;
 mod audio;
 mod bible;
 mod drop;
@@ -1025,6 +1026,7 @@ impl Workspace {
         }
         self.clipboard_keys(ctx, snap);
         self.format_keys(ctx, snap);
+        self.arrange_keys(ctx, snap);
         self.transition_key(ctx, snap);
         self.slide_keys(ctx, snap);
     }
@@ -1046,7 +1048,8 @@ impl Workspace {
 
     /// ⌘C copies the selected layer, or all picked layers when it is one of
     /// them (FB-18); ⌘V pastes them as the same elements and ⇧⌘V as
-    /// independent copies, into the scene worked in (FB-09).
+    /// independent copies, into the scene worked in (FB-09) or onto the
+    /// slide being edited (FB-62).
     /// egui-winit turns ⌘C and ⌘V into Copy and Paste events (⌘V only with
     /// text on the clipboard, hence the layer's name goes there).
     fn clipboard_keys(&mut self, ctx: &egui::Context, snap: &Snapshot) {
@@ -1072,9 +1075,9 @@ impl Workspace {
         });
         if (independent || ours)
             && self.copied.is_some()
-            && let Some((screen, scene)) = self.paste_target(snap)
+            && let Some(target) = self.paste_target(snap)
         {
-            self.paste_into(screen, scene, independent);
+            self.paste_into(target, independent);
         }
     }
 
@@ -2315,24 +2318,18 @@ impl Workspace {
                     }
                 });
         });
-        if let (Some(_), EditTarget::Scene(screen, scene)) = (&self.copied, target) {
+        if self.copied.is_some() {
             ui.separator();
-            self.paste_buttons(ui, snap, screen, scene);
+            self.paste_buttons(ui, snap, target);
         }
     }
 
-    /// Paste and Paste as Copy into a scene on a screen.
-    fn paste_buttons(
-        &mut self,
-        ui: &mut egui::Ui,
-        snap: &Snapshot,
-        screen: ScreenId,
-        scene: SceneId,
-    ) {
+    /// Paste and Paste as Copy into a scene on a screen or onto a slide.
+    fn paste_buttons(&mut self, ui: &mut egui::Ui, snap: &Snapshot, target: EditTarget) {
         let count = self.copied.as_ref().map_or(0, |(items, _)| {
             items
                 .iter()
-                .filter(|i| snap.project.item(**i).is_some())
+                .filter(|i| arrange::placed(&snap.project, **i).is_some())
                 .count()
         });
         let labels = if count > 1 {
@@ -2352,7 +2349,7 @@ impl Workspace {
             let ready = count > 0;
             let button = egui::Button::new(label).shortcut_text(shortcut);
             if ui.add_enabled(ready, button).clicked() {
-                self.paste_into(screen, scene, independent);
+                self.paste_into(target, independent);
                 ui.close();
             }
         }
@@ -2414,20 +2411,18 @@ impl Workspace {
     }
 
     /// What ⌘C copies with `item` selected: every picked layer of its scene
-    /// (bottom first) when it is one of them, else it alone (FB-18).
+    /// or slide (bottom first) when it is one of them, else it alone (FB-18).
     fn layers_to_copy(&self, project: &Project, item: ItemId) -> Vec<ItemId> {
-        let Some((screen, scene, _)) = project.item(item) else {
+        let Some(of) = arrange::placed(project, item).map(|p| p.of) else {
             return Vec::new();
         };
-        let picked = self.picks.layers_in((screen, scene));
+        let picked = self.picks.layers_in(of);
         if !picked.contains(&item) {
             return vec![item];
         }
-        project
-            .screen(screen)
-            .and_then(|s| s.instances.get(&scene))
-            .map(|i| {
-                i.items
+        arrange::layers_of(project, of)
+            .map(|(_, items)| {
+                items
                     .iter()
                     .map(|l| l.id)
                     .filter(|id| picked.contains(id))
@@ -2441,8 +2436,8 @@ impl Workspace {
     fn copy_layers(&mut self, ctx: &egui::Context, project: &Project, items: Vec<ItemId>) {
         let names: Vec<String> = items
             .iter()
-            .filter_map(|i| project.item(*i))
-            .map(|(_, _, layer)| item_name(project, layer))
+            .filter_map(|i| arrange::placed(project, *i))
+            .map(|p| item_name(project, p.item))
             .collect();
         if names.is_empty() {
             return;
@@ -2452,48 +2447,70 @@ impl Workspace {
         self.copied = Some((items, text));
     }
 
-    /// Pastes the copied layers into a scene on a screen, in their order,
-    /// as one undo step; the pasted layers are picked.
-    fn paste_into(&mut self, screen: ScreenId, scene: SceneId, independent: bool) {
+    /// Pastes the copied layers into a scene on a screen or onto a slide, in
+    /// their order, as one undo step; the pasted layers are picked. A
+    /// slideshow can't go on a slide: those are left out, and it says so.
+    fn paste_into(&mut self, target: EditTarget, independent: bool) {
         let Some((items, _)) = self.copied.clone() else {
             return;
         };
         let snap = self.engine.snapshot();
-        let commands: Vec<Command> = items
-            .into_iter()
-            .filter(|i| snap.project.item(*i).is_some())
-            .map(|item| Command::ItemCopy {
-                item,
-                screen: Ref::from(screen),
-                scene: Ref::from(scene),
-                independent,
-            })
-            .collect();
+        let project = &snap.project;
+        let on_slide = matches!(target, EditTarget::Slide(..));
+        let mut refused = false;
+        let mut commands = Vec::new();
+        for item in items {
+            let Some(p) = arrange::placed(project, item) else {
+                continue;
+            };
+            let kind = project.sources.get(&p.item.source).map(|s| &s.kind);
+            if on_slide && matches!(kind, Some(SourceKind::Slideshow(_))) {
+                refused = true;
+                continue;
+            }
+            commands.push(match target {
+                EditTarget::Scene(screen, scene) => Command::ItemCopy {
+                    item,
+                    screen: Ref::from(screen),
+                    scene: Ref::from(scene),
+                    independent,
+                },
+                EditTarget::Slide(source, slide) => Command::SlideshowItemCopy {
+                    item,
+                    source: Ref::from(source),
+                    slide,
+                    independent,
+                },
+            });
+        }
         let reply = self.run_batch(commands);
-        self.select_layers(screen, scene, drop::created_ids(reply));
+        self.select_layers(target, drop::created_ids(reply));
+        if refused {
+            self.notice(t("slideshow-not-on-slide").to_owned());
+        }
     }
 
     /// Selects the layers just made (pasted or dropped): the top one, and
     /// all of them picked when there are several.
-    fn select_layers(&mut self, screen: ScreenId, scene: SceneId, created: Vec<ItemId>) {
+    fn select_layers(&mut self, target: EditTarget, created: Vec<ItemId>) {
         if let Some(last) = created.last() {
             self.selected_item = Some(*last);
             self.selected_source = None;
-            self.active_screen = Some(screen);
+            self.picks.layers.clear();
+            if let EditTarget::Scene(screen, _) = target {
+                self.active_screen = Some(screen);
+            }
         }
         if created.len() > 1 {
-            self.picks.pick_layers((screen, scene), created);
+            self.picks.pick_layers(target, created);
         }
     }
 
-    /// Where ⌘V pastes: the canvas editor's scene, else the scene shown in
-    /// the column worked in last (or the copied layer's column).
-    fn paste_target(&self, snap: &Snapshot) -> Option<(ScreenId, SceneId)> {
+    /// Where ⌘V pastes: the canvas editor's scene or slide, else the scene
+    /// shown in the column worked in last (or the copied layer's column).
+    fn paste_target(&self, snap: &Snapshot) -> Option<EditTarget> {
         if let Some(editor) = &self.canvas_editor {
-            return match editor.target {
-                EditTarget::Scene(screen, scene) => Some((screen, scene)),
-                EditTarget::Slide(..) => None,
-            };
+            return Some(editor.target);
         }
         let project = &snap.project;
         let copied_from = self
@@ -2506,7 +2523,7 @@ impl Workspace {
             .filter(|s| project.screen(*s).is_some())
             .or(copied_from)
             .or_else(|| project.screens.first().map(|s| s.id))?;
-        Some((screen, self.shown_scene(snap, screen)?))
+        Some(EditTarget::Scene(screen, self.shown_scene(snap, screen)?))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2540,7 +2557,7 @@ impl Workspace {
             }
             _ => false,
         };
-        let of = (screen.id, scene);
+        let of = EditTarget::Scene(screen.id, scene);
         let picked = self.picks.layers_in(of).contains(&item.id);
         ui.horizontal(|ui| {
             // FB-23: the name on the left, then an eye and a lock on the
@@ -2702,10 +2719,11 @@ impl Workspace {
                 }
                 if self.copied.is_some() {
                     let snap = self.engine.snapshot();
-                    self.paste_buttons(ui, &snap, screen.id, scene);
+                    self.paste_buttons(ui, &snap, of);
                 }
                 ui.separator();
                 self.layer_format_menu(ui, project, item.id);
+                self.arrange_menu(ui, project, &[item.id]);
                 self.reset_original_button(ui, project, item);
                 ui.separator();
                 if ui
@@ -2881,7 +2899,7 @@ impl Workspace {
         // The other picked layers move with the selected one (FB-18).
         let others: Vec<ItemId> = self
             .picks
-            .layers_in((screen_id, scene_id))
+            .layers_in(EditTarget::Scene(screen_id, scene_id))
             .iter()
             .copied()
             .filter(|id| Some(*id) != selected)
@@ -4700,7 +4718,9 @@ pub(crate) fn update_badge(ui: &mut egui::Ui, version: &str) -> egui::Response {
 mod tests {
     use super::{Workspace, WorkspacePrefs, drop_index};
     use phos_core::ids::ItemId;
+    use phos_core::ids::SourceId;
     use phos_core::{Command, Engine, EngineConfig, Origin};
+    use phos_render::thread::EditTarget;
 
     /// A workspace on an engine with one screen, one scene and a text layer.
     fn workspace() -> (Engine, Workspace, ItemId) {
@@ -5160,7 +5180,7 @@ mod tests {
         let before = layers();
         workspace
             .picks
-            .pick_layers((screen, scene), vec![boxed, title]);
+            .pick_layers(EditTarget::Scene(screen, scene), vec![boxed, title]);
         workspace.selected_item = Some(boxed);
         let ctx = context();
         frame(&ctx, &mut workspace, 0, Vec::new());
@@ -5185,7 +5205,7 @@ mod tests {
             "the same elements, in the same order, on top"
         );
         assert_eq!(
-            workspace.picks.layers_in((screen, scene)),
+            workspace.picks.layers_in(EditTarget::Scene(screen, scene)),
             &[after[2].0, after[3].0],
             "the pasted layers are picked"
         );
@@ -5267,7 +5287,10 @@ mod tests {
                 if show.folders().eq([folder.as_path()])
         ));
         assert_eq!(
-            workspace.picks.layers_in((screen, scene)).len(),
+            workspace
+                .picks
+                .layers_in(EditTarget::Scene(screen, scene))
+                .len(),
             4,
             "picked"
         );
@@ -5352,7 +5375,6 @@ mod tests {
     /// from it comes back to it.
     #[test]
     fn the_canvas_editor_steps_and_comes_back() {
-        use phos_render::thread::EditTarget;
         let (engine, mut workspace, _) = workspace();
         let h = engine.handle();
         for json in [
@@ -5413,6 +5435,144 @@ mod tests {
         workspace.open_slide_editor(source, slide);
         workspace.close_slide_editor();
         assert_eq!(workspace.editor_target(), None);
+    }
+
+    /// FB-62: layers go from a scene onto a slide and back with ⌘C and ⌘V,
+    /// several together, and their format with ⌥⌘C and ⌥⌘V. FB-63: ⌘F and
+    /// ⌘D work there too.
+    #[test]
+    fn slide_layers_copy_paste_and_arrange_with_the_keyboard() {
+        use phos_core::model::{SourceKind, Transform};
+        let (_engine, mut workspace, title) = workspace();
+        let h = workspace.engine().clone();
+        let run = |json: &str| {
+            let command: Command = serde_json::from_str(json).unwrap();
+            h.execute(command, Origin::Ui).unwrap().created.unwrap()
+        };
+        let source: SourceId =
+            run(r#"{"type":"source.create","name":"Show","kind":{"type":"slideshow"}}"#)
+                .parse()
+                .unwrap();
+        let slide: phos_core::ids::SlideId =
+            run(r#"{"type":"slideshow.slide_add","source":"Show"}"#)
+                .parse()
+                .unwrap();
+        let on_slide = || {
+            let snap = h.snapshot();
+            let SourceKind::Slideshow(show) = &snap.project.sources[&source].kind else {
+                panic!("not a slideshow");
+            };
+            (show.size, show.slide(slide).unwrap().items().to_vec())
+        };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let copied = |w: &Workspace| egui::Event::Paste(w.copied.as_ref().unwrap().1.clone());
+        let ctx = context();
+        let command = egui::Modifiers::COMMAND;
+        let format = command | egui::Modifiers::ALT;
+
+        // A layer that doesn't fill the screen yet.
+        let mut update = super::item_update(title, |_| {});
+        if let Command::ItemUpdate { transform, .. } = &mut update {
+            *transform = Some(Transform {
+                width: 500.0,
+                height: 100.0,
+                ..h.snapshot().project.item(title).unwrap().2.transform
+            });
+        }
+        h.execute(update, Origin::Ui).unwrap();
+
+        // From the scene onto the slide, twice.
+        workspace.selected_item = Some(title);
+        frame(&ctx, &mut workspace, 0, Vec::new());
+        frame(&ctx, &mut workspace, 1, vec![egui::Event::Copy]);
+        workspace.open_slide_editor(source, slide);
+        let paste = copied(&workspace);
+        frame(&ctx, &mut workspace, 2, vec![paste.clone()]);
+        frame(&ctx, &mut workspace, 3, vec![paste]);
+        let (size, items) = on_slide();
+        assert_eq!(items.len(), 2);
+        let element = h.snapshot().project.item(title).unwrap().2.source;
+        assert!(items.iter().all(|i| i.source == element), "the same one");
+        assert_eq!(workspace.selected_item, Some(items[1].id));
+
+        // Full screen on one, then its format onto the other.
+        frame(&ctx, &mut workspace, 4, vec![key(egui::Key::F, command)]);
+        assert_eq!(on_slide().1[1].transform, Transform::fill(size));
+        assert_ne!(on_slide().1[0].transform, Transform::fill(size));
+        frame(&ctx, &mut workspace, 5, vec![key(egui::Key::C, format)]);
+        workspace.selected_item = Some(items[0].id);
+        frame(&ctx, &mut workspace, 6, vec![key(egui::Key::V, format)]);
+        assert_eq!(on_slide().1[0].transform, Transform::fill(size));
+
+        // A small layer in the corner, centred; a locked one stays.
+        let small = Transform {
+            width: 200.0,
+            height: 100.0,
+            ..Transform::fill(size)
+        };
+        let set = |change: fn(&mut Command, Transform)| {
+            let mut update = super::item_update(items[0].id, |_| {});
+            change(&mut update, small);
+            h.execute(update, Origin::Ui).unwrap();
+        };
+        set(|u, small| {
+            if let Command::ItemUpdate {
+                transform, locked, ..
+            } = u
+            {
+                *transform = Some(small);
+                *locked = Some(true);
+            }
+        });
+        frame(&ctx, &mut workspace, 7, vec![key(egui::Key::D, command)]);
+        assert_eq!(on_slide().1[0].transform, small, "locked");
+        set(|u, _| {
+            if let Command::ItemUpdate { locked, .. } = u {
+                *locked = Some(false);
+            }
+        });
+        frame(&ctx, &mut workspace, 8, vec![key(egui::Key::D, command)]);
+        let centred = on_slide().1[0].transform;
+        assert_eq!(centred.x * 2.0 + centred.width, size.width as f32);
+        assert_eq!(centred.y * 2.0 + centred.height, size.height as f32);
+
+        // Both back into the scene, as one undo step.
+        let of = EditTarget::Slide(source, slide);
+        workspace
+            .picks
+            .pick_layers(of, items.iter().map(|i| i.id).collect());
+        frame(&ctx, &mut workspace, 9, vec![egui::Event::Copy]);
+        workspace.close_slide_editor();
+        let snap = h.snapshot();
+        let (screen, scene, _) = snap.project.item(title).unwrap();
+        let count = || {
+            let snap = h.snapshot();
+            snap.project.screen(screen).unwrap().instances[&scene]
+                .items
+                .len()
+        };
+        let before = count();
+        workspace.active_screen = Some(screen);
+        workspace.paste_into(EditTarget::Scene(screen, scene), false);
+        assert_eq!(count(), before + 2);
+        h.execute(Command::Undo, Origin::Ui).unwrap();
+        assert_eq!(count(), before);
+
+        // A slideshow layer doesn't go on a slide: it says so.
+        let show_layer: ItemId =
+            run(r#"{"type":"item.add","screen":"Wall","scene":"Welcome","source":"Show"}"#)
+                .parse()
+                .unwrap();
+        workspace.copied = Some((vec![show_layer], "Show".into()));
+        workspace.paste_into(of, false);
+        assert_eq!(on_slide().1.len(), 2);
+        assert!(workspace.notice.is_some());
     }
 
     #[test]

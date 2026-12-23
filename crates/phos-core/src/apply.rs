@@ -1147,40 +1147,12 @@ pub fn apply(
             scene,
             independent,
         } => {
-            let (from_size, original) = project
-                .item_canvas(*item)
-                .ok_or_else(|| CommandError::not_found("item", item))?;
-            let original = original.clone();
-            let from_size = Some(from_size);
             let screen = resolve_screen(project, screen)?;
             let scene = resolve_scene(project, scene)?;
-            let mut copy = SceneItem {
-                id: ItemId::new(),
-                ..original
-            };
-            if *independent
-                && let Some(element) = project.sources.get(&copy.source)
-                && !element.kind.is_builtin()
-            {
-                let name = copy_name(&element.name, |n| {
-                    project
-                        .sources
-                        .values()
-                        .any(|s| s.name.eq_ignore_ascii_case(n))
-                });
-                let element = Source {
-                    id: SourceId::new(),
-                    name,
-                    ..element.clone()
-                };
-                copy.source = element.id;
-                project.sources.insert(element.id, element);
-            }
-            let target = screen_mut(project, screen)?;
-            if let Some(from_size) = from_size {
-                copy.transform = copy.transform.scaled(from_size, target.canvas);
-            }
+            let to = screen_mut(project, screen)?.canvas;
+            let copy = copied_item(project, *item, to, *independent)?;
             let id = copy.id;
+            let target = screen_mut(project, screen)?;
             target.instances.entry(scene).or_default().items.push(copy);
             Reply::created(id)
         }
@@ -1436,6 +1408,39 @@ pub fn apply(
                 &mut slide_mut(project, source, *slide)?.content
             {
                 items.push(item);
+            }
+            Reply::created(id)
+        }
+        Command::SlideshowItemCopy {
+            item,
+            source,
+            slide,
+            independent,
+        } => {
+            let (_, original) = project
+                .item_canvas(*item)
+                .ok_or_else(|| CommandError::not_found("item", item))?;
+            if matches!(
+                project.sources.get(&original.source).map(|s| &s.kind),
+                Some(SourceKind::Slideshow(_))
+            ) {
+                return Err(CommandError::invalid("a slideshow cannot go on a slide"));
+            }
+            let to = slideshow_mut(project, source)?.size;
+            if !matches!(
+                slide_mut(project, source, *slide)?.content,
+                SlideContent::Designed { .. }
+            ) {
+                return Err(CommandError::invalid(
+                    "only a designed slide has layers; this one shows images",
+                ));
+            }
+            let copy = copied_item(project, *item, to, *independent)?;
+            let id = copy.id;
+            if let SlideContent::Designed { items } =
+                &mut slide_mut(project, source, *slide)?.content
+            {
+                items.push(copy);
             }
             Reply::created(id)
         }
@@ -1731,6 +1736,44 @@ fn item_mut(project: &mut Project, id: ItemId) -> Result<&mut SceneItem, Command
 }
 
 /// The slideshow `r` names (FB-10).
+/// A copy of a layer (of a scene or a slide) for a canvas of size `to`,
+/// scaled to it. With `independent` it shows a new copy of its element,
+/// unless that is a built-in one.
+fn copied_item(
+    project: &mut Project,
+    item: ItemId,
+    to: Size,
+    independent: bool,
+) -> Result<SceneItem, CommandError> {
+    let (from, original) = project
+        .item_canvas(item)
+        .ok_or_else(|| CommandError::not_found("item", item))?;
+    let mut copy = SceneItem {
+        id: ItemId::new(),
+        transform: original.transform.scaled(from, to),
+        ..original.clone()
+    };
+    if independent
+        && let Some(element) = project.sources.get(&copy.source)
+        && !element.kind.is_builtin()
+    {
+        let name = copy_name(&element.name, |n| {
+            project
+                .sources
+                .values()
+                .any(|s| s.name.eq_ignore_ascii_case(n))
+        });
+        let element = Source {
+            id: SourceId::new(),
+            name,
+            ..element.clone()
+        };
+        copy.source = element.id;
+        project.sources.insert(element.id, element);
+    }
+    Ok(copy)
+}
+
 fn slideshow_mut<'a>(project: &'a mut Project, r: &Ref) -> Result<&'a mut Slideshow, CommandError> {
     let id = resolve_source(project, r)?;
     let name = project.sources.get(&id).map(|s| s.name.clone());
@@ -3173,6 +3216,38 @@ mod tests {
                 .width,
             1920.0 * 3840.0 / 1280.0
         );
+
+        // And back onto a slide (FB-62): the same element, scaled again; as
+        // an independent copy, a new element. The slideshow itself can't.
+        let slide = slideshow(&f).slides[2].id;
+        let onto = |item: ItemId, independent: bool| {
+            format!(
+                r#"{{"type":"slideshow.item_copy","item":"{item}","source":"Show","slide":"{slide}","independent":{independent}}}"#
+            )
+        };
+        f.ok(&onto(pasted, false)).expect("on the slide");
+        f.ok(&onto(pasted, true)).expect("on the slide");
+        let on_slide = slideshow(&f).slides[2].items().to_vec();
+        let [.., same, new] = on_slide.as_slice() else {
+            panic!("{on_slide:?}");
+        };
+        assert_eq!(same.source, items[1].source);
+        assert_eq!(same.transform.width, 1920.0);
+        assert_ne!(new.source, same.source);
+        assert_eq!(f.project.sources[&new.source].name, "Red copy");
+        for item in [same.id, new.id] {
+            f.run(Command::ItemRemove { item }).expect("removed");
+        }
+        f.ok(r#"{"type":"source.delete","source":"Red copy"}"#);
+        let show_layer: ItemId = f
+            .ok(r#"{"type":"item.add","screen":"Wall","scene":"A","source":"Show"}"#)
+            .expect("placed")
+            .parse()
+            .expect("id");
+        let command: Command = serde_json::from_str(&onto(show_layer, false)).expect("json");
+        assert!(f.run(command).is_err(), "a slideshow on a slide");
+        f.run(Command::ItemRemove { item: show_layer })
+            .expect("removed");
 
         // The show on air: the layers of the slide shown are on air too.
         f.ok(r#"{"type":"item.add","screen":"Wall","scene":"A","source":"Show"}"#);

@@ -794,15 +794,27 @@ pub(crate) struct Devices {
 pub(crate) struct DeviceLists {
     current: Arc<Mutex<Arc<Devices>>>,
     windows_asked: Arc<AtomicU64>,
+    /// Dropped to end the thread.
+    stop: Option<Sender<()>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl DeviceLists {
+    /// Tells the thread to end, and hands it over to wait for: it asks the
+    /// DeckLink driver, NDI and the cameras, which must not happen while the
+    /// process ends (FB-64).
+    pub(crate) fn stop(&mut self) -> Option<JoinHandle<()>> {
+        self.stop = None;
+        self.thread.take()
+    }
+
     pub(crate) fn start(cameras: Arc<dyn Cameras>, screens: Arc<dyn Screens>) -> Self {
         let current: Arc<Mutex<Arc<Devices>>> = Arc::default();
         let windows_asked = Arc::new(AtomicU64::new(0));
         let shared = Arc::downgrade(&current);
         let asked = Arc::clone(&windows_asked);
-        let _ = std::thread::Builder::new()
+        let (stop, stopped) = crossbeam_channel::bounded::<()>(0);
+        let thread = std::thread::Builder::new()
             .name("phos-devices".into())
             .spawn(move || {
                 let mut finder: Option<phos_ndi_sys::Finder> = None;
@@ -837,12 +849,18 @@ impl DeviceLists {
                     };
                     *current.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(devices);
                     drop(current);
-                    std::thread::sleep(REFRESH);
+                    if stopped.recv_timeout(REFRESH)
+                        == Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+                    {
+                        break;
+                    }
                 }
             });
         Self {
             current,
             windows_asked,
+            stop: Some(stop),
+            thread: thread.ok(),
         }
     }
 
