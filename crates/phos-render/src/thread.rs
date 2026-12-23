@@ -274,6 +274,14 @@ struct OutputSurface {
     config: wgpu::SurfaceConfiguration,
     /// Present even if the screen did not change (just attached or resized).
     fresh: bool,
+    /// Its last configure failed (FB-64): done again before drawing.
+    stale: bool,
+}
+
+impl OutputSurface {
+    fn configure(&mut self, device: &wgpu::Device) {
+        self.stale = !crate::surface::configure(&self.surface, device, &self.config);
+    }
 }
 
 /// A running render thread; dropping it stops the thread.
@@ -548,16 +556,15 @@ impl Loop {
                 surface,
                 config,
             } => {
-                surface.configure(self.renderer.compositor.device(), &config);
-                self.outputs.insert(
-                    output,
-                    OutputSurface {
-                        screen,
-                        surface,
-                        config,
-                        fresh: true,
-                    },
-                );
+                let mut attached = OutputSurface {
+                    screen,
+                    surface,
+                    config,
+                    fresh: true,
+                    stale: true,
+                };
+                attached.configure(self.renderer.compositor.device());
+                self.outputs.insert(output, attached);
             }
             RenderMessage::ResizeOutput {
                 output,
@@ -570,8 +577,7 @@ impl Loop {
                 {
                     o.config.width = width;
                     o.config.height = height;
-                    o.surface
-                        .configure(self.renderer.compositor.device(), &o.config);
+                    o.configure(self.renderer.compositor.device());
                     o.fresh = true;
                 }
             }
@@ -1165,14 +1171,21 @@ impl Loop {
             let Some(screen) = self.screens.get(&output.screen) else {
                 continue;
             };
+            if output.stale {
+                output.configure(&device);
+                if output.stale {
+                    output.fresh = true;
+                    continue;
+                }
+            }
             let frame = match output.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame) => frame,
                 wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                    output.surface.configure(&device, &output.config);
+                    output.configure(&device);
                     frame
                 }
                 wgpu::CurrentSurfaceTexture::Outdated => {
-                    output.surface.configure(&device, &output.config);
+                    output.configure(&device);
                     continue;
                 }
                 wgpu::CurrentSurfaceTexture::Lost => {

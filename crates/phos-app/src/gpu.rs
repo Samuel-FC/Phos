@@ -91,6 +91,8 @@ pub(crate) struct WindowSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     window: Arc<Window>,
+    /// Its last configure failed (FB-64): done again before drawing.
+    stale: bool,
 }
 
 impl WindowSurface {
@@ -108,12 +110,17 @@ impl WindowSurface {
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 2;
         config.view_formats.clear();
-        surface.configure(&gpu.device, &config);
+        let stale = !phos_render::surface::configure(&surface, &gpu.device, &config);
         Ok(Self {
             surface,
             config,
             window: Arc::clone(window),
+            stale,
         })
+    }
+
+    fn configure(&mut self, gpu: &Gpu) {
+        self.stale = !phos_render::surface::configure(&self.surface, &gpu.device, &self.config);
     }
 
     pub(crate) fn format(&self) -> wgpu::TextureFormat {
@@ -132,28 +139,34 @@ impl WindowSurface {
         }
         self.config.width = size.width;
         self.config.height = size.height;
-        self.surface.configure(&gpu.device, &self.config);
+        self.configure(gpu);
     }
 
     /// Gets the next frame to draw into, recovering from an outdated or lost surface.
     pub(crate) fn acquire(&mut self, gpu: &Gpu) -> Acquired {
+        if self.stale {
+            self.configure(gpu);
+            if self.stale {
+                return Acquired::Retry;
+            }
+        }
         match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => Acquired::Frame(frame),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 // Use this frame, then reconfigure for the next one.
-                self.surface.configure(&gpu.device, &self.config);
+                self.configure(gpu);
                 Acquired::Frame(frame)
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&gpu.device, &self.config);
+                self.configure(gpu);
                 Acquired::Retry
             }
             wgpu::CurrentSurfaceTexture::Lost => {
                 // Reconfiguring a lost surface is not enough: make a new one.
                 match gpu.instance.create_surface(Arc::clone(&self.window)) {
                     Ok(surface) => {
-                        surface.configure(&gpu.device, &self.config);
                         self.surface = surface;
+                        self.configure(gpu);
                     }
                     Err(err) => {
                         tracing::warn!("could not recreate the window surface: {err}");

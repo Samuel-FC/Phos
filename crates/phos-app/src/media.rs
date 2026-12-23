@@ -24,7 +24,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use phos_core::clock;
 use phos_core::command::Ref;
@@ -95,6 +96,43 @@ pub(crate) struct Media {
     decklink_outputs: DeckLinkOutStatuses,
     streams: StreamOutStatuses,
     devices: DeviceLists,
+    /// Dropped to end the follower thread.
+    stop: Option<Sender<()>>,
+    follower: Option<JoinHandle<()>>,
+}
+
+/// How long quitting waits for the media to stop. Longer than a DeckLink
+/// output (1 s) and a stream take to end.
+const STOP_WITHIN: Duration = Duration::from_secs(5);
+
+/// Quitting waits until the outputs, inputs and streams have really stopped
+/// (FB-64): the follower thread owns them. A DeckLink output still playing
+/// while the process ends has its driver call into what is already gone,
+/// which macOS reports as a crash.
+impl Drop for Media {
+    fn drop(&mut self) {
+        self.stop = None;
+        let threads = [self.follower.take(), self.devices.stop()];
+        let started = Instant::now();
+        for thread in threads.into_iter().flatten() {
+            if !joined_within(thread, STOP_WITHIN.saturating_sub(started.elapsed())) {
+                tracing::warn!("the media did not stop in time");
+            }
+        }
+    }
+}
+
+/// Waits for `thread` to end, at most `limit`: a driver that hangs must not
+/// keep the app from quitting. Returns whether it ended.
+fn joined_within(thread: JoinHandle<()>, limit: Duration) -> bool {
+    let started = Instant::now();
+    while !thread.is_finished() {
+        if started.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    thread.join().is_ok()
 }
 
 impl Media {
@@ -189,7 +227,8 @@ impl Media {
         let follower = engine.clone();
         let weak_loader = Arc::downgrade(&loader);
         let weak_folders = Arc::downgrade(&folders);
-        let _ = std::thread::Builder::new()
+        let (stop, stopped) = crossbeam_channel::bounded::<()>(0);
+        let follower_thread = std::thread::Builder::new()
             .name("phos-media-follow".into())
             .spawn(move || {
                 let mut last_images = BTreeSet::new();
@@ -259,11 +298,15 @@ impl Media {
                         let _ = follow_repaint.send_event(UserEvent::Repaint(Duration::ZERO));
                     }
                     drop((loader, folders));
-                    match events.recv_timeout(FOLLOW_EVERY) {
-                        // A burst of changes (a drag) is looked at once.
-                        Ok(_) => while events.try_recv().is_ok() {},
-                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    crossbeam_channel::select! {
+                        recv(events) -> event => match event {
+                            // A burst of changes (a drag) is looked at once.
+                            Ok(_) => while events.try_recv().is_ok() {},
+                            Err(_) => break,
+                        },
+                        // Only ever closed: the app quits.
+                        recv(stopped) -> _ => break,
+                        default(FOLLOW_EVERY) => {}
                     }
                 }
             });
@@ -283,6 +326,8 @@ impl Media {
             decklink_outputs: decklink_statuses,
             streams: stream_statuses,
             devices,
+            stop: Some(stop),
+            follower: follower_thread.ok(),
         }
     }
 
@@ -729,4 +774,21 @@ pub(crate) fn playhead(engine: EngineHandle, id: SourceId) -> PlayheadFn {
         }
         head
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FB-64: quitting waits for the media to stop, but not for ever.
+    #[test]
+    fn quitting_waits_for_a_thread_up_to_a_limit() {
+        let quick = std::thread::spawn(|| std::thread::sleep(Duration::from_millis(20)));
+        assert!(joined_within(quick, Duration::from_secs(5)));
+        let (_hold, held) = crossbeam_channel::bounded::<()>(0);
+        let hangs = std::thread::spawn(move || {
+            let _ = held.recv();
+        });
+        assert!(!joined_within(hangs, Duration::from_millis(20)));
+    }
 }
