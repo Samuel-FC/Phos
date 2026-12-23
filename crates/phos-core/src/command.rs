@@ -427,6 +427,17 @@ pub enum Command {
         #[serde(default)]
         transform: Option<Transform>,
     },
+    /// Places a copy of a layer (of a scene or a slide) on top of a designed
+    /// slide, like `item.copy` does in a scene. Refused for a layer that
+    /// shows a slideshow. Replies with the new layer's id.
+    #[serde(rename = "slideshow.item_copy")]
+    SlideshowItemCopy {
+        item: ItemId,
+        source: Ref,
+        slide: SlideId,
+        #[serde(default)]
+        independent: bool,
+    },
     /// Plays a video on from where it is (videos start by themselves when
     /// they go on air).
     #[serde(rename = "media.play")]

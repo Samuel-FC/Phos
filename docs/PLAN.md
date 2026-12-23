@@ -229,6 +229,9 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-59 | Rename ProBS to Phos, with the new logo | Distribution & Updates | 2.0.0 | The app, icon, DMG, Companion module, Bonjour and API say Phos; settings, libraries, Keychain secrets and permissions carry over; `.probs` files open and save as `.phos`; existing unnamed NDI outputs keep their ProBS name (ADR-031) |
 | FB-60 | Missing files: ignore a file, short names, one tooltip | UI/UX | 2.1.0 | One row per missing file (name, folder, full path in one tooltip); Replace… picks the file from its closest existing folder and fixes the rest found alike; Ignore is remembered on this Mac for every project; Settings → Media lists ignored files with Warn Again |
 | FB-61 | Variable fonts: every weight in Typeface | Render Engine | 2.1.1 | A variable font (Manrope at church) lists its named weights, not only its default (ExtraLight), and picking one draws it; faces carry the font's own names (Manrope's ExtraLight, weight 250, was a second "Light"); no name twice; Condensed faces that are never drawn left out |
+| FB-62 | Copy and paste layers in the Slideshow Editor | UI/UX | Y (2.2.0) | ⌘C, ⌘V, ⇧⌘V, Copy Format and Paste Format on slide layers, between slides and scenes both ways, scaled; ⇧/⌘-click picks several layers on a slide; a slideshow is refused on a slide |
+| FB-63 | Full Screen (⌘F) and Center on Screen (⌘D) | UI/UX | Y (2.2.0) | Keys and right-click, on the main screen and in both editors; Full Screen follows the layer's Scale; several layers centre as one group; locked layers stay |
+| FB-64 | Crash on quit (DeckLink) and while resizing the window | Foundation | Y (2.2.0) | Quit waits (at most 5 s) until DeckLink, NDI, streams and inputs have stopped; a surface configure that fails is tried again instead of ending the app |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

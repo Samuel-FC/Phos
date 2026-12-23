@@ -13,6 +13,7 @@ use phos_core::Reply;
 use phos_core::command::{Command, Ref};
 use phos_core::ids::{ItemId, SceneId, ScreenId, SlideId, SourceId};
 use phos_core::model::SourceKind;
+use phos_render::thread::EditTarget;
 
 use super::{FileKind, Workspace, new_slideshow};
 use crate::i18n::{t, tf};
@@ -179,14 +180,11 @@ impl Workspace {
         match target {
             DropTarget::Scene(screen, scene) => {
                 let created: Vec<ItemId> = created_ids(reply);
-                self.select_layers(screen, scene, created);
+                self.select_layers(EditTarget::Scene(screen, scene), created);
             }
-            DropTarget::Slide(..) => {
+            DropTarget::Slide(source, slide) => {
                 let created: Vec<ItemId> = created_ids(reply);
-                if let Some(last) = created.last() {
-                    self.selected_item = Some(*last);
-                    self.selected_source = None;
-                }
+                self.select_layers(EditTarget::Slide(source, slide), created);
             }
             DropTarget::Library => {
                 let created: Vec<SourceId> = created_ids(reply);

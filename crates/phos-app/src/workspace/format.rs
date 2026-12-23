@@ -10,6 +10,7 @@ use phos_core::ids::{ItemId, SourceId};
 use phos_core::model::{BlendMode, Project, SceneItem, Source, SourceKind, Transform};
 use phos_core::props::{PropValue, PropertyBag, keys};
 
+use super::arrange::{Placed, placed};
 use super::{Workspace, text_style};
 use crate::i18n::{t, tf};
 
@@ -167,7 +168,7 @@ fn style_of(kind: &SourceKind, props: &PropertyBag) -> PropertyBag {
 impl Workspace {
     /// Copy Format and Paste Format in a layer's menu.
     pub(super) fn layer_format_menu(&mut self, ui: &mut egui::Ui, project: &Project, item: ItemId) {
-        let Some((_, _, layer)) = project.item(item) else {
+        let Some(Placed { item: layer, .. }) = placed(project, item) else {
             return;
         };
         let Some(source) = project.sources.get(&layer.source) else {
@@ -264,7 +265,7 @@ impl Workspace {
         let mut commands = Vec::new();
         let mut skipped = 0;
         for id in items {
-            let Some((_, _, item)) = project.item(*id) else {
+            let Some(Placed { item, .. }) = placed(project, *id) else {
                 continue;
             };
             match project.sources.get(&item.source) {
@@ -321,7 +322,7 @@ impl Workspace {
         });
         let project = &snap.project;
         if copy {
-            if let Some((_, _, item)) = self.selected_item.and_then(|id| project.item(id))
+            if let Some(Placed { item, .. }) = self.selected_item.and_then(|id| placed(project, id))
                 && let Some(source) = project.sources.get(&item.source)
             {
                 self.format = Some(CopiedFormat::of_layer(source, item));
