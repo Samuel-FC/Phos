@@ -62,8 +62,6 @@ input {
 }
 
 .remote {
-    max-width: 1100px;
-    margin: 0 auto;
     padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
         max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
     display: flex;
@@ -84,19 +82,33 @@ h1 { margin: 0; font-size: 20px; font-weight: 700; }
 .link.wait { color: var(--muted); }
 .link.bad { color: var(--live-text); }
 
-/* Phone: one column in this order. iPad: the two .column boxes side by side. */
-.columns { display: flex; flex-direction: column; gap: 20px; }
-.column { display: contents; }
-.scenes-part { order: 1; }
-.transition { order: 2; }
-.texts { order: 3; }
-.themes { order: 4; }
-.timers { order: 5; }
-.messages { order: 6; }
-@media (min-width: 760px) {
-    .columns { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
-    .column { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+/* Phone: the page scrolls and the tabs stick to the top. iPad (.wide, set by
+   the page): the window doesn't scroll, each pane does (FB-67). */
+.remote.wide { height: 100vh; height: 100dvh; padding-bottom: 0; overflow: hidden; }
+.wide .panes { flex: 1; min-height: 0; display: flex; gap: 20px; }
+.scenes-pane, .wide .tabs-pane { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
+.scenes-pane { flex: 2; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.wide .tabs-pane { flex: 3; }
+.wide .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* Room for the outlines, which would be cut off at the edge. */
+    margin: 0 -4px;
+    padding: 2px 4px;
 }
+.wide .tabs-pane .scroll { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+.wide .transition { flex: none; }
+/* In reach below a long list of scenes on a phone too. */
+.remote:not(.wide) .transition { position: sticky; bottom: max(12px, env(safe-area-inset-bottom)); margin-top: 12px; }
+
+.fold { flex: none; display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 12px; letter-spacing: 0.08em; }
+.scenes-pane.folded { flex: none; width: 56px; }
+.folded .fold { flex-direction: column; justify-content: center; gap: 10px; padding: 12px 0; }
+.folded .fold span { writing-mode: vertical-rl; }
+.folded .fold svg { transform: rotate(180deg); order: -1; }
+.folded .transition { flex: 1; max-height: 260px; margin-top: auto; padding: 0; writing-mode: vertical-rl; }
 
 section { display: flex; flex-direction: column; gap: 8px; }
 h2 { margin: 0; font-size: 11px; color: var(--muted); letter-spacing: 0.08em; font-weight: 600; }
@@ -105,8 +117,7 @@ h3 { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-weight: 600; }
 .row { display: flex; gap: 8px; }
 .card { padding: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 
-.scenes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-@media (min-width: 1000px) { .scenes { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.scenes { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
 .scene {
     display: flex;
     flex-direction: column;
@@ -120,12 +131,13 @@ h3 { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-weight: 600; }
     background: var(--card);
     text-align: left;
 }
-.scene .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.scene .name { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; overflow-wrap: anywhere; max-width: 100%; }
 .scene .tag { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; min-height: 12px; }
 .scene.live { background: var(--live-bg); border-color: var(--live); color: var(--live-text); }
 .scene.cued { background: var(--cued-bg); border-color: var(--cued); color: var(--cued-text); }
 
 .transition {
+    width: 100%;
     min-height: 60px;
     border: 0;
     border-radius: 12px;
@@ -153,11 +165,14 @@ h3 { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-weight: 600; }
 .stepper .next { flex: 1.4; border-color: #2c4a6e; background: #14243a; color: #fff; font-weight: 700; }
 .clear { border-color: #5a2326; background: #2a1416; color: var(--live-text); }
 
-/* Lyrics and Bible tabs: the remote stays where it is tapped. */
-.tabs { display: flex; gap: 6px; }
-.tabs button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); }
-.tabs button.active { border: 2px solid var(--accent); background: #14243a; color: #fff; }
-.tabs .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--live); }
+/* The tabs: a symbol above its name, so seven fit on a phone. */
+.tabs { flex: none; display: flex; gap: 4px; }
+.tabs button { position: relative; flex: 1 1 0; min-width: 0; min-height: 54px; padding: 6px 0 5px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border-width: 2px; color: var(--muted); font-size: 11px; }
+.tabs button.active { border-color: var(--accent); background: #14243a; color: #fff; }
+.tabs .dot { position: absolute; top: 5px; right: 5px; width: 9px; height: 9px; border-radius: 50%; background: var(--live); }
+.remote:not(.wide) .tabs { position: sticky; top: env(safe-area-inset-top); z-index: 1; margin: 0 -16px; padding: 8px 16px; background: var(--bg); }
+@media (max-width: 420px) { .tabs { gap: 3px; } .tabs button { font-size: 10px; font-weight: 500; letter-spacing: -0.02em; border-radius: 8px; } }
+@media (max-width: 350px) { .tabs button { font-size: 9px; } }
 
 /* Playlists (FB-13): the selected entry is marked in the accent colour. */
 .playlist { list-style: none; margin: 0 0 4px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
