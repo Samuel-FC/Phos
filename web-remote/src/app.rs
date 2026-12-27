@@ -1,8 +1,9 @@
-//! The remote's page: a light per livestream in the header, scenes and
-//! Transition All, themes, Lyrics, Bible and Slideshows as three tabs (each
-//! with its playlist and slides to tap), timers and stage messages. On an
-//! iPad two columns: scenes, timers and messages left, the tabs right. On a
-//! phone one, with the tabs before timers (`style.css`).
+//! The remote's page: a light per livestream in the header, the scenes with
+//! Transition All, and tabs: Lyrics, Bible and Slideshows (each with its
+//! playlist and slides to tap), timers, stage messages and themes (FB-67).
+//! On an iPad two panes that scroll on their own: scenes left, which fold
+//! away to a strip, and the tabs right. On a phone one page, with Scenes as
+//! the first tab (`style.css`).
 
 use leptos::prelude::*;
 use serde_json::json;
@@ -10,32 +11,39 @@ use serde_json::json;
 use crate::link::{self, Link, LinkState};
 use crate::status::{Entry, Scene, SceneState, Slide, position};
 
+/// From this width (CSS pixels) there are two panes: an iPad, also upright.
+const WIDE: f64 = 760.0;
+
+fn is_wide() -> bool {
+    window()
+        .inner_width()
+        .ok()
+        .and_then(|w| w.as_f64())
+        .is_some_and(|w| w >= WIDE)
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let link = link::start();
     provide_context(link);
+    let wide = RwSignal::new(is_wide());
+    let resized = window_event_listener(leptos::ev::resize, move |_| {
+        if wide.get_untracked() != is_wide() {
+            wide.set(is_wide());
+        }
+    });
+    on_cleanup(move || resized.remove());
     view! {
-        <main class="remote">
+        <main class="remote" class:wide=move || wide.get()>
             <Header/>
             <Show when=move || link.state.get() == LinkState::Unauthorized>
                 <TokenPrompt/>
             </Show>
-            <div class="columns">
-                <div class="column">
-                    <Scenes/>
-                    // FB-37: in Direct mode a tap already goes live.
-                    <Show when=move || link.status.with(|s| s.studio())>
-                        <button class="transition" on:click=|_| link::send(json!({"type": "transition.all"}))>
-                            "TRANSITION ALL"
-                        </button>
-                    </Show>
-                    <Themes/>
-                    <Timers/>
-                    <Messages/>
-                </div>
-                <div class="column">
-                    <Texts/>
-                </div>
+            <div class="panes">
+                <Show when=move || wide.get()>
+                    <ScenesPane/>
+                </Show>
+                <Tabs wide/>
             </div>
             <Show when=move || link.toast.get().is_some()>
                 <div class="toast" role="status">{move || link.toast.get().unwrap_or_default()}</div>
@@ -119,13 +127,60 @@ fn TokenPrompt() -> impl IntoView {
     }
 }
 
+/// The left pane on an iPad: the scenes scroll, Transition All stays below
+/// them. Folded, a strip with both buttons is left (FB-67).
+#[component]
+fn ScenesPane() -> impl IntoView {
+    let folded = RwSignal::new(link::scenes_folded());
+    let fold = move |to: bool| {
+        folded.set(to);
+        link::keep_scenes_folded(to);
+    };
+    view! {
+        <div class="scenes-pane" class:folded=move || folded.get()>
+            <button
+                class="fold"
+                aria-expanded=move || (!folded.get()).to_string()
+                aria-label=move || if folded.get() { "Show scenes" } else { "Hide scenes" }
+                on:click=move |_| fold(!folded.get_untracked())
+            >
+                <span>"SCENES"</span>
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <path fill="currentColor" d=CHEVRON_LEFT/>
+                </svg>
+            </button>
+            <Show when=move || !folded.get()>
+                <div class="scroll">
+                    <Scenes/>
+                </div>
+            </Show>
+            <TransitionAll/>
+        </div>
+    }
+}
+
+/// Points left: the pane folds away to the left; turned round when folded.
+const CHEVRON_LEFT: &str = "M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z";
+
+/// Only with a Studio screen: in Direct mode a tap already goes live (FB-37).
+#[component]
+fn TransitionAll() -> impl IntoView {
+    let link = link();
+    view! {
+        <Show when=move || link.status.with(|s| s.studio())>
+            <button class="transition" on:click=|_| link::send(json!({"type": "transition.all"}))>
+                "TRANSITION ALL"
+            </button>
+        </Show>
+    }
+}
+
 #[component]
 fn Scenes() -> impl IntoView {
     let link = link();
     let groups = Memo::new(move |_| link.status.with(|s| s.scene_groups()));
     view! {
-        <section class="scenes-part">
-            <h2>"SCENES"</h2>
+        <section>
             <Show
                 when=move || !groups.with(Vec::is_empty)
                 fallback=|| view! { <p class="empty">"No scenes yet."</p> }
@@ -182,30 +237,55 @@ fn SceneButton(scene: Scene) -> impl IntoView {
     }
 }
 
-/// Lyrics, Bible or Slideshows: the remote stays on the tab tapped; until
-/// one is, it shows what the Mac presents (lyrics or the Bible). A red dot
-/// marks a tab that is on air.
+/// The tabs. Scenes is one only on a phone.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
+    Scenes,
     Lyrics,
     Bible,
     Slideshows,
+    Timers,
+    Message,
+    Themes,
 }
 
+/// The remote stays on the tab tapped; until one is, a phone shows the
+/// scenes and an iPad what the Mac presents (lyrics or the Bible). A red dot
+/// marks a tab that is on air. Timers and Themes are there once the project
+/// has some.
 #[component]
-fn Texts() -> impl IntoView {
+fn Tabs(wide: RwSignal<bool>) -> impl IntoView {
     let link = link();
     let chosen = RwSignal::new(None::<Pane>);
-    let presenting = Memo::new(move |_| {
+    let panes = Memo::new(move |_| {
+        let mut panes = Vec::new();
+        if !wide.get() {
+            panes.push(Pane::Scenes);
+        }
+        panes.extend([Pane::Lyrics, Pane::Bible, Pane::Slideshows]);
         link.status.with(|s| {
-            if s.presenting == "bible" {
+            if !s.timers.is_empty() {
+                panes.push(Pane::Timers);
+            }
+            panes.push(Pane::Message);
+            if s.themes.len() > 1 {
+                panes.push(Pane::Themes);
+            }
+        });
+        panes
+    });
+    let pane = Memo::new(move |_| {
+        let chosen = chosen.get().filter(|p| panes.with(|all| all.contains(p)));
+        chosen.unwrap_or_else(|| {
+            if !wide.get() {
+                Pane::Scenes
+            } else if link.status.with(|s| s.presenting == "bible") {
                 Pane::Bible
             } else {
                 Pane::Lyrics
             }
         })
     });
-    let pane = move || chosen.get().unwrap_or_else(|| presenting.get());
     // Anything of it on screen, also when another song or passage is
     // selected.
     let on_air = move |p: Pane| {
@@ -213,20 +293,35 @@ fn Texts() -> impl IntoView {
             Pane::Lyrics => s.lyrics.current.is_some(),
             Pane::Bible => s.bible.current.is_some(),
             Pane::Slideshows => s.slideshows.iter().any(|s| s.on_air && s.order.is_some()),
+            Pane::Message => s.message.is_some(),
+            Pane::Scenes | Pane::Timers | Pane::Themes => false,
         })
     };
-    let tab = move |p: Pane, label: &'static str, icon: &'static str| {
+    let tab = move |p: Pane| {
+        let (label, icon) = match p {
+            Pane::Scenes => ("Scenes", LAYERS),
+            Pane::Lyrics => ("Lyrics", MUSIC_NOTE),
+            Pane::Bible => ("Bible", BOOK),
+            Pane::Slideshows => ("Slides", PICTURES),
+            Pane::Timers => ("Timers", CLOCK),
+            Pane::Message => ("Message", BUBBLE),
+            Pane::Themes => ("Themes", DROP),
+        };
         view! {
             <button
                 role="tab"
-                class:active=move || pane() == p
-                aria-selected=move || (pane() == p).to_string()
-                on:click=move |_| chosen.set(Some(p))
+                class:active=move || pane.get() == p
+                aria-selected=move || (pane.get() == p).to_string()
+                on:click=move |_| {
+                    chosen.set(Some(p));
+                    // A phone scrolls the page: each tab starts at its top.
+                    window().scroll_to_with_x_and_y(0.0, 0.0);
+                }
             >
-                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                     <path fill="currentColor" d=icon/>
                 </svg>
-                {label}
+                <span>{label}</span>
                 <Show when=move || on_air(p)>
                     <span class="dot" title="On air"></span>
                 </Show>
@@ -234,21 +329,37 @@ fn Texts() -> impl IntoView {
         }
     };
     view! {
-        <section class="texts">
+        <section class="tabs-pane">
             <div class="tabs" role="tablist">
-                {tab(Pane::Lyrics, "Lyrics", MUSIC_NOTE)}
-                {tab(Pane::Bible, "Bible", BOOK)}
-                {tab(Pane::Slideshows, "Slideshows", PICTURES)}
+                {move || panes.get().into_iter().map(tab).collect_view()}
             </div>
-            {move || match pane() {
-                Pane::Lyrics => view! { <Lyrics/> }.into_any(),
-                Pane::Bible => view! { <Bible/> }.into_any(),
-                Pane::Slideshows => view! { <Slideshows/> }.into_any(),
+            {move || {
+                let content = match pane.get() {
+                    Pane::Scenes => view! { <Scenes/><TransitionAll/> }.into_any(),
+                    Pane::Lyrics => view! { <Lyrics/> }.into_any(),
+                    Pane::Bible => view! { <Bible/> }.into_any(),
+                    Pane::Slideshows => view! { <Slideshows/> }.into_any(),
+                    Pane::Timers => view! { <Timers/> }.into_any(),
+                    Pane::Message => view! { <Messages/> }.into_any(),
+                    Pane::Themes => view! { <Themes/> }.into_any(),
+                };
+                // A new box per tab, so each starts scrolled to its top.
+                view! { <div class="scroll">{content}</div> }
             }}
         </section>
     }
 }
 
+/// Two stacked sheets.
+const LAYERS: &str =
+    "M12 3 2 8.5 12 14l10-5.5L12 3zM4.1 12.2 2 13.4l10 5.6 10-5.6-2.1-1.2L12 16.6l-7.9-4.4z";
+/// A clock at four o'clock.
+const CLOCK: &str = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16zm-1 3v5.6l4.2 2.5 1-1.7-3.2-1.9V7h-2z";
+/// A speech bubble.
+const BUBBLE: &str =
+    "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-7l-5 4.5V17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z";
+/// A drop of paint.
+const DROP: &str = "M12 2.5S5 10.2 5 15a7 7 0 0 0 14 0c0-4.8-7-12.5-7-12.5z";
 /// Two eighth notes.
 const MUSIC_NOTE: &str = "M9 18.5a3 3 0 1 1-2-2.83V5l11-2v11.5a3 3 0 1 1-2-2.83V7.2l-7 1.27v10.03z";
 /// A closed book with a cross.

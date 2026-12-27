@@ -18,7 +18,7 @@ use phos_core::ids::EntryId;
 use phos_core::{Command, Origin, Snapshot};
 
 use super::Workspace;
-use super::lyrics::{TileState, slide_tile};
+use super::lyrics::{Card, TileState, card_grid};
 use super::multi::List;
 use super::screen_header::{Icon, icon_button};
 use crate::i18n::{t, tf};
@@ -204,11 +204,15 @@ impl Workspace {
                     // A passage with its own translation shows it.
                     let mut button =
                         egui::Button::selectable(current == Some(entry.id) || picked, &entry.title)
-                            .truncate();
-                    if let Some(own) = &entry.translation {
-                        button =
-                            button.right_text(RichText::new(own).small().color(palette::TEXT_DIM));
-                    }
+                            .truncate()
+                            // The whole row, as in the song playlist (FB-68).
+                            .min_size(vec2(ui.available_width(), 0.0));
+                    button = match &entry.translation {
+                        Some(own) => {
+                            button.right_text(RichText::new(own).small().color(palette::TEXT_DIM))
+                        }
+                        None => button.right_text(""),
+                    };
                     let response = ui
                         .add(button)
                         .interact(Sense::drag())
@@ -557,32 +561,24 @@ impl Workspace {
             translation: false,
         };
         let colour = palette::accent_bg();
-        egui::ScrollArea::vertical()
-            .id_salt("verse-grid")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    for (position, verses) in slides.iter().enumerate() {
-                        let state = match shown {
-                            Some((p, true)) if p == position => TileState::OnAir,
-                            Some((p, false)) if p == position => TileState::Cleared,
-                            _ => TileState::Idle,
-                        };
-                        let response = slide_tile(
-                            ui,
-                            position + 1,
-                            &passage.reference(*verses, short),
-                            colour,
-                            &passage.text(*verses),
-                            state,
-                        );
-                        if response.clicked() {
-                            self.run(Command::BibleShowSlide { position });
-                        }
-                    }
-                });
-            });
+        let cards: Vec<(usize, Card<'_>)> = slides
+            .iter()
+            .enumerate()
+            .map(|(position, verses)| {
+                let card = Card {
+                    number: position + 1,
+                    label: passage.reference(*verses, short).into(),
+                    colour,
+                    text: passage.text(*verses).into(),
+                    state: TileState::of(position, shown),
+                };
+                (position, card)
+            })
+            .collect();
+        let of = egui::Id::unique((passage.title(), format!("{:?}", bible.split)));
+        if let Some(position) = card_grid(ui, "verse-grid", of, &cards) {
+            self.run(Command::BibleShowSlide { position });
+        }
     }
 
     fn bible_on_air(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
