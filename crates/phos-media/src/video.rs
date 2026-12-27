@@ -175,6 +175,13 @@ impl VideoPlayer {
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        // A player left behind (see `end_soon`) stays quiet.
+        let stopped = Arc::clone(&stop);
+        let sink: VideoSink = Box::new(move |event| {
+            if !stopped.load(Ordering::Relaxed) {
+                sink(event);
+            }
+        });
         let thread = std::thread::Builder::new()
             .name("phos-video".into())
             .spawn(move || {
@@ -192,9 +199,30 @@ impl Drop for VideoPlayer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            end_soon(thread);
         }
     }
+}
+
+/// How long dropping a player waits for its thread.
+const END_WITHIN: Duration = Duration::from_millis(250);
+
+/// Waits a moment for a player's thread, then leaves it to end by itself:
+/// opening a file can take many seconds (a slow disk, Dropbox), and who
+/// drops the player also looks after the outputs (FB-65).
+pub(crate) fn end_soon(thread: JoinHandle<()>) {
+    let asked = std::time::Instant::now();
+    while !thread.is_finished() {
+        if asked.elapsed() >= END_WITHIN {
+            tracing::warn!(
+                thread = thread.thread().name(),
+                "a player is still busy with its file; not waiting for it"
+            );
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = thread.join();
 }
 
 /// Where in the file a playhead points, for a file of `duration_ms`: from
@@ -402,6 +430,39 @@ mod tests {
             300,
             "a cut-off past the end is the end"
         );
+    }
+
+    /// FB-65: a file that takes long to open (a slow disk, Dropbox) must not
+    /// hold up who drops its player, nor report anything afterwards.
+    #[test]
+    fn dropping_a_player_does_not_wait_for_a_slow_file() {
+        struct Slow(crossbeam_channel::Receiver<()>);
+        impl VideoOpener for Slow {
+            fn open(&self, _: &Path, _: u64) -> Result<Box<dyn VideoReader>, String> {
+                let _ = self.0.recv();
+                Err("gave up".into())
+            }
+        }
+        let (release, wait) = crossbeam_channel::bounded(0);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let player = VideoPlayer::start(
+            Arc::new(Slow(wait)),
+            PathBuf::from("/slow.mov"),
+            Box::new(Playhead::default),
+            Box::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        let asked = std::time::Instant::now();
+        drop(player);
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        drop(release);
+        // The thread ends (its sink goes) without a word.
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        ));
     }
 
     /// FB-48: a portrait phone video, stored as a landscape frame turned a

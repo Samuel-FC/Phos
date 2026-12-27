@@ -55,13 +55,13 @@ fn main() -> ExitCode {
     settings::migrate_from_probs();
     let result = shell::run();
     let code = match &result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(err) => {
             logging::report_fatal_error(err);
             eprintln!("Error: {err:#}");
-            ExitCode::FAILURE
+            1
         }
     };
     logging::shutdown();
-    code
+    phos_platform_macos::process::end(code)
 }

@@ -160,9 +160,9 @@ impl DeckLink {
     /// 8-bit 4:2:2. `fill` draws each frame.
     pub fn open_output(&self, device: &str, mode: u32, fill: Fill) -> Result<Output, OpenError> {
         let device = self.find(device).ok_or(OpenError::NotConnected)?;
-        // SAFETY: the ID names `IDeckLinkOutput_v14_2_1`, which `OutputVtbl`
-        // describes.
-        let output: Com<OutputVtbl> = unsafe { device.query(raw::IID_OUTPUT_V14_2_1) }
+        let output = device
+            .output
+            .clone()
             .ok_or_else(|| OpenError::Failed("this connector can't play out".into()))?;
         Output::start(output, mode, fill)
     }
@@ -311,11 +311,7 @@ impl Drop for Output {
 }
 
 /// The modes a device can play out.
-pub(crate) fn modes(device: &Com<raw::DeckLinkVtbl>) -> Vec<DisplayMode> {
-    // SAFETY: the ID names `IDeckLinkOutput_v14_2_1` (`OutputVtbl`).
-    let Some(output) = (unsafe { device.query::<OutputVtbl>(raw::IID_OUTPUT_V14_2_1) }) else {
-        return Vec::new();
-    };
+pub(crate) fn modes(output: &Com<OutputVtbl>) -> Vec<DisplayMode> {
     let mut iterator: This = std::ptr::null_mut();
     // SAFETY: a live output; `iterator` receives a new reference.
     let hr = unsafe { (output.vtbl().get_display_mode_iterator)(output.raw(), &raw mut iterator) };

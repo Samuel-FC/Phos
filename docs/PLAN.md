@@ -232,6 +232,7 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-62 | Copy and paste layers in the Slideshow Editor | UI/UX | Y (2.2.0) | ⌘C, ⌘V, ⇧⌘V, Copy Format and Paste Format on slide layers, between slides and scenes both ways, scaled; ⇧/⌘-click picks several layers on a slide; a slideshow is refused on a slide |
 | FB-63 | Full Screen (⌘F) and Center on Screen (⌘D) | UI/UX | Y (2.2.0) | Keys and right-click, on the main screen and in both editors; Full Screen follows the layer's Scale; several layers centre as one group; locked layers stay |
 | FB-64 | Crash on quit (DeckLink) and while resizing the window | Foundation | Y (2.2.0) | Quit waits (at most 5 s) until DeckLink, NDI, streams and inputs have stopped; a surface configure that fails is tried again instead of ending the app |
+| FB-65 | Church Mac mini still crashes (DeckLink, five reports of 2.2.0) | Outputs | Z (2.2.1) | DeckLink connectors are opened once and kept (driver notifications), never listed again every 2 s; a slow media file can't hold up the thread with the outputs; quitting runs no library exit handlers, so no crash warning; the log names the file whose sound can't play |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |

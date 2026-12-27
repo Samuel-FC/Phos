@@ -237,6 +237,7 @@ impl Sound {
         );
         let statuses = Arc::clone(&self.statuses);
         let repaint = self.repaint.clone();
+        let file = path.clone();
         let sink = Box::new(move |event| {
             let status = match event {
                 AudioEvent::Info(info) => PlayStatus::Ready {
@@ -244,7 +245,7 @@ impl Sound {
                 },
                 AudioEvent::Silent => PlayStatus::Failed("the file has no sound".to_owned()),
                 AudioEvent::Failed(why) => {
-                    tracing::warn!(%why, "cannot play the sound");
+                    tracing::warn!(%why, path = %file.display(), "cannot play the sound");
                     PlayStatus::Failed(why)
                 }
             };

@@ -43,6 +43,7 @@ pub(crate) const IID_OUTPUT_V14_2_1: Iid = iid(0xBE2D_9020_461E_442F_84B7_E949_C
 pub(crate) const IID_INPUT_V14_2_1: Iid = iid(0xC21C_DB6E_F414_46E4_A636_80A5_66E0_ED37);
 pub(crate) const IID_OUTPUT_CALLBACK_V14_2_1: Iid = iid(0x20AA_5225_1958_47CB_820B_80A8_D521_A6EE);
 pub(crate) const IID_INPUT_CALLBACK_V14_2_1: Iid = iid(0xC6FC_E4C9_C4E4_4047_82FB_5D23_8232_A902);
+pub(crate) const IID_DEVICE_CALLBACK: Iid = iid(0x4997_053B_0ADF_4CC8_AC70_7A50_C4BE_728F);
 
 /// `BMDDeckLinkAttributeID` and `BMDDeckLinkAPIInformationID` values.
 pub(crate) const ATTR_SUPPORTS_INPUT_FORMAT_DETECTION: u32 = 0x696E_6664; // 'infd'
@@ -90,7 +91,7 @@ pub(crate) const AUDIO_16BIT: u32 = 16;
 pub(crate) type This = *mut c_void;
 pub(crate) type CfString = *const c_void;
 /// A method Phos does not call, kept so the next ones sit in their slot.
-type Reserved = usize;
+pub(crate) type Reserved = usize;
 
 #[repr(C)]
 pub(crate) struct Unknown {
@@ -105,11 +106,33 @@ pub(crate) struct Unknown {
 /// Implementors are `#[repr(C)]` with an [`Unknown`] as their first field.
 pub(crate) unsafe trait Vtbl {}
 
-/// `IDeckLinkIterator` and `IDeckLinkDisplayModeIterator`.
+/// `IDeckLinkDisplayModeIterator`.
 #[repr(C)]
 pub(crate) struct IteratorVtbl {
     pub(crate) base: Unknown,
     pub(crate) next: unsafe extern "C" fn(This, *mut This) -> HResult,
+}
+
+/// `IDeckLinkDiscovery`.
+#[repr(C)]
+pub(crate) struct DiscoveryVtbl {
+    pub(crate) base: Unknown,
+    pub(crate) install_device_notifications: unsafe extern "C" fn(This, This) -> HResult,
+    _uninstall_device_notifications: Reserved,
+}
+
+#[cfg(test)]
+impl DiscoveryVtbl {
+    pub(crate) fn for_test(
+        base: Unknown,
+        install_device_notifications: unsafe extern "C" fn(This, This) -> HResult,
+    ) -> Self {
+        Self {
+            base,
+            install_device_notifications,
+            _uninstall_device_notifications: 0,
+        }
+    }
 }
 
 /// `IDeckLink`.
@@ -127,7 +150,7 @@ pub(crate) struct AttributesVtbl {
     pub(crate) base: Unknown,
     pub(crate) get_flag: unsafe extern "C" fn(This, u32, *mut bool) -> HResult,
     pub(crate) get_int: unsafe extern "C" fn(This, u32, *mut i64) -> HResult,
-    _get_float: Reserved,
+    pub(crate) get_float: Reserved,
     pub(crate) get_string: unsafe extern "C" fn(This, u32, *mut CfString) -> HResult,
 }
 
@@ -235,8 +258,19 @@ pub(crate) struct InputCallbackVtbl {
     pub(crate) destructors: Destructors,
 }
 
+/// `IDeckLinkDeviceNotificationCallback`, implemented by Phos.
+#[repr(C)]
+pub(crate) struct DeviceCallbackVtbl {
+    pub(crate) base: Unknown,
+    pub(crate) device_arrived: unsafe extern "C" fn(This, This) -> HResult,
+    pub(crate) device_removed: unsafe extern "C" fn(This, This) -> HResult,
+    pub(crate) destructors: Destructors,
+}
+
 // SAFETY: each is `#[repr(C)]` and starts with `base: Unknown`.
 unsafe impl Vtbl for IteratorVtbl {}
+// SAFETY: as above.
+unsafe impl Vtbl for DiscoveryVtbl {}
 // SAFETY: as above.
 unsafe impl Vtbl for DeckLinkVtbl {}
 // SAFETY: as above.
