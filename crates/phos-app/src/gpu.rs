@@ -773,6 +773,8 @@ mod tests {
             serde_json::json!({"type":"source.create","name":"Old logo","kind":{"type":"image","path":missing}}),
             serde_json::json!({"type":"item.add","screen":"Side screen","scene":"Welcome","source":"Logo",
                 "transform":{"x":1320,"y":60,"width":480,"height":240}}),
+            // FB-66: its layer has the amber sign, the file is missing.
+            serde_json::json!({"type":"item.add","screen":"Side screen","scene":"Welcome","source":"Old logo"}),
         ] {
             let command: phos_core::Command = serde_json::from_value(command).unwrap();
             h.execute(command, phos_core::Origin::Ui).unwrap();
@@ -1506,6 +1508,33 @@ mod tests {
         if let Some(w) = workspace.workspace.as_mut() {
             w.edit_song_for_test(None);
         }
+        // FB-69: cards whose text is cut off; the one shown lies over the
+        // rows below it, and the grid scrolls for one in the last row.
+        let long: Vec<String> = (1..=14)
+            .map(|n| {
+                let lines = if n % 3 == 1 { 9 } else { 2 };
+                let text: Vec<String> = (1..=lines)
+                    .map(|l| format!("Slide {n}, line {l}"))
+                    .collect();
+                text.join("\n")
+            })
+            .collect();
+        for json in [
+            serde_json::json!({"type":"song.create","song":{"title":"Long Lines",
+                "sections":[{"label":"Verse 1","slides":long}]}}),
+            serde_json::json!({"type":"lyrics.select_song","song":"Long Lines"}),
+            serde_json::json!({"type":"lyrics.show_slide","position":0}),
+        ] {
+            let command: phos_core::Command = serde_json::from_value(json).unwrap();
+            h.execute(command, phos_core::Origin::Ui).unwrap();
+        }
+        show(&mut workspace, &mut new_updates(), "lyrics-cut-off");
+        h.execute(
+            serde_json::from_str(r#"{"type":"lyrics.show_slide","position":12}"#).unwrap(),
+            phos_core::Origin::Ui,
+        )
+        .unwrap();
+        show(&mut workspace, &mut new_updates(), "lyrics-cut-off-last");
         drop(render);
 
         let mut about = ui::UiState {

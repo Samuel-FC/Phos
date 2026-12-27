@@ -18,7 +18,7 @@ use phos_core::ids::EntryId;
 use phos_core::{Command, Origin, Snapshot};
 
 use super::Workspace;
-use super::lyrics::{TileState, slide_tile};
+use super::lyrics::{Card, TileState, card_grid};
 use super::multi::List;
 use super::screen_header::{Icon, icon_button};
 use crate::i18n::{t, tf};
@@ -561,32 +561,24 @@ impl Workspace {
             translation: false,
         };
         let colour = palette::accent_bg();
-        egui::ScrollArea::vertical()
-            .id_salt("verse-grid")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    for (position, verses) in slides.iter().enumerate() {
-                        let state = match shown {
-                            Some((p, true)) if p == position => TileState::OnAir,
-                            Some((p, false)) if p == position => TileState::Cleared,
-                            _ => TileState::Idle,
-                        };
-                        let response = slide_tile(
-                            ui,
-                            position + 1,
-                            &passage.reference(*verses, short),
-                            colour,
-                            &passage.text(*verses),
-                            state,
-                        );
-                        if response.clicked() {
-                            self.run(Command::BibleShowSlide { position });
-                        }
-                    }
-                });
-            });
+        let cards: Vec<(usize, Card<'_>)> = slides
+            .iter()
+            .enumerate()
+            .map(|(position, verses)| {
+                let card = Card {
+                    number: position + 1,
+                    label: passage.reference(*verses, short).into(),
+                    colour,
+                    text: passage.text(*verses).into(),
+                    state: TileState::of(position, shown),
+                };
+                (position, card)
+            })
+            .collect();
+        let of = egui::Id::unique((passage.title(), format!("{:?}", bible.split)));
+        if let Some(position) = card_grid(ui, "verse-grid", of, &cards) {
+            self.run(Command::BibleShowSlide { position });
+        }
     }
 
     fn bible_on_air(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
