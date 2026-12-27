@@ -233,6 +233,10 @@ Samuel adds cards to the Trello list **Bugs, Changes and Wishes** while he uses 
 | FB-63 | Full Screen (⌘F) and Center on Screen (⌘D) | UI/UX | Y (2.2.0) | Keys and right-click, on the main screen and in both editors; Full Screen follows the layer's Scale; several layers centre as one group; locked layers stay |
 | FB-64 | Crash on quit (DeckLink) and while resizing the window | Foundation | Y (2.2.0) | Quit waits (at most 5 s) until DeckLink, NDI, streams and inputs have stopped; a surface configure that fails is tried again instead of ending the app |
 | FB-65 | Church Mac mini still crashes (DeckLink, five reports of 2.2.0) | Outputs | Z (2.2.1) | DeckLink connectors are opened once and kept (driver notifications), never listed again every 2 s; a slow media file can't hold up the thread with the outputs; quitting runs no library exit handlers, so no crash warning; the log names the file whose sound can't play |
+| FB-66 | Warning icon on the layers | UI/UX | AA (2.3.0) | A layer whose element has a problem (missing file, no signal, …) shows the amber sign instead of its kind's icon, with the reason in the tooltip; also in the Slideshow Editor |
+| FB-67 | Remote: separate scrolling, more tabs, Scenes folds away | API & Control | AA (2.3.0) | iPad: two panes that scroll on their own, Scenes folds to a strip (remembered per device); Timers, Message and Themes are tabs; phone: Scenes is the first tab |
+| FB-68 | Edit for a song is not always there | Lyrics | AA (2.3.0) | The whole row in the Song Library and the playlists takes a click, double-click or right-click; Edit… and Arrangement work for a playlist song found by its title |
+| FB-69 | Lyrics and Bible cards: show cut-off text | Lyrics | AA (2.3.0) | A text that doesn't fit fades out above a small arrow; the card shown last grows over the rows below to its full text and is scrolled into view |
 
 ### Later (post-v1 backlog)
 | ID | Task | Category |
