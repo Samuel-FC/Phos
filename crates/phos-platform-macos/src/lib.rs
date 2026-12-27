@@ -26,6 +26,8 @@ pub mod keychain;
 #[cfg(target_os = "macos")]
 pub mod permissions;
 #[cfg(target_os = "macos")]
+pub mod process;
+#[cfg(target_os = "macos")]
 pub mod screen;
 #[cfg(target_os = "macos")]
 pub mod video;

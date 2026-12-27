@@ -17,6 +17,7 @@
 // This crate exists to call the DeckLink driver's C++ interfaces.
 #![allow(unsafe_code)]
 
+mod connectors;
 pub mod convert;
 mod input;
 mod modes;
@@ -26,10 +27,13 @@ mod raw;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use connectors::{Connectors, Described};
 pub use input::{Input, InputMode, OnSound, OnVideo, VideoIn};
 pub use modes::{DisplayMode, fourcc, parse_fourcc, pick, pick_holding};
 pub use output::{Fill, FrameMut, Output};
-use raw::{AttributesVtbl, Com, DeckLinkVtbl, DisplayModeVtbl, HResult, IteratorVtbl, This};
+use raw::{
+    AttributesVtbl, Com, DeckLinkVtbl, DiscoveryVtbl, DisplayModeVtbl, HResult, IteratorVtbl, This,
+};
 
 /// Where Desktop Video puts the DeckLink API.
 pub const FRAMEWORK: &str = "/Library/Frameworks/DeckLinkAPI.framework/DeckLinkAPI";
@@ -166,7 +170,7 @@ type CreateInstance = unsafe extern "C" fn() -> This;
 
 /// The loaded DeckLink API. It stays loaded until Phos quits.
 pub struct DeckLink {
-    create_iterator: CreateInstance,
+    connectors: Connectors,
     version: String,
     _library: libloading::Library,
 }
@@ -205,9 +209,9 @@ impl DeckLink {
         // SAFETY: these entry points take nothing and return a new
         // reference (DeckLinkAPIDispatch_v14_2_1.cpp in the SDK); the
         // pointers are copied out and only used while `library` is loaded
-        // (it never unloads). Drivers before 14 lack the iterator's.
-        let create_iterator: CreateInstance =
-            *unsafe { library.get(b"CreateDeckLinkIteratorInstance_0004\0") }
+        // (it never unloads).
+        let create_discovery: CreateInstance =
+            *unsafe { library.get(b"CreateDeckLinkDiscoveryInstance_0003\0") }
                 .map_err(|_| LoadError::TooOld(String::new()))?;
         // SAFETY: as above.
         let create_information: CreateInstance =
@@ -224,8 +228,12 @@ impl DeckLink {
         if number >> 24 < OLDEST_MAJOR {
             return Err(LoadError::TooOld(version));
         }
+        // SAFETY: a new reference to the discovery object, or null.
+        let discovery: Option<Com<DiscoveryVtbl>> = unsafe { Com::from_raw(create_discovery()) };
+        let discovery =
+            discovery.ok_or_else(|| LoadError::Unusable("no device discovery".into()))?;
         Ok(Self {
-            create_iterator,
+            connectors: Connectors::watch(discovery)?,
             version,
             _library: library,
         })
@@ -236,64 +244,25 @@ impl DeckLink {
         &self.version
     }
 
-    /// The connectors there now, in the driver's order.
+    /// The connectors there now, by name. Cheap: each is read once, when
+    /// it arrives (a changed card profile shows after a restart of Phos).
     pub fn devices(&self) -> Vec<Device> {
-        let mut devices: Vec<Device> = Vec::new();
-        for device in self.iterate() {
-            let Some(found) = describe(&device) else {
-                continue;
-            };
-            devices.push(found);
-        }
-        // Two connectors must never share an id: fall back to the order.
-        for i in 0..devices.len() {
-            if devices[..i].iter().any(|d| d.id == devices[i].id) {
-                devices[i].id = format!("{}#{i}", devices[i].id);
-            }
-        }
-        devices
+        self.connectors
+            .list()
+            .into_iter()
+            .map(|(id, found)| Device {
+                id,
+                ..found.device.clone()
+            })
+            .collect()
     }
 
     /// The connector with this id, if it is there.
-    pub(crate) fn find(&self, id: &str) -> Option<Com<DeckLinkVtbl>> {
-        let mut index = 0;
-        let mut seen: Vec<String> = Vec::new();
-        for device in self.iterate() {
-            let Some(attributes) = attributes(&device) else {
-                continue;
-            };
-            let mut own = device_id(&device, &attributes);
-            if seen.contains(&own) {
-                own = format!("{own}#{index}");
-            }
-            if own == id {
-                return Some(device);
-            }
-            seen.push(own);
-            index += 1;
-        }
-        None
-    }
-
-    fn iterate(&self) -> Vec<Com<DeckLinkVtbl>> {
-        // SAFETY: the entry point returns a new reference, or null.
-        let iterator: Option<Com<IteratorVtbl>> =
-            unsafe { Com::from_raw((self.create_iterator)()) };
-        let Some(iterator) = iterator else {
-            return Vec::new();
-        };
-        let mut devices = Vec::new();
-        loop {
-            let mut next: This = std::ptr::null_mut();
-            // SAFETY: a live iterator; `next` receives a new reference.
-            let hr = unsafe { (iterator.vtbl().next)(iterator.raw(), &raw mut next) };
-            // SAFETY: an `IDeckLink` with a reference that is now ours.
-            match (hr, unsafe { Com::<DeckLinkVtbl>::from_raw(next) }) {
-                (raw::S_OK, Some(device)) => devices.push(device),
-                _ => break,
-            }
-        }
-        devices
+    pub(crate) fn find(&self, id: &str) -> Option<Arc<Described>> {
+        self.connectors
+            .list()
+            .into_iter()
+            .find_map(|(known, found)| (known == id).then_some(found))
     }
 }
 
@@ -307,29 +276,33 @@ fn attributes(device: &Com<DeckLinkVtbl>) -> Option<Com<AttributesVtbl>> {
     }
 }
 
-fn describe(device: &Com<DeckLinkVtbl>) -> Option<Device> {
+/// Reads a connector, and opens the interfaces it is used through.
+fn describe(device: &Com<DeckLinkVtbl>) -> Option<Described> {
     let attributes = attributes(device)?;
     let name = text(device, |vtbl| vtbl.get_display_name).unwrap_or_default();
     let model = text(device, |vtbl| vtbl.get_model_name).unwrap_or_default();
     let io = int(&attributes, raw::ATTR_VIDEO_IO_SUPPORT).unwrap_or(0);
-    let output_modes = if io & raw::SUPPORTS_PLAYBACK != 0 {
-        output::modes(device)
-    } else {
-        Vec::new()
-    };
-    let input_modes = if io & raw::SUPPORTS_CAPTURE != 0 {
-        input::modes(device)
-    } else {
-        Vec::new()
-    };
-    Some(Device {
+    // SAFETY: the ID names `IDeckLinkOutput_v14_2_1` (`OutputVtbl`).
+    let output = (io & raw::SUPPORTS_PLAYBACK != 0)
+        .then(|| unsafe { device.query::<raw::OutputVtbl>(raw::IID_OUTPUT_V14_2_1) })
+        .flatten();
+    // SAFETY: the ID names `IDeckLinkInput_v14_2_1` (`InputVtbl`).
+    let input = (io & raw::SUPPORTS_CAPTURE != 0)
+        .then(|| unsafe { device.query::<raw::InputVtbl>(raw::IID_INPUT_V14_2_1) })
+        .flatten();
+    let about = Device {
         id: device_id(device, &attributes),
         name,
         model,
-        output_modes,
-        input_modes,
+        output_modes: output.as_ref().map(output::modes).unwrap_or_default(),
+        input_modes: input.as_ref().map(input::modes).unwrap_or_default(),
         detects_input_format: flag(&attributes, raw::ATTR_SUPPORTS_INPUT_FORMAT_DETECTION)
             .unwrap_or(false),
+    };
+    Some(Described {
+        device: about,
+        output,
+        input,
     })
 }
 

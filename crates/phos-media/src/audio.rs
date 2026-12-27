@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::video::{Playhead, PlayheadFn, file_time};
+use crate::video::{Playhead, PlayheadFn, end_soon, file_time};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
@@ -332,6 +332,13 @@ impl AudioPlayer {
             level: SourceLevel::new(),
         });
         let thread_shared = Arc::clone(&shared);
+        // A player left behind (see `end_soon`) stays quiet.
+        let quiet = Arc::clone(&shared);
+        let sink: AudioSink = Box::new(move |event| {
+            if !quiet.stop.load(Ordering::Relaxed) {
+                sink(event);
+            }
+        });
         let thread = std::thread::Builder::new()
             .name("phos-audio".into())
             .spawn(move || {
@@ -428,7 +435,7 @@ impl Drop for AudioPlayer {
             bus.lock().retain(|v| v.player != self.id);
         }
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            end_soon(thread);
         }
     }
 }
@@ -925,6 +932,41 @@ mod tests {
                 at: start_ms / 20 * 20,
             })))
         }
+    }
+
+    /// FB-65: as for a video (`end_soon`).
+    #[test]
+    fn dropping_a_player_does_not_wait_for_a_slow_file() {
+        struct Slow(Mutex<std::sync::mpsc::Receiver<()>>);
+        impl AudioOpener for Slow {
+            fn open(&self, _: &Path, _: u64) -> Result<Option<Box<dyn AudioReader>>, String> {
+                let _ = self.0.lock().expect("lock").recv();
+                Err("gave up".into())
+            }
+        }
+        let (release, wait) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let player = AudioPlayer::start(
+            Arc::new(Slow(Mutex::new(wait))),
+            PathBuf::from("/slow.wav"),
+            Box::new(|| Playhead {
+                playing: true,
+                ..Playhead::default()
+            }),
+            Box::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        );
+        player.attach(&Bus::new());
+        std::thread::sleep(Duration::from_millis(100));
+        let asked = Instant::now();
+        drop(player);
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        drop(release);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     /// Pulls sound like a device would for `ms` (as much as the time that

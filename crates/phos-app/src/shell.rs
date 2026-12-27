@@ -715,7 +715,12 @@ impl ApplicationHandler<UserEvent> for App {
         self.ui.workspace = None;
         self.engine = None;
         self.updates.install_on_quit();
-        crate::logging::shutdown();
+        // An error that stopped the app is still to be reported by `main`,
+        // which ends the process the same way.
+        if self.fatal.is_none() {
+            crate::logging::shutdown();
+            phos_platform_macos::process::end(0);
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

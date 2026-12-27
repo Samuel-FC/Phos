@@ -218,13 +218,12 @@ impl DeckLink {
         sound: Option<OnSound>,
     ) -> Result<Input, OpenError> {
         let device = self.find(device).ok_or(OpenError::NotConnected)?;
-        let detects = crate::attributes(&device)
-            .and_then(|a| crate::flag(&a, raw::ATTR_SUPPORTS_INPUT_FORMAT_DETECTION))
-            .unwrap_or(false);
-        // SAFETY: the ID names `IDeckLinkInput_v14_2_1` (`InputVtbl`).
-        let input: Com<InputVtbl> = unsafe { device.query(raw::IID_INPUT_V14_2_1) }
+        let detects = device.device.detects_input_format;
+        let input = device
+            .input
+            .clone()
             .ok_or_else(|| OpenError::Failed("this connector can't capture".into()))?;
-        let all = modes_of(&input);
+        let all = modes(&input);
         let start = all
             .iter()
             .find(|m| m.code == START_MODE)
@@ -318,15 +317,7 @@ impl Drop for Input {
 }
 
 /// The modes a device can capture.
-pub(crate) fn modes(device: &Com<raw::DeckLinkVtbl>) -> Vec<DisplayMode> {
-    // SAFETY: the ID names `IDeckLinkInput_v14_2_1` (`InputVtbl`).
-    match unsafe { device.query::<InputVtbl>(raw::IID_INPUT_V14_2_1) } {
-        Some(input) => modes_of(&input),
-        None => Vec::new(),
-    }
-}
-
-fn modes_of(input: &Com<InputVtbl>) -> Vec<DisplayMode> {
+pub(crate) fn modes(input: &Com<InputVtbl>) -> Vec<DisplayMode> {
     let mut iterator: This = std::ptr::null_mut();
     // SAFETY: a live input; `iterator` receives a new reference.
     let hr = unsafe { (input.vtbl().get_display_mode_iterator)(input.raw(), &raw mut iterator) };

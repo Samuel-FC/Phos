@@ -249,6 +249,7 @@ Format: each ADR gives the date, the status, the context, the decision and its c
   - The SDK headers' licence notice, which their derivative works must carry, is `crates/probs-decklink-sys/SDK-NOTICE.txt`.
   - Before the church test, check the bindings against a stand-in driver compiled from the SDK headers on the development Mac (kept out of the repo), which checks every call it gets and calls the Rust callbacks as C++ does.
 - **Consequences:** No SDK, C++ compiler or Xcode is needed to build, and CI is unchanged. A binding mistake is a crash, not a compile error, so each slot is checked against the headers and the stand-in, and the ignored driver tests can run on a Mac with a card. Newer API features (the v15+ video buffers, HDR metadata) are out of reach until the minimum Desktop Video version is raised.
+- **Amended (FB-65, 2026-12-27):** connectors come from the driver's notifications (`IDeckLinkDiscovery`, `CreateDeckLinkDiscoveryInstance_0003`) instead of `CreateDeckLinkIteratorInstance_0004`, and are opened once and never released. Listing them with the iterator every 2 s opened and closed all four connectors each time; on the church Mac mini (Desktop Video 14.5) that very likely caused four crashes in the middle of a service.
 
 ## ADR-025: Livestreams through an own RTMP(S) publisher and the Mac's hardware encoders; the key in the Keychain
 - **Date:** 2026-12-16 · **Status:** Accepted
