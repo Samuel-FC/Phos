@@ -2585,6 +2585,15 @@ impl Workspace {
                 hover.push('\n');
                 hover.push_str(&tf("layer-theme-hidden", &[("theme", &theme_name)]));
             }
+            // FB-66: a problem with the element, as on its tile in Elements.
+            let warning = project
+                .sources
+                .get(&item.source)
+                .and_then(|s| self.element_warning(s));
+            if let Some(warning) = &warning {
+                hover.push('\n');
+                hover.push_str(warning);
+            }
             if let Some(hide) = item.hide_after {
                 let seconds = format!("{}", hide.after_ms as f64 / 1000.0);
                 let key = if faded {
@@ -2600,15 +2609,16 @@ impl Workspace {
                     vec2(name_width, ui.spacing().interact_size.y),
                     Layout::left_to_right(Align::Center),
                     |ui| {
-                        // FB-53: the kind of element before its name.
+                        // FB-53: the kind of element before its name; the
+                        // amber sign instead when it has a problem (FB-66).
                         if let Some(source) = project.sources.get(&item.source) {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            crate::kit::icon(
-                                ui,
-                                crate::symbols::of_kind(&source.kind),
-                                11.0,
-                                palette::TEXT_DIM,
-                            );
+                            let (sym, colour) = if warning.is_some() {
+                                (crate::symbols::Sym::Warning, palette::WARN)
+                            } else {
+                                (crate::symbols::of_kind(&source.kind), palette::TEXT_DIM)
+                            };
+                            crate::kit::icon(ui, sym, 11.0, colour).on_hover_text(&hover);
                         }
                         ui.add(
                             egui::Button::selectable(

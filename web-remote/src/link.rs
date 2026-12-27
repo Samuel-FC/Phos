@@ -18,6 +18,7 @@ use web_sys::{CloseEvent, Event, Headers, MessageEvent, RequestInit, Response, W
 use crate::status::Status;
 
 const TOKEN_KEY: &str = "phos-remote-token";
+const FOLDED_KEY: &str = "phos-scenes-folded";
 /// Where the token was kept while the app was called ProBS (FB-59).
 const LEGACY_TOKEN_KEY: &str = "probs-remote-token";
 const RETRY_MIN_MS: u32 = 1000;
@@ -125,6 +126,20 @@ pub fn set_token(token: &str) {
     close();
     RETRY_MS.with(|r| r.set(RETRY_MIN_MS));
     connect();
+}
+
+/// Whether the Scenes pane was folded away on this device (FB-67).
+pub fn scenes_folded() -> bool {
+    storage().is_some_and(|s| s.get_item(FOLDED_KEY).ok().flatten().is_some())
+}
+
+pub fn keep_scenes_folded(folded: bool) {
+    let Some(s) = storage() else { return };
+    let _ = if folded {
+        s.set_item(FOLDED_KEY, "1")
+    } else {
+        s.remove_item(FOLDED_KEY)
+    };
 }
 
 fn link() -> Option<Link> {

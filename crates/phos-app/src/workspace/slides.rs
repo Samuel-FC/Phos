@@ -1239,11 +1239,25 @@ impl Workspace {
             if !item.visible {
                 text = text.color(palette::TEXT_DIM);
             }
+            // FB-66: a problem with the element, as on its tile in Elements.
+            let warning = project
+                .sources
+                .get(&item.source)
+                .and_then(|s| self.element_warning(s));
+            let hover = match &warning {
+                Some(warning) => format!("{name}\n{warning}"),
+                None => name.clone(),
+            };
             let response = ui
                 .allocate_ui_with_layout(
                     vec2(name_width, ui.spacing().interact_size.y),
                     Layout::left_to_right(Align::Center),
                     |ui| {
+                        if warning.is_some() {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            crate::kit::icon(ui, crate::symbols::Sym::Warning, 11.0, palette::WARN)
+                                .on_hover_text(&hover);
+                        }
                         ui.add(
                             egui::Button::selectable(
                                 self.selected_item == Some(item.id) || picked,
@@ -1255,7 +1269,7 @@ impl Workspace {
                 )
                 .inner
                 .interact(Sense::drag())
-                .on_hover_text(&name);
+                .on_hover_text(hover);
             let mut toggled: Option<(Option<bool>, Option<bool>)> = None;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;

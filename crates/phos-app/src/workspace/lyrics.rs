@@ -7,6 +7,7 @@
 //! song, showing a slide, saving a song) is a command, so Companion and the
 //! API see the same state.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,8 +18,8 @@ use egui::{Align, Align2, FontId, Layout, RichText, Sense, Stroke, StrokeKind, v
 use phos_core::command::{Presenting, Ref};
 use phos_core::ids::{EntryId, SongId};
 use phos_core::model::SongEntry;
-use phos_core::songs::{Song, SongLibrary};
-use phos_core::{Command, EngineHandle, Origin, Snapshot};
+use phos_core::songs::{Song, SongLibrary, resolve_song};
+use phos_core::{Command, CommandError, EngineHandle, Origin, Snapshot};
 use phos_lyrics::{Library, SongSummary, openlyrics, text};
 
 use super::multi::List;
@@ -249,7 +250,10 @@ impl Workspace {
                     let response = ui
                         .add(
                             egui::Button::selectable(current == Some(entry.id) || picked, text)
-                                .truncate(),
+                                .truncate()
+                                // The whole row, not only the title (FB-68).
+                                .right_text("")
+                                .min_size(vec2(ui.available_width(), 0.0)),
                         )
                         .interact(Sense::drag())
                         .on_hover_text(if missing {
@@ -266,7 +270,7 @@ impl Workspace {
                         }
                     }
                     if response.double_clicked() && !missing {
-                        self.edit_song(entry.song);
+                        self.edit_entry(entry);
                     }
                     response.dnd_set_drag_payload(EntryDrag(entry.id));
                     if let Some(below) = super::drop_target::<EntryDrag>(ui, &response)
@@ -292,7 +296,7 @@ impl Workspace {
                             .clicked()
                         {
                             ui.close();
-                            self.edit_song(entry.song);
+                            self.edit_entry(entry);
                         }
                         // FB-55: the arrangement it is sung in, here instead
                         // of above the slides.
@@ -353,8 +357,10 @@ impl Workspace {
         let missing = entries
             .iter()
             .filter(|e| {
-                library.get(e.song).ok().flatten().is_none()
-                    && library.titled(&e.title).map_or(true, |ids| ids.is_empty())
+                // A library that can't be read right now says nothing about
+                // the song (FB-68).
+                matches!(library.get(e.song), Ok(None))
+                    && library.titled(&e.title).is_ok_and(|ids| ids.is_empty())
             })
             .map(|e| e.id)
             .collect();
@@ -475,7 +481,12 @@ impl Workspace {
                             RichText::new(format!("{}  ·  {}", song.title, song.authors))
                         };
                         let response = ui.add(
-                            egui::Button::selectable(selected == Some(song.id), label).truncate(),
+                            egui::Button::selectable(selected == Some(song.id), label)
+                                .truncate()
+                                // The whole row takes a right-click or
+                                // double-click, not only the title (FB-68).
+                                .right_text("")
+                                .min_size(vec2(ui.available_width(), 0.0)),
                         );
                         if response.clicked() {
                             self.run(Command::LyricsSelectSong {
@@ -587,51 +598,38 @@ impl Workspace {
             ui.label(RichText::new(t("song-no-slides")).color(palette::TEXT_DIM));
             return;
         }
-        egui::ScrollArea::vertical()
-            .id_salt("slide-grid")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    for (position, at) in order.iter().enumerate() {
-                        let Some(section) = song.sections.get(at.section) else {
-                            continue;
-                        };
-                        let state = match shown {
-                            Some((p, true)) if p == position => TileState::OnAir,
-                            Some((p, false)) if p == position => TileState::Cleared,
-                            _ => TileState::Idle,
-                        };
-                        // The section on the left, the slide number on the
-                        // right (Samuel, FB-13 follow-up).
-                        let response = slide_tile(
-                            ui,
-                            position + 1,
-                            &section.label,
-                            to_color32(section.grid_color()),
-                            song.slide(*at),
-                            state,
-                        );
-                        if response.clicked() {
-                            self.run(Command::LyricsShowSlide {
-                                song: Some(Ref::from(song.id)),
-                                position,
-                            });
-                        }
-                    }
-                });
+        // The section on the left, the slide number on the right (Samuel,
+        // FB-13 follow-up).
+        let cards: Vec<(usize, Card<'_>)> = order
+            .iter()
+            .enumerate()
+            .filter_map(|(position, at)| {
+                let section = song.sections.get(at.section)?;
+                let card = Card {
+                    number: position + 1,
+                    label: section.label.as_str().into(),
+                    colour: to_color32(section.grid_color()),
+                    text: song.slide(*at).into(),
+                    state: TileState::of(position, shown),
+                };
+                Some((position, card))
+            })
+            .collect();
+        let of = egui::Id::unique((song.id, &selected.arrangement));
+        if let Some(position) = card_grid(ui, "slide-grid", of, &cards) {
+            self.run(Command::LyricsShowSlide {
+                song: Some(Ref::from(song.id)),
+                position,
             });
+        }
     }
 
     /// A playlist song's Arrangement ▸ menu (FB-55): the song's
     /// arrangements, or each section once. On the selected song it also
     /// switches the slides at once.
     fn arrangement_menu(&mut self, ui: &mut egui::Ui, entry: &SongEntry, selected: bool) {
-        let Some(song) = self
-            .library
-            .as_ref()
-            .and_then(|library| library.get(entry.song).ok().flatten())
-        else {
+        let Some(library) = &self.library else { return };
+        let Ok(song) = entry_song(&**library, entry) else {
             return;
         };
         if song.arrangements.is_empty() {
@@ -760,6 +758,15 @@ impl Workspace {
             return;
         };
         self.run(command);
+    }
+
+    /// Opens the editor on a playlist entry's song.
+    fn edit_entry(&mut self, entry: &SongEntry) {
+        let Some(library) = &self.library else { return };
+        match entry_song(&**library, entry) {
+            Ok(song) => self.lyrics.editor = Some(SongEditor::of(&song)),
+            Err(e) => self.notice = Some((e.to_string(), Instant::now())),
+        }
     }
 
     fn edit_song(&mut self, id: SongId) {
@@ -957,6 +964,14 @@ impl Workspace {
     }
 }
 
+/// A playlist entry's song in this Mac's library: by its id, else by its
+/// title, as selecting it does. A project made on another Mac names songs by
+/// that Mac's ids (FB-68).
+fn entry_song(library: &dyn SongLibrary, entry: &SongEntry) -> Result<Song, CommandError> {
+    resolve_song(library, &Ref::from(entry.song))
+        .or_else(|_| resolve_song(library, &Ref::from(entry.title.as_str())))
+}
+
 /// Reads one file and adds it, unless the library has the same song.
 fn import_one(engine: &EngineHandle, library: &Library, path: &Path) -> ImportEvent {
     let song = match phos_lyrics::import_file(path) {
@@ -1094,14 +1109,14 @@ fn song_editor_ui(ui: &mut egui::Ui, editor: &mut SongEditor) -> Option<bool> {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                         for (i, slide) in section.slides.iter().enumerate() {
-                            slide_tile(
-                                ui,
-                                i + 1,
-                                &section.label,
-                                to_color32(section.grid_color()),
-                                slide,
-                                TileState::Idle,
-                            );
+                            let card = Card {
+                                number: i + 1,
+                                label: section.label.as_str().into(),
+                                colour: to_color32(section.grid_color()),
+                                text: slide.as_str().into(),
+                                state: TileState::Idle,
+                            };
+                            slide_tile(ui, &card);
                         }
                     });
                 }
@@ -1133,27 +1148,137 @@ pub(super) enum TileState {
     Cleared,
 }
 
+impl TileState {
+    /// The state of the card at `position`, given the slide shown last and
+    /// whether it is on air.
+    pub(super) fn of(position: usize, shown: Option<(usize, bool)>) -> Self {
+        match shown {
+            Some((p, true)) if p == position => Self::OnAir,
+            Some((p, false)) if p == position => Self::Cleared,
+            _ => Self::Idle,
+        }
+    }
+}
+
 /// A slide in the grid: its section colour and label on top, its text below.
-pub(super) fn slide_tile(
+pub(super) struct Card<'a> {
+    pub(super) number: usize,
+    pub(super) label: Cow<'a, str>,
+    pub(super) colour: egui::Color32,
+    pub(super) text: Cow<'a, str>,
+    pub(super) state: TileState,
+}
+
+/// The height of a card's coloured bar.
+const CARD_BAR: f32 = 16.0;
+/// The space around a card's text.
+const CARD_PAD: egui::Vec2 = vec2(5.0, 3.0);
+/// How much of a cut-off text fades out, above the room for the arrow.
+const CARD_FADE: f32 = 18.0;
+const CARD_ARROW: f32 = 8.0;
+
+/// The cards of a song or passage, wrapped into rows (FB-69). The one shown
+/// last lies over the rows below it, as tall as its text, so no other card
+/// moves; when another becomes it, the grid scrolls until all of it is in
+/// view. Returns the position of a clicked card. `of` says what the cards
+/// belong to.
+pub(super) fn card_grid(
     ui: &mut egui::Ui,
-    number: usize,
-    label: &str,
-    colour: egui::Color32,
-    text: &str,
-    state: TileState,
-) -> egui::Response {
+    salt: &str,
+    of: egui::Id,
+    cards: &[(usize, Card<'_>)],
+) -> Option<usize> {
+    let mut clicked = None;
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let mut grown = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for (position, card) in cards {
+                    let response = slide_tile(ui, card);
+                    if response.clicked() {
+                        clicked = Some(*position);
+                    }
+                    if card.state != TileState::Idle {
+                        grown = Some((*position, card, response.rect));
+                    }
+                }
+            });
+            // After the others, so it is drawn on top and takes the clicks.
+            let seen = egui::Id::unique((salt, "seen"));
+            let Some((position, card, rect)) = grown else {
+                ui.data_mut(|d| d.remove::<(egui::Id, usize)>(seen));
+                return;
+            };
+            let height = card_height(ui, card);
+            let full = egui::Rect::from_min_size(rect.min, vec2(rect.width(), height));
+            if height > rect.height() {
+                let response = ui
+                    .interact(full, egui::Id::unique((salt, "grown")), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    clicked = Some(position);
+                }
+                paint_card(ui, card, full, response.hovered());
+                // A little room below it, also when it is in the last row.
+                ui.expand_to_include_rect(full.expand2(vec2(0.0, 4.0)));
+            }
+            let now = (of, position);
+            if ui.data(|d| d.get_temp::<(egui::Id, usize)>(seen)) != Some(now) {
+                ui.data_mut(|d| d.insert_temp(seen, now));
+                ui.scroll_to_rect(full.expand(3.0), None);
+            }
+        });
+    clicked
+}
+
+fn card_text(ui: &egui::Ui, card: &Card<'_>) -> Arc<egui::Galley> {
+    ui.painter().layout(
+        card.text.as_ref().to_owned(),
+        FontId::proportional(11.0),
+        palette::TEXT,
+        TILE.x - 2.0 * CARD_PAD.x,
+    )
+}
+
+/// How tall a card is with all of its text, never less than the others.
+fn card_height(ui: &egui::Ui, card: &Card<'_>) -> f32 {
+    let text = card_text(ui, card).size().y;
+    (CARD_BAR + text + 2.0 * CARD_PAD.y).ceil().max(TILE.y)
+}
+
+/// A card at its usual size; a text that doesn't fit fades out above a small
+/// arrow (FB-69).
+pub(super) fn slide_tile(ui: &mut egui::Ui, card: &Card<'_>) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(TILE, Sense::click());
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let painter = ui.painter_at(rect.expand(2.0));
-    let bg = if response.hovered() {
+    paint_card(ui, card, rect, response.hovered());
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn paint_card(ui: &egui::Ui, card: &Card<'_>, rect: egui::Rect, hovered: bool) {
+    let grown = rect.height() > TILE.y;
+    let painter = ui.painter_at(rect.expand(if grown { 10.0 } else { 2.0 }));
+    if grown {
+        let shadow = egui::Shadow {
+            offset: [0, 3],
+            blur: 8,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(140),
+        };
+        painter.add(shadow.as_shape(rect, 4.0));
+    }
+    let bg = if hovered {
         palette::BG_HOVER
     } else {
         palette::BG_RAISED
     };
     painter.rect_filled(rect, 4.0, bg);
-    let bar = egui::Rect::from_min_size(rect.min, vec2(rect.width(), 16.0));
+    let bar = egui::Rect::from_min_size(rect.min, vec2(rect.width(), CARD_BAR));
     painter.rect_filled(
         bar,
         egui::CornerRadius {
@@ -1162,56 +1287,65 @@ pub(super) fn slide_tile(
             sw: 0,
             se: 0,
         },
-        colour,
+        card.colour,
     );
     let small = FontId::proportional(10.5);
     painter.text(
         bar.left_center() + vec2(5.0, 0.0),
         Align2::LEFT_CENTER,
-        label,
+        card.label.as_ref(),
         small.clone(),
         egui::Color32::WHITE,
     );
     painter.text(
         bar.right_center() - vec2(5.0, 0.0),
         Align2::RIGHT_CENTER,
-        number.to_string(),
+        card.number.to_string(),
         small,
         egui::Color32::WHITE,
     );
-    let body = egui::Rect::from_min_max(
-        bar.left_bottom() + vec2(5.0, 3.0),
-        rect.max - vec2(5.0, 3.0),
-    );
-    let galley = painter.layout(
-        text.to_owned(),
-        FontId::proportional(11.0),
-        palette::TEXT,
-        body.width(),
-    );
+    let body = egui::Rect::from_min_max(bar.left_bottom() + CARD_PAD, rect.max - CARD_PAD);
     painter
-        .with_clip_rect(body)
-        .galley(body.min, galley, palette::TEXT);
-    match state {
-        TileState::OnAir => {
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(2.0, palette::LIVE),
-                StrokeKind::Outside,
-            );
-        }
-        TileState::Cleared => {
-            painter.rect_stroke(
-                rect,
-                4.0,
-                Stroke::new(1.0, palette::TEXT_DIM),
-                StrokeKind::Outside,
-            );
-        }
-        TileState::Idle => {}
+        .with_clip_rect(body.intersect(ui.clip_rect()))
+        .galley(body.min, card_text(ui, card), palette::TEXT);
+    if card_height(ui, card) > rect.height() {
+        let fade = egui::Rect::from_min_max(
+            egui::pos2(body.left(), body.bottom() - CARD_ARROW - CARD_FADE),
+            egui::pos2(body.right(), body.bottom() - CARD_ARROW),
+        );
+        let mut mesh = egui::Mesh::default();
+        let clear = bg.gamma_multiply(0.0);
+        mesh.colored_vertex(fade.left_top(), clear);
+        mesh.colored_vertex(fade.right_top(), clear);
+        mesh.colored_vertex(fade.left_bottom(), bg);
+        mesh.colored_vertex(fade.right_bottom(), bg);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 2, 3);
+        painter.add(mesh);
+        painter.rect_filled(
+            egui::Rect::from_min_max(fade.left_bottom(), body.max),
+            0.0,
+            bg,
+        );
+        let arrow = egui::Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.bottom() - 7.0),
+            vec2(12.0, 12.0),
+        );
+        crate::symbols::paint(
+            ui.ctx(),
+            &painter,
+            arrow,
+            crate::symbols::Sym::ChevronDown,
+            9.0,
+            palette::TEXT,
+        );
     }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let (width, colour) = match card.state {
+        TileState::OnAir => (2.0, palette::LIVE),
+        TileState::Cleared => (1.0, palette::TEXT_DIM),
+        TileState::Idle => return,
+    };
+    painter.rect_stroke(rect, 4.0, Stroke::new(width, colour), StrokeKind::Outside);
 }
 
 fn pick_song_files() -> Option<Vec<PathBuf>> {
@@ -1280,6 +1414,28 @@ mod tests {
         edited.title = " ".into();
         assert!(edited.song().is_err());
         assert_eq!(file_safe("A/B: C"), "A-B- C");
+    }
+
+    /// FB-68: a project from another Mac names its songs by that Mac's ids.
+    #[test]
+    fn a_playlist_song_is_found_by_its_title_too() {
+        let library = Library::in_memory().unwrap();
+        let mut editor = SongEditor::new_song();
+        editor.title = "Morning".into();
+        editor.lyrics = "Verse 1\nLight".into();
+        let song = editor.song().unwrap();
+        library.put(&song).unwrap();
+        let mut entry = SongEntry {
+            id: EntryId::new(),
+            song: song.id,
+            title: "Another title".into(),
+            arrangement: None,
+        };
+        assert_eq!(entry_song(&library, &entry).unwrap().id, song.id);
+        entry.song = SongId::new();
+        assert!(entry_song(&library, &entry).is_err());
+        entry.title = "morning".into();
+        assert_eq!(entry_song(&library, &entry).unwrap().id, song.id);
     }
 
     #[test]

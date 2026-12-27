@@ -223,6 +223,9 @@ This file records what the product owner (Samuel) asked for and every answer giv
 | 2026-12-19 | When should a finished batch go to `test`? | **Always, without asking**: when a batch of features is done (a single request is a whole batch), merge it into `dev` and release it to `test` as an rc. The stable release (`test` → `main`) still waits for Samuel's OK. |
 | 2026-12-23 | FB-62: copy and paste layers in the Slideshow Editor (inbox) | As in scenes, between slides and scenes both ways, with Copy Format. **⇧-click and ⌘-click select several layers on a slide too.** |
 | 2026-12-23 | FB-63: ⌘F and ⌘D on layers (inbox) | **Full Screen** makes the layer's box exactly the screen, without rotation; the layer's own **Scale** (Fit, Fill, Stretch) decides how a picture of another shape sits in it. **Center on Screen** moves several selected layers **together as one group**. On the main screen and in the editors, by key and right-click. |
+| 2026-12-27 | FB-66: warnings on layers (inbox) | The amber sign **replaces the kind's icon** on the layer, with the reason in the tooltip; also in the Slideshow Editor's layer list. |
+| 2026-12-27 | FB-67: the web remote's layout (inbox) | Two panes that scroll on their own: scenes left, tabs right (Lyrics, Bible, Slideshows, Timers, Message, Themes). On an iPad, folding Scenes away leaves a **narrow strip** with the open button and Transition All, and the right pane takes the width. On a phone, **Scenes is the first tab**. |
+| 2026-12-27 | FB-69: cut-off text on Lyrics and Bible cards (inbox) | The cue is a **fade on the last line and a small arrow**. The card shown last grows down to its full text and **lies over the cards below it**; no card moves. |
 
 ## 3. Derived functional rules
 
