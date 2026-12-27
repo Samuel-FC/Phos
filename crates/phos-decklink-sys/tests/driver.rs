@@ -48,6 +48,9 @@ fn lists_connectors_and_modes() {
     }
     let ids: std::collections::BTreeSet<&str> = devices.iter().map(|d| d.id.as_str()).collect();
     assert_eq!(ids.len(), devices.len(), "ids are unique");
+    for _ in 0..200 {
+        assert_eq!(api.devices(), devices, "the list stays the same");
+    }
 }
 
 #[test]
