@@ -204,11 +204,15 @@ impl Workspace {
                     // A passage with its own translation shows it.
                     let mut button =
                         egui::Button::selectable(current == Some(entry.id) || picked, &entry.title)
-                            .truncate();
-                    if let Some(own) = &entry.translation {
-                        button =
-                            button.right_text(RichText::new(own).small().color(palette::TEXT_DIM));
-                    }
+                            .truncate()
+                            // The whole row, as in the song playlist (FB-68).
+                            .min_size(vec2(ui.available_width(), 0.0));
+                    button = match &entry.translation {
+                        Some(own) => {
+                            button.right_text(RichText::new(own).small().color(palette::TEXT_DIM))
+                        }
+                        None => button.right_text(""),
+                    };
                     let response = ui
                         .add(button)
                         .interact(Sense::drag())

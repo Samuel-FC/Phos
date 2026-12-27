@@ -17,8 +17,8 @@ use egui::{Align, Align2, FontId, Layout, RichText, Sense, Stroke, StrokeKind, v
 use phos_core::command::{Presenting, Ref};
 use phos_core::ids::{EntryId, SongId};
 use phos_core::model::SongEntry;
-use phos_core::songs::{Song, SongLibrary};
-use phos_core::{Command, EngineHandle, Origin, Snapshot};
+use phos_core::songs::{Song, SongLibrary, resolve_song};
+use phos_core::{Command, CommandError, EngineHandle, Origin, Snapshot};
 use phos_lyrics::{Library, SongSummary, openlyrics, text};
 
 use super::multi::List;
@@ -249,7 +249,10 @@ impl Workspace {
                     let response = ui
                         .add(
                             egui::Button::selectable(current == Some(entry.id) || picked, text)
-                                .truncate(),
+                                .truncate()
+                                // The whole row, not only the title (FB-68).
+                                .right_text("")
+                                .min_size(vec2(ui.available_width(), 0.0)),
                         )
                         .interact(Sense::drag())
                         .on_hover_text(if missing {
@@ -266,7 +269,7 @@ impl Workspace {
                         }
                     }
                     if response.double_clicked() && !missing {
-                        self.edit_song(entry.song);
+                        self.edit_entry(entry);
                     }
                     response.dnd_set_drag_payload(EntryDrag(entry.id));
                     if let Some(below) = super::drop_target::<EntryDrag>(ui, &response)
@@ -292,7 +295,7 @@ impl Workspace {
                             .clicked()
                         {
                             ui.close();
-                            self.edit_song(entry.song);
+                            self.edit_entry(entry);
                         }
                         // FB-55: the arrangement it is sung in, here instead
                         // of above the slides.
@@ -353,8 +356,10 @@ impl Workspace {
         let missing = entries
             .iter()
             .filter(|e| {
-                library.get(e.song).ok().flatten().is_none()
-                    && library.titled(&e.title).map_or(true, |ids| ids.is_empty())
+                // A library that can't be read right now says nothing about
+                // the song (FB-68).
+                matches!(library.get(e.song), Ok(None))
+                    && library.titled(&e.title).is_ok_and(|ids| ids.is_empty())
             })
             .map(|e| e.id)
             .collect();
@@ -475,7 +480,12 @@ impl Workspace {
                             RichText::new(format!("{}  ·  {}", song.title, song.authors))
                         };
                         let response = ui.add(
-                            egui::Button::selectable(selected == Some(song.id), label).truncate(),
+                            egui::Button::selectable(selected == Some(song.id), label)
+                                .truncate()
+                                // The whole row takes a right-click or
+                                // double-click, not only the title (FB-68).
+                                .right_text("")
+                                .min_size(vec2(ui.available_width(), 0.0)),
                         );
                         if response.clicked() {
                             self.run(Command::LyricsSelectSong {
@@ -627,11 +637,8 @@ impl Workspace {
     /// arrangements, or each section once. On the selected song it also
     /// switches the slides at once.
     fn arrangement_menu(&mut self, ui: &mut egui::Ui, entry: &SongEntry, selected: bool) {
-        let Some(song) = self
-            .library
-            .as_ref()
-            .and_then(|library| library.get(entry.song).ok().flatten())
-        else {
+        let Some(library) = &self.library else { return };
+        let Ok(song) = entry_song(&**library, entry) else {
             return;
         };
         if song.arrangements.is_empty() {
@@ -760,6 +767,15 @@ impl Workspace {
             return;
         };
         self.run(command);
+    }
+
+    /// Opens the editor on a playlist entry's song.
+    fn edit_entry(&mut self, entry: &SongEntry) {
+        let Some(library) = &self.library else { return };
+        match entry_song(&**library, entry) {
+            Ok(song) => self.lyrics.editor = Some(SongEditor::of(&song)),
+            Err(e) => self.notice = Some((e.to_string(), Instant::now())),
+        }
     }
 
     fn edit_song(&mut self, id: SongId) {
@@ -955,6 +971,14 @@ impl Workspace {
             self.lyrics.editor = Some(editor);
         }
     }
+}
+
+/// A playlist entry's song in this Mac's library: by its id, else by its
+/// title, as selecting it does. A project made on another Mac names songs by
+/// that Mac's ids (FB-68).
+fn entry_song(library: &dyn SongLibrary, entry: &SongEntry) -> Result<Song, CommandError> {
+    resolve_song(library, &Ref::from(entry.song))
+        .or_else(|_| resolve_song(library, &Ref::from(entry.title.as_str())))
 }
 
 /// Reads one file and adds it, unless the library has the same song.
@@ -1280,6 +1304,28 @@ mod tests {
         edited.title = " ".into();
         assert!(edited.song().is_err());
         assert_eq!(file_safe("A/B: C"), "A-B- C");
+    }
+
+    /// FB-68: a project from another Mac names its songs by that Mac's ids.
+    #[test]
+    fn a_playlist_song_is_found_by_its_title_too() {
+        let library = Library::in_memory().unwrap();
+        let mut editor = SongEditor::new_song();
+        editor.title = "Morning".into();
+        editor.lyrics = "Verse 1\nLight".into();
+        let song = editor.song().unwrap();
+        library.put(&song).unwrap();
+        let mut entry = SongEntry {
+            id: EntryId::new(),
+            song: song.id,
+            title: "Another title".into(),
+            arrangement: None,
+        };
+        assert_eq!(entry_song(&library, &entry).unwrap().id, song.id);
+        entry.song = SongId::new();
+        assert!(entry_song(&library, &entry).is_err());
+        entry.title = "morning".into();
+        assert_eq!(entry_song(&library, &entry).unwrap().id, song.id);
     }
 
     #[test]
